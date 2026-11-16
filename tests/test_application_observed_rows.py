@@ -1,0 +1,580 @@
+"""#1147: an observed change is a row with its caveats; only what was not read is withheld.
+
+A row the comparison read on both sides — the agent's list and the tool —
+states its change (``added``, ``removed``, ``changed``) when every reason
+against it is a whole-program doubt: the constructor's identity, its builder's
+callers, the import search (the owner's D1, 2026-11-15). Those reasons are the
+row's ``caveats``, each with its side and place, and the answer stays
+``partial``. Any other reason — the list, the tool or the construction was not
+read, or a caller's handle may change the list (D2, open) — withholds the row
+as ``not_established``. The frozen benchmark Definitions read such a row as
+written (D3 (a)): it states the change, so it "appears".
+
+These tests hold:
+
+- the classifier is the issue's reference: its markers, its order, and an
+  unknown reason that never states a change; every marker is a message the
+  engine writes;
+- a changed tool whose only doubt is about the rest of the program is a
+  ``changed`` row with one caveat per side, naming the place;
+- a row with any not-read or caller reason stays withheld, the README shape's
+  derived "incomplete binding path" included (D2 is open);
+- the four wrong-candidate families of the development corpus stay withheld,
+  each from its shape;
+- #867's ScopeIQ#2 shape: two agents, five direct edges, no single root;
+- the summary leads with what the change is, states each caveat once, then
+  what was withheld.
+"""
+
+from __future__ import annotations
+
+import ast
+from pathlib import Path
+
+import pytest
+from test_application_diff import commit, run
+from test_application_diff import repo as repo
+from typer.testing import CliRunner
+
+from agents_shipgate.cli.application_caveats import (
+    CALLER,
+    CALLER_MARKERS,
+    ELSEWHERE,
+    ELSEWHERE_MARKERS,
+    UNREAD,
+    UNREAD_MARKERS,
+    only_caveats,
+    reason_class,
+)
+from agents_shipgate.cli.application_summary import build_summary, summary_lines
+from agents_shipgate.cli.main import app
+
+ROOT = Path(__file__).resolve().parents[1]
+
+#: The OpenAI Agents SDK README shape (#1146), whose ``Agent`` class is handed
+#: to a function the reader does not follow at the last line: a framework
+#: namespace used opaquely, which no reader proves harmless.
+APP = '''from agents import Agent, function_tool
+
+
+@function_tool
+def lookup_order(order_id: str) -> str:
+    """Look up an order."""
+    return f"order {order_id}"
+
+
+@function_tool
+def track_shipment(order_id: str) -> str:
+    """Track a shipment."""
+    return f"tracking {order_id}"
+
+
+@function_tool
+def issue_refund(order_id: str, amount: float) -> str:
+    """Refund an order."""
+    return REFUND
+
+
+support_agent = Agent(
+    name="support",
+    instructions="Help customers with orders.",
+    tools=TOOLS,
+)
+
+
+def describe(kind):
+    return kind.__name__
+
+
+KIND = describe(Agent)
+'''
+ESCAPE_LINE = "app.py:33"
+ALL_TOOLS = "[lookup_order, track_shipment, issue_refund]"
+
+
+def _app(tools: str = ALL_TOOLS, refund: str = 'f"refunded {amount} on {order_id}"') -> str:
+    return APP.replace("TOOLS", tools).replace("REFUND", refund)
+
+
+def _text(repo, base: str, head: str) -> str:
+    result = CliRunner().invoke(
+        app, ["diff", "--application", "--workspace", str(repo), "--base", base, "--head", head]
+    )
+    assert result.exit_code == 0, result.output
+    return result.output
+
+
+def _rows(result: dict) -> list[tuple[str, str, str, str | None]]:
+    return [(r["agent"], r["tool"], r["change"], r["candidate_change"]) for r in result["rows"]]
+
+
+def _reasons(row: dict) -> list[str]:
+    return [reason for items in row["uncertainty"].values() for reason in items]
+
+
+# -- the classifier ----------------------------------------------------------
+
+
+@pytest.mark.parametrize("marker", UNREAD_MARKERS)
+def test_a_not_read_marker_withholds_even_beside_a_whole_program_doubt(marker):
+    assert reason_class(f"x {marker} y; the constructor identity is not established: z") == UNREAD
+
+
+@pytest.mark.parametrize("marker", ELSEWHERE_MARKERS)
+def test_a_whole_program_marker_is_a_caveat(marker):
+    assert reason_class(f"x {marker} y") == ELSEWHERE
+
+
+@pytest.mark.parametrize("marker", CALLER_MARKERS)
+def test_a_caller_marker_withholds_while_d2_is_open(marker):
+    assert reason_class(f"x {marker} y") == CALLER
+
+
+def test_a_dynamic_list_is_unread_unless_only_a_returned_handle_is_not_read():
+    caller = "agent 'a' uses a dynamic tools expression; its graph is incomplete. Not read: the caller's returned agent handle may change it"
+    unread = "agent 'a' uses a dynamic tools expression; its graph is incomplete. Not read: `tools` comes from a caller"
+    assert reason_class(caller) == CALLER
+    assert reason_class(unread) == UNREAD
+
+
+def test_an_unknown_reason_never_states_a_change():
+    assert reason_class("Something the classifier has never seen.") == UNREAD
+    assert not only_caveats([])
+    assert not only_caveats(["the constructor identity is not established: x", "Something new."])
+    assert only_caveats(["the constructor identity is not established: x"])
+
+
+def test_every_marker_is_a_message_the_engine_writes():
+    """A reworded engine message fails here rather than silently changing its class."""
+
+    texts: list[str] = []
+    for path in (ROOT / "src" / "agents_shipgate").rglob("*.py"):
+        if path.name == "application_caveats.py":
+            continue
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            # One message, however it is split across source lines: an
+            # f-string's literal parts with a stand-in for each value.
+            if isinstance(node, ast.JoinedStr):
+                texts.append("".join(part.value if isinstance(part, ast.Constant) else "{}" for part in node.values))
+            elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+                texts.append(node.value)
+    # Composed from two parts: "`{name}` is a parameter{where}" with " of `f`".
+    composed = {"is a parameter of": "is a parameter{}"}
+    for marker in (*UNREAD_MARKERS, *CALLER_MARKERS, *ELSEWHERE_MARKERS):
+        assert any(composed.get(marker, marker) in text for text in texts), marker
+
+
+# -- rows ----------------------------------------------------------------------
+
+
+def test_a_changed_tool_with_only_a_whole_program_doubt_states_its_change_with_caveats(repo):
+    base = commit(repo, {"app.py": _app()})
+    head = commit(repo, {"app.py": _app(refund='f"refunded {amount * 2} on {order_id}"')})
+    result = run(repo, base, head)
+
+    assert _rows(result) == [("support_agent", "issue_refund", "changed", None)]
+    [row] = result["rows"]
+    assert row["uncertainty"] == {}
+    assert [(c["side"], c["at"]) for c in row["caveats"]] == [("base", ESCAPE_LINE), ("head", ESCAPE_LINE)]
+    assert all("constructor identity is not established" in c["reason"] for c in row["caveats"])
+    # A caveat keeps the answer incomplete; ``compared`` keeps its meaning.
+    assert result["comparison_status"] == "partial"
+
+    summary = result["summary"]
+    assert summary["counts"]["changed"] == 1 and summary["counts"]["with_caveats"] == 1
+    [cause] = summary["caveats"]
+    assert (cause["at"], cause["rows"], cause["sides"]) == (ESCAPE_LINE, [0], ["base", "head"])
+    [finding] = summary["findings"]
+    assert (finding["status"], finding["caveats"]) == ("partial", [0])
+    assert finding["tools"][0]["caveats"] == [0]
+
+    text = _text(repo, base, head)
+    assert "support_agent [partial]: ~issue_refund (" in text and "1 caveat below" in text
+    assert "?~issue_refund" not in text
+    assert text.count("Caveats: 1 row states its change as read") == 1
+    assert "CHANGED  support_agent → issue_refund" in text
+    assert "  base caveat: the constructor identity is not established" in text
+
+
+def test_an_agent_new_at_the_head_states_its_tools_with_caveats(repo):
+    base = commit(repo, {"other.py": "x = 1\n"})
+    head = commit(repo, {"other.py": "x = 1\n", "app.py": _app()})
+    result = run(repo, base, head)
+
+    assert _rows(result) == [
+        ("support_agent", "issue_refund", "added", None),
+        ("support_agent", "lookup_order", "added", None),
+        ("support_agent", "track_shipment", "added", None),
+    ]
+    for row in result["rows"]:
+        assert [(c["side"], c["at"]) for c in row["caveats"]] == [("head", ESCAPE_LINE)]
+    assert result["comparison_status"] == "partial"
+
+
+def test_an_added_tool_stays_withheld_while_another_binding_is_incomplete(repo):
+    """D2 is open: "another binding on this agent is incomplete" is not a caveat.
+
+    The README shape's base side carries the binding graph's "A possibly
+    reachable tool has an incomplete binding path", derived from the same
+    constructor doubt; the reference classifier reads it as D2, so under D1
+    alone the addition is withheld, not stated.
+    """
+
+    base = commit(repo, {"app.py": _app("[lookup_order, track_shipment]")})
+    head = commit(repo, {"app.py": _app()})
+    result = run(repo, base, head)
+
+    assert _rows(result) == [("support_agent", "issue_refund", "not_established", "added")]
+    [row] = result["rows"]
+    assert row["caveats"] == []
+    assert reason_class(_reasons(row)[0]) == CALLER
+    assert any("incomplete binding path" in reason for reason in _reasons(row))
+
+
+def test_a_not_read_reason_beside_a_whole_program_one_withholds(repo):
+    dynamic = _app("TOOLS_LIST").replace("tools=TOOLS_LIST", "tools=list(TOOLS_BY_NAME.values())").replace(
+        "\n\nsupport_agent = Agent(",
+        "\n\nTOOLS_BY_NAME = {'lookup': lookup_order, 'track': track_shipment, 'refund': issue_refund}\n\nsupport_agent = Agent(",
+    )
+    base = commit(repo, {"app.py": dynamic})
+    head = commit(repo, {"app.py": dynamic.replace("return f\"refunded {amount} on {order_id}\"", "return f\"refunded {amount * 2} on {order_id}\"")})
+    result = run(repo, base, head)
+
+    assert all(row["change"] == "not_established" for row in result["rows"]), _rows(result)
+    assert all(row["caveats"] == [] for row in result["rows"])
+
+
+# -- the four wrong-candidate families of the development corpus -------------
+
+#: cianfhoghlaim/tuatha#1: the head builds the same tools through a factory.
+FACTORY_BASE = '''from google.adk.agents import Agent
+from google.adk.runners import InMemoryRunner
+
+
+def generate_appm_item(topic: str) -> str:
+    """Generate an item."""
+    return topic
+
+
+def lookup_appm_lo(code: str) -> str:
+    """Look up a learning outcome."""
+    return code
+
+
+root_agent = Agent(name="appm_agent", model="gemini-2.0-flash", tools=[generate_appm_item, lookup_appm_lo])
+runner = InMemoryRunner(agent=root_agent)
+'''
+FACTORY_HEAD = '''from google.adk.agents import Agent
+from google.adk.runners import InMemoryRunner
+from google.adk.tools import FunctionTool
+
+
+def _tool(name: str):
+    def run(topic: str) -> str:
+        return topic
+
+    run.__name__ = name
+    return FunctionTool(run)
+
+
+appm_formative_item_generate_tool = _tool("generate_appm_item")
+appm_syllabus_lookup_tool = _tool("lookup_appm_lo")
+
+root_agent = Agent(
+    name="appm_agent",
+    model="gemini-2.0-flash",
+    tools=[appm_formative_item_generate_tool, appm_syllabus_lookup_tool],
+)
+runner = InMemoryRunner(agent=root_agent)
+'''
+
+#: VidulaWickramasinghe/O.R.I.O.N#126: ``name_override`` renames a bound
+#: tool while the list holds a tool the reader cannot resolve.
+RENAME_MAIN = '''from agents import Agent, Runner
+
+from tools.legacy import legacy_report
+from tools.security import apply_security_profile_tool, list_profiles
+
+orion = Agent(name="orion", instructions="Help.", tools=[apply_security_profile_tool, list_profiles, legacy_report])
+
+
+async def main() -> None:
+    await Runner.run(orion, "hi")
+'''
+RENAME_TOOLS = '''from agents import function_tool
+
+
+@function_tool
+def list_profiles() -> str:
+    """List profiles."""
+    return "profiles"
+
+
+DECORATOR
+def apply_security_profile_tool(profile: str) -> str:
+    """Apply a profile."""
+    return profile
+'''
+RENAME_LEGACY = '''def legacy_report() -> str:
+    """Not decorated: not a tool the reader can resolve."""
+    return "report"
+'''
+
+#: buriro-ezekia/cinescout-ai#9: the list became a builder's parameter.
+PARAMETER_BASE = '''from google.adk.agents import Agent
+from google.adk.runners import InMemoryRunner
+
+
+def create_parallel_search_toolset():
+    """Search in parallel."""
+    return "toolset"
+
+
+def search_titles(query: str) -> str:
+    """Search titles."""
+    return query
+
+
+adk_agent = Agent(name="adk_agent", model="gemini-2.0-flash", tools=[search_titles, create_parallel_search_toolset])
+runner = InMemoryRunner(agent=adk_agent)
+'''
+PARAMETER_HEAD = PARAMETER_BASE.replace(
+    'adk_agent = Agent(name="adk_agent", model="gemini-2.0-flash", tools=[search_titles, create_parallel_search_toolset])',
+    'def _specialist_agent(name, tools):\n    return Agent(name=name, model="gemini-2.0-flash", tools=tools)\n\n\n'
+    'adk_agent = _specialist_agent("adk_agent", [search_titles, create_parallel_search_toolset])',
+)
+
+#: JinyanSu1/Agentic-AI-Scientist#2: the agent is now built from a subclass.
+IDENTITY_BASE = '''from agents import Agent, Runner, function_tool
+
+
+@function_tool
+def inspect_plot(path: str) -> str:
+    """Inspect a plot."""
+    return path
+
+
+@function_tool
+def run_experiment(name: str) -> str:
+    """Run an experiment."""
+    return name
+
+
+def build():
+    agent = Agent(name="research", instructions="Research.", tools=[run_experiment])
+    return Runner.run_sync(agent, "go")
+'''
+IDENTITY_HEAD = IDENTITY_BASE.replace(
+    "def build():\n    agent = Agent(name=\"research\", instructions=\"Research.\", tools=[run_experiment])",
+    "class ResearchAgent(Agent):\n    pass\n\n\n"
+    "def build():\n    agent = ResearchAgent(name=\"research\", instructions=\"Research.\", tools=[run_experiment, inspect_plot])",
+)
+
+
+@pytest.mark.parametrize(
+    ("base_files", "head_files", "expected"),
+    [
+        pytest.param(
+            {"subjects/appm.py": FACTORY_BASE},
+            {"subjects/appm.py": FACTORY_HEAD},
+            {("appm_agent", "generate_appm_item", "removed"), ("appm_agent", "lookup_appm_lo", "removed")},
+            id="factory-produced-tools",
+        ),
+        pytest.param(
+            {
+                "app/main.py": RENAME_MAIN,
+                "app/tools/__init__.py": "",
+                "app/tools/legacy.py": RENAME_LEGACY,
+                "app/tools/security.py": RENAME_TOOLS.replace("DECORATOR", "@function_tool"),
+            },
+            {
+                "app/main.py": RENAME_MAIN,
+                "app/tools/__init__.py": "",
+                "app/tools/legacy.py": RENAME_LEGACY,
+                "app/tools/security.py": RENAME_TOOLS.replace(
+                    "DECORATOR", '@function_tool(name_override="apply_security_profile")'
+                ),
+            },
+            {("orion", "apply_security_profile", "added"), ("orion", "apply_security_profile_tool", "removed")},
+            id="name-override-rename",
+        ),
+        pytest.param(
+            {"app/phase2/agent.py": PARAMETER_BASE},
+            {"app/phase2/agent.py": PARAMETER_HEAD},
+            {("adk_agent", "create_parallel_search_toolset", "removed"), ("adk_agent", "search_titles", "removed")},
+            id="list-became-a-builder-parameter",
+        ),
+        pytest.param(
+            {"ai_scientist/research.py": IDENTITY_BASE},
+            {"ai_scientist/research.py": IDENTITY_HEAD},
+            {("agent", "run_experiment", "removed")},
+            id="changed-agent-identity",
+        ),
+    ],
+)
+def test_the_corpus_wrong_candidate_families_stay_withheld(repo, base_files, head_files, expected):
+    """Each family's candidates would be false as stated; each carries a not-read reason."""
+
+    base = commit(repo, base_files)
+    head = commit(repo, {**{path: None for path in base_files if path not in head_files}, **head_files})
+    result = run(repo, base, head)
+
+    candidates = {(r["agent"], r["tool"], r["candidate_change"]) for r in result["rows"]}
+    assert candidates == expected
+    for row in result["rows"]:
+        assert row["change"] == "not_established" and row["caveats"] == [], row
+        assert any(reason_class(reason) == UNREAD for reason in _reasons(row)), _reasons(row)
+    assert result["comparison_status"] == "partial"
+
+
+# -- #867's ScopeIQ#2 case ---------------------------------------------------
+
+#: The shape of rafliogun49/scopeiq#2 (base edf6d5c0a8fbb692f1e117df77eb7ba1d63ba699,
+#: head fb0d02045b357e96ebf4cdc451e1000784bf26f7, scope ``backend``): two agent
+#: modules, three same-module ``@function_tool`` wrappers on ``social_agent``
+#: and ``rag_query`` and ``python_exec`` on ``synthesizer_agent``, five direct
+#: edges and no single root agent. Reconstructed from #867's record of the
+#: pinned refs; the tool bodies are placeholders.
+SOCIAL = '''from agents import Agent, function_tool
+
+
+@function_tool
+def search_posts(query: str) -> str:
+    """Search social posts."""
+    return query
+
+
+@function_tool
+def summarize_thread(thread_id: str) -> str:
+    """Summarize a thread."""
+    return thread_id
+
+
+@function_tool
+def score_sentiment(text: str) -> float:
+    """Score sentiment."""
+    return 0.0
+
+
+social_agent = Agent(
+    name="social",
+    instructions="Read social signals.",
+    tools=[search_posts, summarize_thread, score_sentiment],
+)
+'''
+SYNTHESIZER = '''from agents import Agent, function_tool
+
+
+@function_tool
+def rag_query(question: str) -> str:
+    """Query the knowledge base."""
+    return question
+
+
+@function_tool
+def python_exec(code: str, dataset_json: str) -> str:
+    """Run analysis code over a dataset."""
+    return f"ran {len(code)} characters over {len(dataset_json)} bytes"
+
+
+synthesizer_agent = Agent(
+    name="synthesizer",
+    instructions="Synthesize findings.",
+    tools=TOOLS,
+)
+'''
+ROUTES = '''from agents import Runner
+
+from app.agents.social import social_agent
+from app.agents.synthesizer import synthesizer_agent
+
+
+async def analyze(question: str) -> str:
+    signals = await Runner.run(social_agent, question)
+    report = await Runner.run(synthesizer_agent, signals.final_output)
+    return report.final_output
+'''
+SCOPEIQ = {
+    "backend/app/__init__.py": "",
+    "backend/app/agents/__init__.py": "",
+    "backend/app/agents/social.py": SOCIAL,
+    "backend/app/routes.py": ROUTES,
+}
+
+
+def _scopeiq(repo) -> tuple[str, str]:
+    base = commit(repo, {**SCOPEIQ, "backend/app/agents/synthesizer.py": SYNTHESIZER.replace("TOOLS", "[rag_query]")})
+    head = commit(
+        repo, {**SCOPEIQ, "backend/app/agents/synthesizer.py": SYNTHESIZER.replace("TOOLS", "[rag_query, python_exec]")}
+    )
+    return base, head
+
+
+def test_scopeiq_two_agents_five_direct_edges_and_no_single_root(repo):
+    base, head = _scopeiq(repo)
+    result = run(repo, base, head)
+
+    assert sorted(agent["name"] for agent in result["head"]["agents"]) == ["social_agent", "synthesizer_agent"]
+    assert result["head"]["binding_count"] == 5
+    assert result["base"]["binding_count"] == 4
+    # The change is the one candidate, on the agent that owns it, with where
+    # it is bound and defined; the agent nothing changed has no row.
+    [row] = result["rows"]
+    assert (row["agent"], row["tool"], row["candidate_change"]) == ("synthesizer_agent", "python_exec", "added")
+    assert row["before"] is None
+    assert row["after"]["binding_location"] == "backend/app/agents/synthesizer.py:16"
+    assert row["after"]["definition"]["source"] == "backend/app/agents/synthesizer.py"
+    assert row["after"]["signature"] == "python_exec(code, dataset_json) -> str"
+    # No root is asserted and nothing claims the change is complete.
+    assert result["comparison_status"] == "partial"
+    assert not any(key in result for key in ("root_agent", "release_decision", "merge_verdict"))
+
+
+# -- the summary order -------------------------------------------------------
+
+
+def _binding(tool: str, digest: str) -> dict:
+    return {
+        "agent": "a",
+        "agent_source": "app.py",
+        "tool": tool,
+        "binding_location": "app.py:9",
+        "edge_type": "direct_tool",
+        "definition": {"source": "app.py", "line": 3, "implementation_sha256": digest},
+        "signature": f"{tool}() -> str",
+    }
+
+
+def test_the_text_leads_with_changes_then_each_caveat_once_then_what_was_withheld():
+    caveat = "the constructor identity is not established: a framework constructor or namespace is retained or used opaquely in app.py:40"
+    withheld = "OpenAI Agents SDK agent 'b' at other.py:4 binds unresolved tool 'x': it resolves to nothing."
+    rows = [
+        {
+            "agent": "a", "agent_source": "app.py", "tool": tool, "change": "changed", "candidate_change": None,
+            "uncertainty": {}, "caveats": [{"side": side, "reason": caveat, "at": "app.py:40"} for side in ("base", "head")],
+            "before": _binding(tool, "1" * 64), "after": _binding(tool, "2" * 64),
+        }
+        for tool in ("read", "write")
+    ] + [
+        {
+            "agent": "b", "agent_source": "other.py", "tool": "send", "change": "not_established",
+            "candidate_change": "added", "uncertainty": {"base": [withheld]}, "caveats": [],
+            "before": None, "after": {**_binding("send", "3" * 64), "agent": "b", "agent_source": "other.py"},
+        }
+    ]
+    # The withheld agent's row comes first in row order; its finding follows.
+    rows = rows[2:] + rows[:2]
+    payload = {"rows": rows, "base": {"limits": [], "coverage_gaps": []}, "head": {"limits": [], "coverage_gaps": []}}
+    summary = build_summary(payload)
+
+    assert [finding["agent"] for finding in summary["findings"]] == ["a", "b"]
+    assert summary["counts"]["with_caveats"] == 2
+    [cause] = summary["caveats"]
+    assert cause["rows"] == [1, 2] and cause["reasons"] == 1
+    lines = summary_lines(summary)
+    order = [
+        next(i for i, line in enumerate(lines) if line.startswith(prefix))
+        for prefix in ("Findings:", "a [partial]: ~read, ~write", "Caveats: 2 rows state their change", "b [partial]: ?+send", "Not established:")
+    ]
+    assert order == sorted(order), lines
+    assert sum(caveat in line for line in lines) == 1
