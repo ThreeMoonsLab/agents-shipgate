@@ -7,6 +7,7 @@ so the row has to state that fact rather than a signature alone.
 import json
 
 import pytest
+from application_doubts import candidate
 from test_application_diff import commit, run
 from test_application_diff import repo as repo
 from typer.testing import CliRunner
@@ -38,7 +39,7 @@ def _added(repo, body: str, *, extra: dict[str, str] | None = None, established:
     else:
         assert result["comparison_status"] == "partial"
         assert row["change"] == "not_established"
-        assert row["candidate_change"] == "added"
+        assert candidate(row) == "added"
         assert any("constructor" in gap["reason"] for gap in result["head"]["coverage_gaps"])
     return row["after"], result, (base, head)
 

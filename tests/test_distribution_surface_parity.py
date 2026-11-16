@@ -183,6 +183,7 @@ SURFACES: tuple[Surface, ...] = (
         "application_diff",
         (
             "src/agents_shipgate/cli/application_diff.py",
+            "src/agents_shipgate/cli/application_caveats.py",
             "src/agents_shipgate/cli/application_scope.py",
             "src/agents_shipgate/cli/application_summary.py",
             "src/agents_shipgate/inputs/tool_reach.py",
@@ -226,6 +227,10 @@ SURFACES: tuple[Surface, ...] = (
         # and its readers' doubt kinds, not an engine verdict, release or
         # merge answer, so neither is one of the claims checked here
         # (`tests/test_application_read_same.py`).
+        # A row whose every reason is a whole-program doubt states its change
+        # with those reasons as `caveats` (#1147, D1); the reasons are the
+        # readers' own, moved from `uncertainty`, and keep the answer
+        # `partial`, so they add no claim (`tests/test_application_observed_rows.py`).
         {},
     ),
     Surface(

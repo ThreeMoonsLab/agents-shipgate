@@ -7,6 +7,7 @@ every bound tool as REMOVED under ``compared``.
 """
 
 import pytest
+from application_doubts import candidate
 from test_application_diff import SDK, commit, run
 from test_application_diff import repo as repo
 
@@ -254,7 +255,7 @@ def test_handoff_reference_is_not_an_observed_construction(repo):
     assert [(r["agent"], r["tool"], r["change"]) for r in result["rows"]] == [
         ("worker", "execute", "not_established"),
     ]
-    assert result["rows"][-1]["candidate_change"] == "removed"
+    assert candidate(result["rows"][-1]) == "removed"
     # The bindings that read the same on both sides are no rows; their
     # agents' doubt is named once each (#1146).
     assert [(e["agent"], e["tools"]) for e in result["read_same"]] == [

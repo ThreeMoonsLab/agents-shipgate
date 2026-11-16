@@ -10,6 +10,7 @@ follow, with why.
 from __future__ import annotations
 
 import pytest
+from application_doubts import candidate, doubted
 from test_imported_tool_bindings import _adk, _commit, _compare, _edges, _git, _write
 
 AGENT = '''from google.adk.agents import LlmAgent
@@ -258,8 +259,8 @@ def test_application_diff_shows_the_memory_tools_a_factory_adds(tmp_path):
     result = _compare(tmp_path, base, head, "--scope", "ai-agent")
 
     assert result["comparison_status"] == "partial"
-    assert all(row["change"] == "not_established" for row in result["rows"])
-    assert [(row["agent"], row["tool"], row["candidate_change"]) for row in result["rows"] if row["candidate_change"] == "added"] == [
+    assert all(doubted(row) for row in result["rows"])
+    assert [(row["agent"], row["tool"], candidate(row)) for row in result["rows"] if candidate(row) == "added"] == [
         ("visulate_root_agent", "save_memory_record", "added"),
     ]
     assert any("constructor identity is not established" in gap["reason"] for gap in result["head"]["coverage_gaps"])
@@ -292,9 +293,9 @@ def test_a_factory_s_function_changing_is_an_implementation_change(tmp_path):
     head = _commit(tmp_path, {"ai-agent/common/tools.py": MEMORY.replace("return content", "return content.upper()")})
     result = _compare(tmp_path, base, head, "--scope", "ai-agent")
     assert result["comparison_status"] == "partial"
-    assert all(row["change"] == "not_established" for row in result["rows"])
+    assert all(doubted(row) for row in result["rows"])
     row = next(row for row in result["rows"] if row["tool"] == "save_memory_record")
-    assert row["candidate_change"] == "changed"
+    assert candidate(row) == "changed"
     assert row["before"]["definition"]["implementation_sha256"] != row["after"]["definition"]["implementation_sha256"]
     assert any("constructor identity is not established" in gap["reason"] for gap in result["head"]["coverage_gaps"])
 

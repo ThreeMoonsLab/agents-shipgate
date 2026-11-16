@@ -14,6 +14,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from application_doubts import candidate, doubted
 from typer.testing import CliRunner
 
 from agents_shipgate.cli.main import app
@@ -542,8 +543,8 @@ def test_application_diff_shows_the_two_memory_tool_additions(tmp_path):
     assert result["comparison_status"] == "partial"
     assert result["base"]["binding_count"] == 4
     assert result["head"]["binding_count"] == 6
-    assert all(row["change"] == "not_established" for row in result["rows"])
-    rows = [(row["agent"], row["tool"], row["candidate_change"]) for row in result["rows"] if row["candidate_change"] == "added"]
+    assert all(doubted(row) for row in result["rows"])
+    rows = [(row["agent"], row["tool"], candidate(row)) for row in result["rows"] if candidate(row) == "added"]
     # Dynamic package loading withholds authority. The four unchanged
     # candidates are still not relabelled as possible additions.
     assert rows == [
@@ -605,8 +606,8 @@ def test_application_diff_keeps_unresolved_import_diagnostics_beside_constructor
 
     assert result["comparison_status"] == "partial"
     if external:
-        assert result["rows"] and all(row["change"] == "not_established" for row in result["rows"])
-        (row,) = [row for row in result["rows"] if row["candidate_change"] == "added"]
+        assert result["rows"] and all(doubted(row) for row in result["rows"])
+        (row,) = [row for row in result["rows"] if candidate(row) == "added"]
         assert (row["agent"], row["tool"]) == ("support", "escalate")
         assert row["after"]["definition"]["source"] == "agent.py"
         assert any(gap["agent"] == "support" and "unread external imported handle" in gap["reason"]
@@ -644,7 +645,7 @@ def test_application_diff_names_an_unresolved_wrapper_once_beside_constructor_li
         ("support", "lookup", "not_established" if external else "added")
     ]
     if external:
-        assert result["rows"][0]["candidate_change"] == "added"
+        assert candidate(result["rows"][0]) == "added"
         assert result["rows"][0]["after"]["definition"]["source"] == "agent.py"
         assert any(gap["agent"] == "support" and "unread external imported handle" in gap["reason"]
                    for gap in result["head"]["coverage_gaps"])
@@ -682,7 +683,7 @@ def test_external_tool_ownership_follows_actual_module_imports(tmp_path, wrapped
     assert row["after"]["definition"]["source"] == "support.py"
     support_gaps = [gap for gap in result["head"]["coverage_gaps"] if gap["agent"] == "support"]
     if imported:
-        assert row["candidate_change"] == "added"
+        assert candidate(row) == "added"
         assert any("unread external imported handle" in gap["reason"] for gap in support_gaps)
     else:
         assert not support_gaps  # An independently discovered file was not imported here.

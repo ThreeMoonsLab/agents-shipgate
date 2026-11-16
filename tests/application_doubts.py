@@ -33,6 +33,14 @@ def doubts_by_side(row: dict) -> dict[str, list[str]]:
     return sides
 
 
+def doubted_rows(result: dict) -> list[tuple[str, str]]:
+    """``(agent, tool)`` of every row; each must carry its doubt."""
+
+    undoubted = [(row["agent"], row["tool"], row["change"]) for row in result["rows"] if not doubted(row)]
+    assert not undoubted, undoubted
+    return [(row["agent"], row["tool"]) for row in result["rows"]]
+
+
 def candidate(row: dict) -> str | None:
     """The change a doubted row names: its candidate if withheld, its change if stated."""
 
