@@ -7,20 +7,37 @@ constructs a release manifest, supplies declarations, or publishes a verdict.
 from __future__ import annotations
 
 import ast
+import functools
 import hashlib
 import json
 import os
 import re
 import sys
 import tempfile
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Any
 
 import typer
 
-from agents_shipgate.cli.application_caveats import only_caveats
+from agents_shipgate.cli.application_caveats import (
+    ELSEWHERE,
+    WRITE_ELSEWHERE_MARKER,
+    only_caveats,
+    reason_class,
+)
+from agents_shipgate.cli.application_evidence import (
+    ADK,
+    MAX_PLACES,
+    SDK,
+    EvidenceIndex,
+    Interference,
+    Stop,
+    build_index,
+    consumer_line,
+    parse_stop,
+)
 from agents_shipgate.cli.application_scope import derive_scopes
 from agents_shipgate.cli.application_summary import (
     DETAIL_ROW_LIMIT,
@@ -1959,6 +1976,297 @@ def _unobserved_agent_gaps(
                 )
 
 
+#: What an agent's incomplete construction makes the binding graph say about
+#: every binding of that agent. Each restates a cause recorded beside it on
+#: the same agent; with no cause left it says nothing (#1147, part 2).
+_DERIVED_INCOMPLETENESS = frozenset(
+    {
+        "A possibly reachable tool has an incomplete binding path; provide a complete static graph or reviewed declaration.",
+        "A handoff from a reachable agent is incomplete; its downstream capability surface cannot be proven.",
+        "This handoff binding was read from an incomplete construction.",
+    }
+)
+_ASSUMPTION = (
+    "Framework names are assumed not to be rebound, and agents' tools, handoffs and sub-agents "
+    "not to be changed, by code outside the repository or by names built at run time "
+    "(reflection, exec, computed imports). Every Python file of the repository was searched "
+    "for both on each side, and a whole-program doubt is raised only where that search found one."
+)
+
+
+def _consumer_at(root: Path, path: str, line: int, local_roots: set[str]) -> bool:
+    """Whether a reader's opaque use at ``path:line`` is no escape of the framework (``consumer_line``)."""
+
+    file = root / path
+    try:
+        if not file.is_file() or not file.resolve().is_relative_to(root.resolve()):
+            return False
+        return consumer_line(ast.parse(file.read_bytes()), line, local_roots)
+    except (SyntaxError, ValueError, RecursionError, OSError):
+        return False
+
+
+def _repository_python(workspace: Path, commit: str) -> list[tuple[str, str, int]] | None:
+    """``(path, object, size)`` of every regular ``.py`` file in the commit, or None if unlisted."""
+
+    output = _run_git_bounded_output(
+        workspace,
+        ["--literal-pathspecs", "ls-tree", "-r", "-z", "-l", "--full-tree", commit],
+        max_output_bytes=64 * 1024 * 1024,
+    )
+    if output is None:
+        return None
+    files = []
+    for raw in output.split(b"\0"):
+        meta, _, name = raw.partition(b"\t")
+        fields = meta.split()
+        if fields[:1] in ([b"100644"], [b"100755"]) and len(fields) == 4 and name.endswith(b".py"):
+            files.append((name.decode("utf-8", errors="replace"), fields[2].decode("ascii"), int(fields[3])))
+    return files
+
+
+def _evidence(workspace: Path, commit: str, cache: dict[str, EvidenceIndex]) -> EvidenceIndex:
+    """One search of the commit's whole repository, shared by every scope that asks."""
+
+    if commit not in cache:
+        files = _repository_python(workspace, commit)
+        if files is None:
+            cache[commit] = EvidenceIndex(incomplete="the repository's file listing could not be read")
+        else:
+            cache[commit] = build_index(
+                files, lambda pending: _batch_blobs(workspace, pending), is_test=_is_test_path
+            )
+    return cache[commit]
+
+
+def _agent_names(root: Path, source: str, location: str | None, name: str) -> set[str]:
+    """The names an agent is known by in its module: its identity and what its construction is assigned to."""
+
+    names = {name}
+    path, _, line = (location or "").rpartition(":")
+    file = root / source
+    if not line.isdecimal() or not file.is_file():
+        return names
+    try:
+        tree = ast.parse(file.read_bytes())
+    except (SyntaxError, ValueError, RecursionError, OSError):
+        return names
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assign | ast.AnnAssign) and node.value is not None:
+            if node.value.lineno <= int(line) <= (node.value.end_lineno or node.value.lineno):
+                targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+                names.update(target.id for target in targets if isinstance(target, ast.Name))
+    return names
+
+
+def _reaches(item: Interference, names: set[str], module: str) -> bool | None:
+    """Whether a write or escape is about this agent: True, False, or None when not identified."""
+
+    if item.target is None:
+        return None
+    if item.target not in names:
+        return False
+    dotted = module.removesuffix(".py").removesuffix("/__init__").replace("/", ".")
+    if item.module is None:
+        return item.path == module
+    return not item.module or dotted.endswith(item.module) or item.module.endswith(dotted)
+
+
+def _places(items: list[Interference], scope: str) -> str:
+    """Up to ``MAX_PLACES`` evidence places, spelled from the scope when inside it."""
+
+    def spelled(item: Interference) -> str:
+        path = PurePosixPath(item.path)
+        if scope not in {"", "."} and path.is_relative_to(scope):
+            return f"{path.relative_to(scope).as_posix()}:{item.line} {item.text}"
+        return f"{item.place} {item.text}" if scope in {"", "."} else f"the repository's {item.place} {item.text}"
+
+    shown = "; ".join(spelled(item) for item in items[:MAX_PLACES])
+    more = len(items) - MAX_PLACES
+    return shown + (f"; and {more} more" if more > 0 else "")
+
+
+def _answer_stops(
+    side: Observations,
+    scope: str,
+    root: Path,
+    index: Callable[[], EvidenceIndex],
+) -> tuple[int, set[tuple[str | None, str | None]]]:
+    """Raise a whole-program doubt only where the repository shows interference (#1147, part 2).
+
+    A reason that only names where a reader's proof stopped
+    (``application_evidence.parse_stop``) is answered by the evidence search:
+    with interference of its framework anywhere in the repository it becomes
+    a doubt that names that line; without, it is not a doubt at all. When an
+    agent has no reason left for its incompleteness, what the binding graph
+    derived from it goes too. Returns how many doubts were answered with no
+    evidence, and the agents (``(source, agent)``; ``None`` for a doubt about
+    a whole file or scope) one of whose doubts was answered or replaced.
+    """
+
+    def kinds_of(gap: dict[str, Any]) -> frozenset[str]:
+        return side.doubts.get((gap["source"], gap["agent"], gap["tool"], gap["reason"]), frozenset())
+
+    stops: dict[int, Stop] = {}
+    for position, gap in enumerate(side.coverage_gaps):
+        stop = parse_stop(gap["reason"]) if reason_class(gap["reason"], kinds_of(gap)) == ELSEWHERE else None
+        if stop is not None:
+            stops[position] = stop
+    if not stops:
+        return 0, set()
+    evidence = index()
+    if evidence.incomplete is not None:
+        side.limits.append(
+            f"Whole-program doubts are kept as read: the repository's evidence search did not finish "
+            f"({evidence.incomplete})."
+        )
+        return 0, set()
+    for position, stop in list(stops.items()):
+        if stop.consumer_at is not None and not _consumer_at(root, *stop.consumer_at, evidence.local_roots):
+            del stops[position]  # The framework escapes there, or a value goes to unread code: it stays.
+    if not stops:
+        return 0, set()
+    stop_reasons = {side.coverage_gaps[position]["reason"] for position in stops}
+    repository_scope = "" if scope in {"", "."} else scope
+    # Where the framework import is resolved without any sys.path change.
+    roots = {"", evidence.import_root(repository_scope)}
+    framework = {item["path"]: item["type"] for item in side.sources}
+
+    def family(gap: dict[str, Any]) -> set[str]:
+        if gap["source"] in framework:
+            return {framework[gap["source"]]}
+        reason = gap["reason"]
+        if reason.startswith("Google ADK"):
+            return {ADK}
+        if reason.startswith("OpenAI Agents SDK"):
+            return {SDK}
+        return {SDK, ADK}
+
+    def repository_path(path: str) -> str:
+        return path if not repository_scope else f"{repository_scope}/{path}"
+
+    answered = 0
+    touched: set[tuple[str | None, str | None]] = set()
+    kept: list[dict[str, Any]] = []
+    replaced: list[dict[str, Any]] = []
+    for position, gap in enumerate(side.coverage_gaps):
+        if position not in stops:
+            kept.append(gap)
+            continue
+        stop = stops[position]
+        found = [
+            item
+            for kind in sorted(family(gap))
+            for item in evidence.rebinding(kind, roots, path_changed="import_search" in stop.kinds)
+        ]
+        if stop.definition is not None:
+            for other in evidence.same_module_elsewhere(repository_path(stop.definition), stop.definition):
+                found.append(
+                    Interference("shadow", other, 1, f"is another module an import of {stop.definition} can find")
+                )
+        touched.add((gap["source"], gap["agent"]))
+        if found:
+            # The stop stands, now as a statement of what was found and where.
+            found = sorted(set(found), key=lambda item: (item.path, item.line, item.text))
+            lead = (
+                "The definition read is not established as the one bound: import search identity is unread"
+                if "definition" in stop.kinds
+                else "The constructor identity is not established"
+            )
+            item = {**gap, "reason": f"{lead}: the repository shows interference: {_places(found, scope)}."}
+            # It doubts what the stop it replaces doubted.
+            side.doubts[(item["source"], item["agent"], item["tool"], item["reason"])] = kinds_of(gap)
+            replaced.append(item)
+        else:
+            answered += 1
+    if not answered and not replaced:
+        return 0, set()
+    side.coverage_gaps = kept + [gap for gap in replaced if gap not in kept]
+    # A derived statement about an agent whose every recorded cause is gone.
+    for source, agent in touched:
+        causes = [
+            gap
+            for gap in side.coverage_gaps
+            if gap["reason"] not in _DERIVED_INCOMPLETENESS
+            and gap["tool"] is None
+            and (gap["agent"] in (None, agent))
+            and (gap["source"] is None or gap["source"] == source)
+        ]
+        if not causes:
+            side.coverage_gaps = [
+                gap
+                for gap in side.coverage_gaps
+                if not (gap["reason"] in _DERIVED_INCOMPLETENESS and gap["agent"] == agent and gap["source"] == source)
+            ]
+    reasons = {gap["reason"] for gap in side.coverage_gaps}
+    dropped = stop_reasons | _DERIVED_INCOMPLETENESS
+    # What a removed gap doubted is no longer said of anything.
+    present = {(gap["source"], gap["agent"], gap["tool"], gap["reason"]) for gap in side.coverage_gaps}
+    side.doubts = {key: kinds for key, kinds in side.doubts.items() if key in present}
+    side.limits = [limit for limit in side.limits if limit not in dropped or limit in reasons]
+    side.limits.extend(gap["reason"] for gap in replaced if gap["reason"] not in side.limits)
+    if side.status == "partial" and not side.coverage_gaps:
+        side.status = "complete"
+    return answered, touched
+
+
+def _raise_writes(
+    side: Observations,
+    scope: str,
+    root: Path,
+    index: Callable[[], EvidenceIndex],
+    touched: set[tuple[str | None, str | None]],
+) -> None:
+    """What other code does to an agent whose doubts were answered, on either side (#1147, part 2).
+
+    The answered doubt stood in for the question whether other code changes
+    the agent after construction; the write search answers it now. A write to
+    this agent by name withholds its rows and names the line; a write the
+    search cannot tie to an agent, a copy of it with other capabilities, or a
+    hand-off to code the repository does not hold is a caveat naming the
+    line. A doubt stated for a whole file stood for every agent it builds.
+    """
+
+    if not touched:
+        return
+    evidence = index()
+    if evidence.incomplete is not None:
+        return  # The doubts were kept as read on this side, or the other side searched.
+    repository_scope = "" if scope in {"", "."} else scope
+    names_touched = {agent for _, agent in touched}
+    sources_touched = {source for source, agent in touched if agent is None}
+    agents = {
+        key for key in side.agents
+        if key[1] in names_touched or key[0] in sources_touched or None in sources_touched
+    }
+    writes = evidence.writes_and_escapes()
+    for source, agent in sorted(agents):
+        names = _agent_names(root, source, (side.agents.get((source, agent)) or {}).get("location"), agent)
+        module = source if not repository_scope else f"{repository_scope}/{source}"
+        withheld, caveats = [], []
+        for item in writes:
+            about = _reaches(item, names, module)
+            if about is False or (about is None and item.kind == "escape"):
+                continue
+            (withheld if about and item.kind == "capability" and not item.copy else caveats).append(item)
+        bindings = [key[2] for key in side.bindings if key[:2] == (source, agent)]
+        if withheld:
+            message = (
+                f"Agent {agent!r}: its tools, handoffs, MCP servers or sub-agents are changed outside the "
+                f"construction the comparison read: {_places(withheld, scope)}; the list it holds may be "
+                "changed in place."
+            )
+            for tool in [None, *bindings]:
+                side.gap(message, source=source, agent=agent, tool=tool, doubts=(DOUBT_CONSTRUCTION,))
+        if caveats:
+            message = (
+                f"Other code may change what {agent!r} holds at run time: {_places(caveats, scope)}; "
+                f"{WRITE_ELSEWHERE_MARKER}."
+            )
+            for tool in [None, *bindings]:
+                side.gap(message, source=source, agent=agent, tool=tool, doubts=(DOUBT_CONSTRUCTION,))
+
+
 def _location(scope: str, path: str | None) -> str | None:
     if path is None:
         return None
@@ -2307,6 +2615,7 @@ def run_application_diff(
             "base_scope": old_scope,
             "reason": "Selected with --scope.",
         }
+    evidence: dict[str, EvidenceIndex] = {}
     comparisons = [
         _compare_scopes(
             workspace,
@@ -2316,6 +2625,7 @@ def run_application_diff(
             max_python_files=max_python_files,
             engine=engine,
             derived=scope is None,
+            evidence=evidence,
         )
         for old_scope, new_scope in pairs
     ]
@@ -2361,8 +2671,12 @@ def _compare_scopes(
     max_python_files: int,
     engine: dict[str, Any],
     derived: bool,
+    evidence: dict[str, EvidenceIndex],
 ) -> dict[str, Any]:
-    """One comparison of ``base`` and ``head`` (``(ref, commit, scope)``)."""
+    """One comparison of ``base`` and ``head`` (``(ref, commit, scope)``).
+
+    ``evidence`` caches each commit's repository search across comparisons.
+    """
 
     from agents_shipgate.cli.diff import _refuse_objects_missing
 
@@ -2422,6 +2736,17 @@ def _compare_scopes(
             )
         _reconcile_submodules(old, new)
         _reconcile_unresolved_links(old, new)
+        # A whole-program doubt only on evidence of interference, searched
+        # for in each side's whole repository (#1147, part 2).
+        base_index = functools.partial(_evidence, workspace, base_commit, evidence)
+        head_index = functools.partial(_evidence, workspace, head_commit, evidence)
+        old_root, new_root = scratch / "base" / old_scope, scratch / "head" / scope
+        answered_base, touched_base = _answer_stops(old, old_scope, old_root, base_index)
+        answered_head, touched_head = _answer_stops(new, scope, new_root, head_index)
+        answered = answered_base + answered_head
+        # A doubt answered on either side stood in for the write question on both.
+        _raise_writes(old, old_scope, old_root, base_index, touched_base | touched_head)
+        _raise_writes(new, scope, new_root, head_index, touched_base | touched_head)
         moves = _align_exact_moves(workspace, base_commit, head_commit, old, new)
         target_moves = {m["base_source"]: m["head_source"] for m in moves}
         _unobserved_agent_gaps(
@@ -2455,6 +2780,9 @@ def _compare_scopes(
         # Present only when an agent has such bindings, so an answer without
         # them is the one it was.
         **({"read_same": read_same} if read_same else {}),
+        # What the answer assumes where it raised no whole-program doubt
+        # (#1147, part 2): present only when a doubt was answered so.
+        **({"assumptions": [_ASSUMPTION]} if answered else {}),
         "limits": list(_LIMITS),
     }
 
@@ -2559,6 +2887,11 @@ def _combined(
             for row in item["rows"]
         ],
         **({"read_same": read_same} if read_same else {}),
+        **(
+            {"assumptions": [_ASSUMPTION]}
+            if any(item.get("assumptions") for item in comparisons)
+            else {}
+        ),
         "comparisons": comparisons,
         "scope_selection": scope_selection,
         "limits": list(_LIMITS),
@@ -2597,6 +2930,9 @@ def _print_comparison(payload: dict[str, Any], base_commit: str, head_commit: st
                 typer.echo(f"Scope {item['head']['scope']}: {item['comparison_status']}")
             _print_rows(item, _one_line)
     _print_excluded_tests(payload, _one_line)
+    for assumption in payload.get("assumptions", []):
+        # Stated once per answer, never per row (#1147, part 2).
+        typer.echo(f"Assumed: {_one_line(assumption)}")
     typer.echo(payload["limits"][-1])
 
 

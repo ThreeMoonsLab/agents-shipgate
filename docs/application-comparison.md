@@ -245,6 +245,66 @@ change, so it "appears", and it is a false row if the source contradicts it
 (the owner's ruling D3 (a), 2026-11-15). `benchmark/application-q2/summarize.py`
 reports how many stated rows carry a caveat.
 
+### When a doubt is raised at all
+
+"No other code interferes with this agent" cannot be proven statically, and
+the readers' proofs stop short of it in most applications: a
+`Runner.run(agent, …)` beside the construction, a builder reachable through
+`importlib`, a `sys.path` line, another module importing the agent. A reason
+that only names where such a proof stopped is answered by one syntax-tree pass
+over every Python file of each side's repository — the whole repository, not
+only the compared scope, and never test code (#1147, part 2). It answers five
+stops, each read from the reason's whole text; a reason it does not read in
+full is not one of them and stays as read:
+
+| Stop | Answered by |
+| --- | --- |
+| The builder's callers could not all be found (the caller census) | The rebinding search below: the census only gathered the modules whose import patches the proof checks, and the search reads every module |
+| `sys.path` or an import-search carrier changes | A repository module or regular package named like the framework (`agents.py`, `agents/__init__.py`, `google/adk/__init__.py`) anywhere in the repository; for a tool's definition, another repository module at the same import path |
+| Another module imports the agent | The write search below: an agent handed to other code is not a doubt about its constructor |
+| A framework name is used where the reader does not follow it | Only when every framework name on that line is a call of the framework's own consumer: `Runner.run`, `Runner.run_sync`, `Runner.run_streamed`, `handoff`, Google ADK's `Runner`, `InMemoryRunner`, `App`, `AgentTool` and the agent constructors. Any other use stays as read |
+| An import the scope does not read could rebind the constructor name | The rebinding search below |
+
+- **Rebinding.** An assignment, `del`, `setattr` or namespace write to a
+  framework name (`agents.Agent = …`, `setattr(adk, "LlmAgent", …)`,
+  `vars(agents).update(Agent=…)`), to a construction or lookup dunder on any
+  receiver (`B.__init__ = …`, `value.__class__.__init__ = …`), or to a name a
+  repository module re-exports from the framework (`Carrier.x = …` after
+  `from bridge import Carrier`); a module that binds a framework constructor
+  name and is star-imported; a write to `sys.modules` other than its own entry,
+  `sys.meta_path`, `sys.path_hooks` or `builtins.__import__`; a repository
+  module or regular package named like the framework at the repository root or
+  a compared scope's import root, or anywhere once the repository writes
+  `sys.path`. A directory without `__init__.py` is a namespace portion, which an
+  installed package outranks, so it is not one. Found: the stop stays, now a
+  caveat that names the line (`the repository shows interference: patch.py:3
+  assigns agents.Agent`). Not found: no doubt.
+- **Writes to an agent's capability fields** — `x.tools = …`,
+  `x.tools.append(…)`, `setattr(x, "tools", …)` — anywhere in the repository,
+  asked of every agent one of whose stops was answered, on either side. One
+  that names this agent withholds its rows and names the line. One the search
+  cannot tie to an agent, a copy with other capabilities (`x.clone(tools=…)`),
+  or the agent handed to code the repository does not hold, other than a
+  consumer above, is a caveat that names the line. An object of a class that
+  derives from no agent class (`self` in such a class, `payload = Request(…)`)
+  is not an agent.
+
+When an agent has no recorded reason left for its incompleteness, what the
+binding graph derived from it ("A possibly reachable tool has an incomplete
+binding path") goes with it. What no search answers — reflection, `exec`,
+names built at run time, code outside the repository — is stated once per
+answer in the top-level `assumptions`, printed once as `Assumed: …`, and only
+when a stop was answered. A search that cannot finish (more than 20,000 files
+or 128 MB, a file over 2 MB, a file that does not parse) answers nothing: the
+doubts stay as read, and a limit says why.
+
+The OpenAI Agents SDK README shape, whose only stop is `Runner.run(...)`, now
+answers `+issue_refund` with no caveat and `compared`; with
+`support_agent.tools = [lookup_order]` after the construction, the row is
+withheld and names that line. Stops not answered here — a decorator or class
+hook the reader does not follow, a framework name handed to other code,
+reflection or `exec` machinery — keep their doubts as read.
+
 ## A scope derived from the change
 
 Without `--scope`, the comparison does not read the whole repository, nor only
