@@ -49,6 +49,15 @@ FUNCTION_LIBRARIES = frozenset({"builtins", "subprocess", "os", "shutil", "async
 
 _QUOTED = re.compile(r"""(?<!\w)'[^']*'(?!\w)|(?<!\w)"[^"]*"(?!\w)|`[^`]*`""")
 _LOCATION = re.compile(r"[\w.\-/]+\.py(?::\d+)?")
+#: A reader's agent-level statement of a doubt it also attached to the
+#: agent's bindings: "OpenAI Agents SDK agent 'a' at app.py:3: its constructor
+#: identity is not established: …" is the bindings' "the constructor identity
+#: is not established: …".
+_AGENT_PREFIX = re.compile(r"^(?:OpenAI Agents SDK agent '[^']*' at [\w.\-/]+\.py:\d+|Google ADK agent '[^']*'): its ")
+
+
+def _as_binding_reason(reason: str) -> str:
+    return _AGENT_PREFIX.sub("the ", reason).rstrip(".")
 
 
 def effect_phrase(effect: dict[str, Any]) -> str:
@@ -611,9 +620,12 @@ def build_summary(payload: dict[str, Any]) -> dict[str, Any]:
     tied |= {caveat["reason"] for row in rows for caveat in row.get("caveats") or []}
     tied |= {reason for entry in same.values() for reasons in entry["uncertainty"].values() for reason in reasons}
     tied |= set((payload.get("scope_selection") or {}).get("limits") or [])
+    # The agent's own statement of a doubt its bindings carry is said by them
+    # (#1147: a caveat is stated once per cause).
+    tied_bindings = {_as_binding_reason(reason) for reason in tied}
     by_agent: dict[str | None, list[tuple[str, str]]] = {}
     for side, agent, reason in _side_gaps(payload):
-        if reason not in tied:
+        if reason not in tied and _as_binding_reason(reason) not in tied_bindings:
             by_agent.setdefault(agent, []).append((side, reason))
 
     findings: list[dict[str, Any]] = []

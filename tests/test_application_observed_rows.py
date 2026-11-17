@@ -218,9 +218,18 @@ def test_a_changed_tool_with_only_a_whole_program_doubt_states_its_change_with_c
     assert (finding["status"], finding["caveats"]) == ("partial", [0])
     assert finding["tools"][0]["caveats"] == [0]
 
+    # The reader also states the doubt for the agent; its rows already say it.
+    agent_level = [
+        gap["reason"] for gap in result["head"]["coverage_gaps"] if gap["tool"] is None and "constructor identity" in gap["reason"]
+    ]
+    # What is left for the agent is the graph's own derived statement.
+    assert agent_level and finding["agent_limits"]["count"] == 1
+    assert "constructor identity" not in finding["agent_limits"]["first"]
+
     text = _text(repo, base, head)
     assert "support_agent [partial]: ~issue_refund (" in text and "1 caveat below" in text
     assert "?~issue_refund" not in text
+    assert "binding graph is also incomplete: 1 limit (base/head); first: A possibly reachable tool" in text
     assert text.count("Caveats: 1 row states its change as read") == 1
     assert "CHANGED  support_agent → issue_refund" in text
     assert "  base caveat: the constructor identity is not established" in text
