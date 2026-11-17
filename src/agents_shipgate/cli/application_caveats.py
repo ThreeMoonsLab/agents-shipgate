@@ -36,7 +36,11 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 
-from agents_shipgate.core.domain import DOUBT_DEFINITION_IDENTITY, DOUBT_IMPORT_SEARCH, DOUBT_SETTINGS
+from agents_shipgate.core.domain import (
+    DOUBT_DEFINITION_IDENTITY,
+    DOUBT_IMPORT_SEARCH,
+    DOUBT_SETTINGS,
+)
 
 UNREAD = "unread"
 CALLER = "caller"
