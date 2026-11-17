@@ -42,12 +42,13 @@ a per-row doubt. Nothing here imports or runs repository code.
 from __future__ import annotations
 
 import ast
-import builtins
 import re
 import warnings
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import PurePosixPath
+
+from agents_shipgate.inputs.tool_reach import _BUILTIN_NAMES as _BUILTINS
 
 SDK = "openai_agents_sdk"
 ADK = "google_adk"
@@ -375,8 +376,9 @@ def _owned_use(scan: _ModuleScan, parents: dict[int, ast.AST], name: ast.Name) -
 
 
 #: Names Python binds without an import: never repository code to search, and
-#: never handed an agent by the frameworks' own calls.
-_BUILTIN_NAMES = frozenset(dir(builtins))
+#: never handed an agent by the frameworks' own calls. Written out in
+#: ``tool_reach``: the scanner imports no ``builtins``.
+_BUILTIN_NAMES = _BUILTINS
 #: The most files and bytes one side's search reads.
 MAX_FILES = 20_000
 MAX_BYTES = 128 * 1024 * 1024
