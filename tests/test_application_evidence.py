@@ -33,7 +33,12 @@ from test_application_diff import repo as repo
 from test_application_observed_rows import SCOPEIQ, SYNTHESIZER, _rows
 from typer.testing import CliRunner
 
-from agents_shipgate.cli.application_evidence import build_index, consumer_line, escape_line, parse_stop
+from agents_shipgate.cli.application_evidence import (
+    build_index,
+    consumer_line,
+    escape_line,
+    parse_stop,
+)
 from agents_shipgate.cli.main import app
 
 #: The OpenAI Agents SDK README shape (#1146).
