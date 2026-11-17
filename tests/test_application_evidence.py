@@ -33,7 +33,7 @@ from test_application_diff import repo as repo
 from test_application_observed_rows import SCOPEIQ, SYNTHESIZER, _rows
 from typer.testing import CliRunner
 
-from agents_shipgate.cli.application_evidence import build_index, consumer_line, parse_stop
+from agents_shipgate.cli.application_evidence import build_index, consumer_line, escape_line, parse_stop
 from agents_shipgate.cli.main import app
 
 #: The OpenAI Agents SDK README shape (#1146).
@@ -376,3 +376,76 @@ def test_test_code_is_not_searched():
         files, lambda pending: {path: texts[path] for path, _, _ in pending}, is_test=lambda path: path.startswith("tests/")
     )
     assert index.items == [] and index.files == 0
+
+
+def test_evidence_outside_the_derived_scope_is_placed_from_the_repository_root(repo):
+    """A caveat names the interference where it is, not inside the compared scope."""
+
+    files = {"svc/__init__.py": "", "patch.py": "import agents\n\nagents.Agent = agents.Agent\n"}
+    base = commit(repo, {**files, "svc/app.py": _readme()})
+    head = commit(repo, {**files, "svc/app.py": _readme(refund=DOUBLED)})
+    result = run(repo, base, head)
+
+    assert result["scope_selection"]["scopes"] == ["svc"]
+    [row] = [row for row in result["rows"] if row["tool"] == "issue_refund"]
+    assert row["change"] == "changed"
+    assert {caveat["at"] for caveat in row["caveats"]} == {"patch.py:3"}
+    assert all("the repository's patch.py:3 assigns agents.Agent" in caveat["reason"] for caveat in row["caveats"])
+
+
+@pytest.mark.parametrize(
+    ("source", "answered"),
+    [
+        ("from app import agent\nfrom agents import Runner\nRunner.run_sync(agent, 'x')\n", True),
+        (
+            "from app import agent as a\nfrom google.adk.runners import Runner\n"
+            "runner = Runner(agent=a, app_name='x', session_service=None)\n",
+            True,
+        ),
+        ("from app import agent\nfrom google.adk.agents import Agent\nroot = Agent(name='r', sub_agents=[agent])\n", True),
+        # A re-export: what the importers of this module do is not read here.
+        ("from app import agent\n", False),
+        ("from app import agent\nfrom agents import Runner\nRunner.run_sync(agent, 'x')\nprint(agent.name)\n", False),
+        ("from app import agent\nfrom vendor import register\nregister(agent)\n", False),
+        ("from app import agent\nfrom shared import register\nregister(agent)\n", False),
+        ("from app import agent\nagent.tools = []\n", False),
+        ("from app import agent\ndef f():\n    global agent\n    agent = None\n", False),
+        ("import app\nfrom agents import Runner\nRunner.run_sync(app.agent, 'x')\n", False),
+    ],
+)
+def test_an_imported_agent_is_no_doubt_only_when_handed_to_the_framework_alone(source, answered):
+    assert escape_line(ast.parse(source), 1, "agent") is answered
+
+
+def _index(texts):
+    files = [(path, str(number), len(text)) for number, (path, text) in enumerate(sorted(texts.items()))]
+    return build_index(files, lambda pending: {path: texts[path] for path, _, _ in pending}, is_test=lambda _: False)
+
+
+def test_an_agent_handed_to_a_name_the_module_never_binds_is_an_escape():
+    index = _index({"app.py": "from agents import Agent\nagent = Agent(name='a')\nconsume(agent)\nprint(agent)\n"})
+    assert [(item.kind, item.place, item.target) for item in index.writes_and_escapes()] == [
+        ("escape", "app.py:3", "agent")
+    ]
+
+
+@pytest.mark.parametrize(
+    "write",
+    ["value.cr_frame.f_globals['Agent'] = object\n", "frame.f_globals.update({'Agent': object})\n", "table['LlmAgent'] = 1\n"],
+)
+def test_a_framework_name_written_through_any_mapping_is_evidence(write):
+    index = _index({"patch.py": "def patch(value, frame, table):\n    " + write})
+    assert [(item.kind, item.place) for item in index.items] == [("framework_name", "patch.py:2")]
+
+
+def test_a_module_imported_by_other_repository_code_is_recorded():
+    index = _index(
+        {
+            "pkg/__init__.py": "",
+            "pkg/service.py": "from .agents import support\n",
+            "pkg/agents.py": "x = 1\n",
+            "main.py": "from pkg import service\n",
+        }
+    )
+    assert {"pkg/service.py", "pkg/agents.py", "pkg/__init__.py"} <= index.imported_paths
+    assert "main.py" not in index.imported_paths

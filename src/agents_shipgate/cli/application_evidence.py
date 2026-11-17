@@ -42,6 +42,7 @@ from __future__ import annotations
 import ast
 import builtins
 import re
+import warnings
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import PurePosixPath
@@ -118,8 +119,10 @@ class Stop:
     - ``definition``: a tool's definition was read through such a search
       (``definition`` holds its scope-relative path). Only another repository
       module at the same import path could then be the one bound.
-    - ``escape``: another module imports the constructed agent. Not a doubt
-      about its constructor; what that module does to it is the write search.
+    - ``escape``: another module imports the constructed value. Not a doubt
+      about its constructor when that module only hands it to the framework's
+      own consumers and no repository module imports that module
+      (``escape_line``); anything else it does stays as read.
     - ``consumer``: the framework namespace is used where the reader does not
       follow it (``consumer_at``). Not a doubt when every framework name on that
       line is a call of the framework's own consumer (item 3).
@@ -130,6 +133,8 @@ class Stop:
     kinds: frozenset[str]
     consumer_at: tuple[str, int] | None = None
     definition: str | None = None
+    #: ``escape``: where the import is and the name it retains.
+    escape_at: tuple[str, int, str] | None = None
 
 
 _PLACE = r"[\w.\-/]+\.py:\d+"
@@ -143,7 +148,13 @@ _ISSUES = (
             r"|retains an imported sys/site namespace; import search identity is unread)"
         ),
     ),
-    ("escape", re.compile(rf"an import at {_PLACE} retains the constructed value from {_PLACE} through '[^']+'")),
+    (
+        "escape",
+        re.compile(
+            r"an import at (?P<path>[\w.\-/]+\.py):(?P<line>\d+) retains the constructed value from "
+            rf"{_PLACE} through '(?P<name>[^']+)'"
+        ),
+    ),
     ("consumer", re.compile(r"a framework constructor or namespace is retained or used opaquely in (?P<path>[\w.\-/]+\.py):(?P<line>\d+)")),
     (
         "reassign",
@@ -208,7 +219,10 @@ def parse_stop(reason: str) -> Stop | None:
         kinds.add(found[0])
         if found[0] == "consumer":
             consumer = (found[1].group("path"), int(found[1].group("line")))
-        return Stop(frozenset(kinds), consumer, definition)
+        escape = None
+        if found[0] == "escape":
+            escape = (found[1].group("path"), int(found[1].group("line")), found[1].group("name"))
+        return Stop(frozenset(kinds), consumer, definition, escape)
     # A census detail stated on its own: "Google ADK agent 'a': 'f' (x.py:3)
     # may be reached through dynamic import machinery at y.py:6".
     bare = re.sub(r"^Google ADK agent '[^']*': ", "", text)
@@ -260,6 +274,65 @@ def consumer_line(tree: ast.Module, line: int, local_roots: frozenset[str] | set
         if root not in _BUILTIN_NAMES:
             return False
     return bool(used) or any(isinstance(node, ast.Call) and node.lineno == line for node in ast.walk(tree))
+
+
+def escape_line(tree: ast.Module, line: int, name: str) -> bool:
+    """Whether a module that imports a constructed value only hands it to the framework (item 2).
+
+    The import at ``line`` must bind ``name`` by ``from … import``, and every
+    use in the module of the name it binds must be an argument of the
+    framework's own consumer (``Runner(agent=…)``, ``Runner.run(agent, …)``,
+    another agent's constructor) or an ``isinstance`` test; there must be one.
+    An unused import (a re-export), a module import, an attribute of the
+    value, a store, or any other use leaves the stop as read. Whether other
+    repository code imports this module is the caller's to check.
+    """
+
+    bound = None
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and node.lineno <= line <= (node.end_lineno or node.lineno):
+            for alias in node.names:
+                if alias.name == name:
+                    bound = alias.asname or alias.name
+    if bound is None:
+        return False
+    scan = _ModuleScan("", tree, set())
+    scan._bind_imports()
+    parents: dict[int, ast.AST] = {}
+    for parent in ast.walk(tree):
+        for child in ast.iter_child_nodes(parent):
+            parents[id(child)] = parent
+    uses = [node for node in ast.walk(tree) if isinstance(node, ast.Name) and node.id == bound]
+    if any(isinstance(node, ast.Global | ast.Nonlocal) and bound in node.names for node in ast.walk(tree)):
+        return False
+    return bool(uses) and all(_consumed(scan, parents, use) for use in uses)
+
+
+def _consumed(scan: _ModuleScan, parents: dict[int, ast.AST], name: ast.Name) -> bool:
+    """``name`` is handed, as it is, to the framework's own consumer, or tested with ``isinstance``."""
+
+    if not isinstance(name.ctx, ast.Load):
+        return False
+    current: ast.AST = name
+    while id(current) in parents and isinstance(parents[id(current)], ast.List | ast.Tuple | ast.Starred | ast.keyword):
+        current = parents[id(current)]
+    call = parents.get(id(current))
+    if not isinstance(call, ast.Call) or call.func is current:
+        return False
+    if isinstance(call.func, ast.Name) and call.func.id == "isinstance" and call.args[:1] == [current]:
+        return True
+    return _is_consumer(scan, call.func)
+
+
+def _is_consumer(scan: _ModuleScan, func: ast.expr) -> bool:
+    """A call of the framework's own consumer: ``Runner.run``, ADK's ``Runner``, an agent constructor."""
+
+    callee = _root_name(func)
+    if callee not in scan.framework:
+        return False
+    family, dotted = scan.framework[callee]
+    tail = ".".join([dotted.rsplit(".", 1)[-1], *ast.unparse(func).split(".")[1:]])
+    return tail in _CONSUMERS[family]
 
 
 def _owned_use(scan: _ModuleScan, parents: dict[int, ast.AST], name: ast.Name) -> bool:
@@ -347,6 +420,9 @@ class EvidenceIndex:
     local_roots: set[str] = field(default_factory=set)
     #: Every product ``.py`` path searched.
     paths: list[str] = field(default_factory=list)
+    #: Every repository path some repository import may load (generous: by
+    #: path suffix, so a module is never taken for one nothing imports).
+    imported_paths: set[str] = field(default_factory=set)
 
     def rebinding(self, family: str, roots: set[str], *, path_changed: bool = False) -> list[Interference]:
         """Evidence that what a framework name resolves to is not the framework's.
@@ -442,7 +518,10 @@ def build_index(
     scans: dict[str, _ModuleScan] = {}
     for path, _, _ in sorted(product):
         try:
-            tree = ast.parse(texts[path])
+            with warnings.catch_warnings():
+                # A repository's own invalid escapes are not this search's to report.
+                warnings.simplefilter("ignore", SyntaxWarning)
+                tree = ast.parse(texts[path])
         except (SyntaxError, ValueError, RecursionError):
             index.incomplete = f"{path} could not be parsed"
             return index
@@ -457,6 +536,9 @@ def build_index(
     # Which names each module binds to a framework name, through any chain of
     # repository re-exports; a write into one is a write to the framework.
     modules = _Modules(index.paths)
+    for path, scan in scans.items():
+        for module in scan.import_names:
+            index.imported_paths.update(other for other in modules(module, path) if other != path)
     reexported = {path: set(scan.framework) for path, scan in scans.items()}
     grown = True
     while grown:
@@ -577,11 +659,16 @@ class _ModuleScan:
         self.reexport_writes: list[tuple[str, str, int, str]] = []
         #: ``(bound, module, name)`` of every name imported from repository code.
         self.local_imports: list[tuple[str, str, str]] = []
+        #: Every dotted module an import statement here may load (``import a.b``:
+        #: ``a.b``; ``from a import b``: ``a`` and ``a.b``).
+        self.import_names: list[str] = []
+        self._bound_names: set[str] | None = None
 
     # -- bindings -------------------------------------------------------
     def _bind_imports(self) -> None:
         for node in ast.walk(self.tree):
             if isinstance(node, ast.Import):
+                self.import_names.extend(alias.name for alias in node.names)
                 for alias in node.names:
                     top = alias.name.split(".", 1)[0]
                     bound = alias.asname or top
@@ -598,6 +685,8 @@ class _ModuleScan:
             elif isinstance(node, ast.ImportFrom):
                 module = node.module or ""
                 top = module.split(".", 1)[0]
+                self.import_names.append(module)
+                self.import_names.extend(f"{module}.{alias.name}" if module else alias.name for alias in node.names)
                 local = bool(node.level) or top in self.local_roots
                 for alias in node.names:
                     if alias.name == "*":
@@ -730,6 +819,27 @@ class _ModuleScan:
             name = member
         self.reexport_writes.append((module, name, getattr(node, "lineno", 1), text))
 
+    def _bound(self) -> set[str]:
+        """Every name this module binds anywhere: defined, assigned, a parameter, imported."""
+
+        if self._bound_names is None:
+            names = set(self.framework) | set(self.imported) | self.sys_names | set(self.sys_attrs) | self.builtins_names
+            for node in ast.walk(self.tree):
+                if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store | ast.Del):
+                    names.add(node.id)
+                elif isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
+                    names.add(node.name)
+                elif isinstance(node, ast.arg):
+                    names.add(node.arg)
+                elif isinstance(node, ast.ExceptHandler | ast.MatchAs | ast.MatchStar) and node.name:
+                    names.add(node.name)
+                elif isinstance(node, ast.MatchMapping) and node.rest:
+                    names.add(node.rest)
+                elif isinstance(node, ast.alias):
+                    names.add(node.asname or node.name.split(".", 1)[0])
+            self._bound_names = names
+        return self._bound_names
+
     def _is_sys(self, node: ast.AST, attr: str) -> bool:
         if isinstance(node, ast.Attribute) and node.attr == attr:
             return isinstance(node.value, ast.Name) and node.value.id in self.sys_names
@@ -782,6 +892,10 @@ class _ModuleScan:
                     self._add("framework_name", statement, f"{verb} {_short(target)}", families or BOTH)
             elif isinstance(holder, ast.Attribute) and holder.attr in _CAPABILITIES:
                 self._capability(statement, holder.value, f"{verb} {_short(target)}", classes)
+            elif isinstance(target.slice, ast.Constant) and target.slice.value in _EXPORTS:
+                # ``carrier["Agent"] = …`` into whatever mapping: a namespace
+                # the search did not recognise is still named by its key.
+                self._add("framework_name", statement, f"{verb} {_short(target)}", _EXPORTS[target.slice.value])
 
     def _call(self, node: ast.Call, classes: dict[int, str]) -> None:
         func = node.func
@@ -862,16 +976,17 @@ class _ModuleScan:
             return
         callee = _root_name(node.func)
         if callee in self.framework:
-            family, dotted = self.framework[callee]
-            spelled = ast.unparse(node.func)
-            tail = ".".join([dotted.rsplit(".", 1)[-1], *spelled.split(".")[1:]])
-            if tail in _CONSUMERS[family]:
+            if _is_consumer(self, node.func):
                 return  # The framework's own consumer (item 3).
-        elif callee not in self.imported or self.imported[callee][2]:
-            # This module's own code, repository code, a built-in or a local
-            # value's method: the write search reads what the repository
-            # holds, and nothing else is imported here.
+        elif callee in self.imported:
+            if self.imported[callee][2]:
+                return  # Repository code: the write search reads what it does.
+        elif callee is not None and (callee in self._bound() or callee in _BUILTIN_NAMES):
+            # This module's own code, a built-in or a local value's method.
             return
+        # Otherwise code the repository does not hold: an import from outside
+        # it, a name this module never binds (``consume(agent)``), a computed
+        # callee.
         for value in handed:
             name = value.id
             module, original, _ = self.imported.get(name, (None, name, False))
@@ -885,9 +1000,9 @@ class _ModuleScan:
 
 
 def _is_namespace(node: ast.expr) -> bool:
-    """``x.__dict__``, ``vars(x)``, ``globals()`` or ``f.__globals__``."""
+    """``x.__dict__``, ``vars(x)``, ``globals()``, ``f.__globals__`` or a frame's ``f_globals``."""
 
-    if isinstance(node, ast.Attribute) and node.attr in {"__dict__", "__globals__"}:
+    if isinstance(node, ast.Attribute) and node.attr in {"__dict__", "__globals__", "f_globals", "f_locals", "f_builtins"}:
         return True
     return isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in {"vars", "globals"}
 

@@ -28,7 +28,7 @@ import json
 from pathlib import Path
 
 import pytest
-from application_doubts import candidate
+from application_doubts import candidate, doubted
 from test_application_diff import SDK, assert_every_change_says_what, commit, run
 from test_application_diff import repo as repo
 from typer.testing import CliRunner
@@ -862,7 +862,8 @@ def test_an_import_search_doubt_is_said_as_one(repo):
     )
     head = commit(repo, {"agent.py": _SEARCH_AGENT.replace("TOOLS", "[lookup, execute]")})
     result = run(repo, base, head, "--scope", ".")
-    assert [(r["tool"], r["candidate_change"]) for r in result["rows"]] == [("execute", "added")]
+    assert [(r["tool"], candidate(r)) for r in result["rows"]] == [("execute", "added")]
+    assert all(doubted(r) for r in result["rows"])
     [same] = result["read_same"]
     assert (same["tools"], same["doubts"]) == (["lookup"], ["construction", "import_search"])
     result = CliRunner().invoke(

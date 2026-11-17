@@ -342,9 +342,13 @@ def test_nonlocal_follows_the_outer_function_binding(repo):
     base = commit(repo, {"agent.py": source, "billing.py": BILLING_SDK, "support.py": SUPPORT_SDK})
     head = commit(repo, {"support.py": SUPPORT_SDK.replace("'support'", "q.upper()")})
     result = run(repo, base, head)
-    _constructor_candidate(result, "agent", "lookup", "changed", repo=repo, source="support.py",
-                           reason="'inner' (agent.py:8) is decorated, nested, or rebound")
-    assert doubted_rows(result) == [("agent", "lookup")]
+    # #1147 part 2: the caller census of the nested builder stops at 'inner'
+    # (agent.py:8), but nothing in the repository rebinds a framework name,
+    # so the row is stated; the definition is the outer function's import.
+    assert result["comparison_status"] == "compared", result["head"]["coverage_gaps"]
+    [row] = result["rows"]
+    assert (row["agent"], row["tool"], row["change"]) == ("agent", "lookup", "changed")
+    assert row["after"]["definition"]["source"] == "support.py"
 
 
 @pytest.mark.parametrize(
@@ -883,10 +887,17 @@ def test_an_import_fallback_does_not_hide_the_agents_other_changes(repo, directi
     base = commit(repo, {"agent.py": without if direction == "added" else with_delete})
     head = commit(repo, {"agent.py": with_delete if direction == "added" else without})
     result = run(repo, base, head)
-    _constructor_candidate(result, "app", "delete_customer_account", direction, repo=repo, source="agent.py")
-    _constructor_candidate(result, "app", "search", "changed", repo=repo, source="agent.py",
-                           reason="'search' is bound more than once")
-    assert doubted_rows(result) == [("app", "delete_customer_account"), ("app", "search")]
+    # #1147 part 2: importing `fast_search`, which the repository does not
+    # hold, is no evidence that `Agent` is rebound (code outside the
+    # repository is the answer's stated assumption), so the added or removed
+    # tool is stated; which `search` is bound is still not read.
+    rows = {row["tool"]: row for row in result["rows"]}
+    assert rows["delete_customer_account"]["change"] == direction
+    assert not doubted(rows["delete_customer_account"])
+    assert rows["search"]["change"] == "not_established" and candidate(rows["search"]) == "changed"
+    reasons = [gap["reason"] for side in ("base", "head") for gap in result[side]["coverage_gaps"]]
+    assert any("'search' is bound more than once" in reason for reason in reasons)
+    assert result["comparison_status"] == "partial"
 
 
 @pytest.mark.parametrize(

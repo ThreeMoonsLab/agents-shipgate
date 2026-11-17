@@ -36,6 +36,7 @@ from agents_shipgate.cli.application_evidence import (
     Stop,
     build_index,
     consumer_line,
+    escape_line,
     parse_stop,
 )
 from agents_shipgate.cli.application_scope import derive_scopes
@@ -2006,6 +2007,18 @@ def _consumer_at(root: Path, path: str, line: int, local_roots: set[str]) -> boo
         return False
 
 
+def _escape_at(root: Path, path: str, line: int, name: str) -> bool:
+    """Whether the module importing a constructed value hands it only to the framework (``escape_line``)."""
+
+    file = root / path
+    try:
+        if not file.is_file() or not file.resolve().is_relative_to(root.resolve()):
+            return False
+        return escape_line(ast.parse(file.read_bytes()), line, name)
+    except (SyntaxError, ValueError, RecursionError, OSError):
+        return False
+
+
 def _repository_python(workspace: Path, commit: str) -> list[tuple[str, str, int]] | None:
     """``(path, object, size)`` of every regular ``.py`` file in the commit, or None if unlisted."""
 
@@ -2121,13 +2134,19 @@ def _answer_stops(
             f"({evidence.incomplete})."
         )
         return 0, set()
+    repository_scope = "" if scope in {"", "."} else scope
     for position, stop in list(stops.items()):
         if stop.consumer_at is not None and not _consumer_at(root, *stop.consumer_at, evidence.local_roots):
             del stops[position]  # The framework escapes there, or a value goes to unread code: it stays.
+        elif stop.escape_at is not None and (
+            not _escape_at(root, *stop.escape_at)
+            or (f"{repository_scope}/{stop.escape_at[0]}" if repository_scope else stop.escape_at[0])
+            in evidence.imported_paths
+        ):
+            del stops[position]  # The value goes to other code, or its module is imported: it stays.
     if not stops:
         return 0, set()
     stop_reasons = {side.coverage_gaps[position]["reason"] for position in stops}
-    repository_scope = "" if scope in {"", "."} else scope
     # Where the framework import is resolved without any sys.path change.
     roots = {"", evidence.import_root(repository_scope)}
     framework = {item["path"]: item["type"] for item in side.sources}
@@ -2757,7 +2776,11 @@ def _compare_scopes(
             row["before"] = _published_binding(row["before"], old_scope)
             row["after"] = _published_binding(row["after"], scope)
             for caveat in row["caveats"]:
-                caveat["at"] = _location(old_scope if caveat["side"] == "base" else scope, caveat["at"])
+                # A place the evidence search spells from the repository root
+                # (``the repository's main.py:3``) is not inside the scope.
+                rooted = caveat["at"] is not None and f"the repository's {caveat['at']}" in caveat["reason"]
+                if not rooted:
+                    caveat["at"] = _location(old_scope if caveat["side"] == "base" else scope, caveat["at"])
     # A binding that reads the same but is not established is not a no-change
     # result for its agent (#1146), and a row stated with caveats is not a
     # complete answer (#1147).
