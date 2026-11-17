@@ -48,6 +48,12 @@ from agents_shipgate.cli.application_caveats import (
 )
 from agents_shipgate.cli.application_summary import build_summary, summary_lines
 from agents_shipgate.cli.main import app
+from agents_shipgate.core.domain import (
+    DOUBT_CONSTRUCTION,
+    DOUBT_DEFINITION_IDENTITY,
+    DOUBT_IMPORT_SEARCH,
+    DOUBT_SETTINGS,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -142,6 +148,30 @@ def test_an_unknown_reason_never_states_a_change():
     assert not only_caveats([])
     assert not only_caveats(["the constructor identity is not established: x", "Something new."])
     assert only_caveats(["the constructor identity is not established: x"])
+
+
+@pytest.mark.parametrize("kind", [DOUBT_DEFINITION_IDENTITY, DOUBT_SETTINGS])
+def test_a_reason_recorded_as_doubting_what_is_bound_withholds_whatever_its_text(kind):
+    """#1146's doubt kinds can only move a reason toward withholding."""
+
+    reason = "the constructor identity is not established: x"
+    assert reason_class(reason) == ELSEWHERE
+    assert reason_class(reason, frozenset({kind})) == UNREAD
+    assert reason_class(reason, frozenset({DOUBT_CONSTRUCTION, DOUBT_IMPORT_SEARCH})) == ELSEWHERE
+    assert not only_caveats([reason], {reason: frozenset({kind})})
+    assert only_caveats([reason], {reason: frozenset({DOUBT_IMPORT_SEARCH})})
+
+
+def test_the_readers_kind_decides_before_the_text():
+    """#1146's tags: an import-search doubt is a caveat whatever its text; a construction doubt is read by text."""
+
+    unmarked = "OpenAI Agents SDK agent 'a' at app.py:3 binds 'f' (tools.py:1), but x; the definition read for it is not established as the one bound."
+    assert reason_class(unmarked) == UNREAD
+    assert reason_class(unmarked, frozenset({DOUBT_IMPORT_SEARCH})) == ELSEWHERE
+    # A construction read in part is not read; a constructor not proved is a caveat.
+    assert reason_class("This handoff binding was read from an incomplete construction.", frozenset({DOUBT_CONSTRUCTION})) == UNREAD
+    assert reason_class("the constructor identity is not established: x", frozenset({DOUBT_CONSTRUCTION})) == ELSEWHERE
+    assert reason_class("something new", frozenset({DOUBT_CONSTRUCTION})) == UNREAD
 
 
 def test_every_marker_is_a_message_the_engine_writes():

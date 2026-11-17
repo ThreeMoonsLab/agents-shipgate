@@ -1523,6 +1523,7 @@ def _reads_the_same(
 
 
 _REASON_PLACE = re.compile(r"[\w.\-/]+\.py:\d+")
+_IMPORT_PLACE = re.compile(r"an import at ([\w.\-/]+\.py:\d+) retains")
 
 
 def _caveats(
@@ -1537,7 +1538,9 @@ def _caveats(
 
     The place is the last ``file:line`` the reason names: the reasons name the
     agent first and the cause last (``agent 'x' at app.py:24: … used opaquely
-    in app.py:32``). A reason that names none (a census bound) is placed where
+    in app.py:32``), except that a retained value is placed at the import
+    that retains it (``an import at main.py:3 retains the constructed value
+    from app.py:24``). A reason that names none (a census bound) is placed where
     that side binds the tool, or, on the side that does not bind it, at that
     side's construction of the agent; else at the other side's binding. Paths
     are scope-relative, as the bindings' are, until they are published.
@@ -1549,8 +1552,8 @@ def _caveats(
         construction = (observed.agents.get(key[:2]) or {}).get("location")
         fallback = (binding or {}).get("binding_location") or construction or (other or {}).get("binding_location")
         for reason in uncertainty.get(side, []):
-            places = _REASON_PLACE.findall(reason)
-            item = {"side": side, "reason": reason, "at": places[-1] if places else fallback}
+            places = _IMPORT_PLACE.findall(reason) or _REASON_PLACE.findall(reason)[-1:]
+            item = {"side": side, "reason": reason, "at": places[0] if places else fallback}
             if item not in caveats:
                 caveats.append(item)
     return caveats

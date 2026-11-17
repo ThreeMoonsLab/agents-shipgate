@@ -20,18 +20,23 @@ established. They fall into three classes:
   (``added``, ``removed`` or ``changed``) and carries the reasons as
   ``caveats`` (#1147, D1).
 
-The markers are the issue's reference classifier, verbatim, so the engine and
-the benchmark's offline re-tier agree on every reason. A reason no marker
-names is ``unread``: an unknown reason never states a change. A reason its
-reader records as doubting which definition or settings are bound (#1146) is
-``unread`` too, whatever its text.
+The readers record what each reason doubts (#1146) for the reasons they
+attach to a binding, and that kind decides first: a doubt about which
+definition or settings are bound is ``unread`` and a doubt only about which
+file an import search reaches is ``elsewhere``, whatever the text. A doubt
+about whether the agent's construction holds the binding covers both a
+constructor or caller census that was not proved (``elsewhere``) and a
+construction read in part (``unread``), so for it, as for a reason no reader
+classified, the issue's reference classifier decides, verbatim, so the engine
+and the benchmark's offline re-tier agree. A reason no marker names is
+``unread``: an unknown reason never states a change.
 """
 
 from __future__ import annotations
 
 from collections.abc import Mapping
 
-from agents_shipgate.core.domain import DOUBT_DEFINITION_IDENTITY, DOUBT_SETTINGS
+from agents_shipgate.core.domain import DOUBT_DEFINITION_IDENTITY, DOUBT_IMPORT_SEARCH, DOUBT_SETTINGS
 
 UNREAD = "unread"
 CALLER = "caller"
@@ -68,6 +73,8 @@ ELSEWHERE_MARKERS = (
 #: read may not be the one bound: such a reason withholds the row whatever its
 #: text, so a kind can only move a reason toward withholding.
 UNREAD_DOUBTS = frozenset({DOUBT_DEFINITION_IDENTITY, DOUBT_SETTINGS})
+#: Only which file an import search reaches: a whole-program doubt (D1).
+ELSEWHERE_DOUBTS = frozenset({DOUBT_IMPORT_SEARCH})
 #: A list built by an expression the reader does not resolve.
 _DYNAMIC_LIST_MARKERS = ("dynamic tools expression", "dynamic handoffs")
 
@@ -76,10 +83,14 @@ def reason_class(reason: str, doubts: frozenset[str] = frozenset()) -> str:
     """``unread``, ``caller`` or ``elsewhere`` for one recorded reason.
 
     ``doubts`` is what the reader that wrote the reason recorded it as
-    doubting (#1146): which definition or settings are bound is not read.
+    doubting (#1146); empty when it recorded nothing.
     """
 
-    if doubts & UNREAD_DOUBTS or any(marker in reason for marker in UNREAD_MARKERS):
+    if doubts & UNREAD_DOUBTS:
+        return UNREAD
+    if doubts and doubts <= ELSEWHERE_DOUBTS:
+        return ELSEWHERE
+    if any(marker in reason for marker in UNREAD_MARKERS):
         return UNREAD
     if any(marker in reason for marker in _DYNAMIC_LIST_MARKERS):
         # A dynamic list is unread, unless what the reader names as not read
