@@ -21,8 +21,10 @@ test code excluded):
    ``setattr(x, "tools", …)``, ``x.clone(tools=…)``).
 2. **Constructor identity is not escape.** What ``Agent`` names at a call site
    is a question about rebinding (item 1). Whether the constructed object is
-   changed later is the capability-write search; an agent handed to other
-   code is not a doubt about its constructor.
+   changed later is the capability-write search. A module that imports the
+   constructed value is no doubt only when it hands it to the framework's
+   own consumers alone and nothing imports that module (``escape_line``):
+   the write search does not follow a value through other code.
 3. **The framework's own consumers.** ``Runner.run``, ``Runner.run_sync``,
    ``Runner.run_streamed``, ``handoff``, ADK's ``Runner(agent=…)``,
    ``InMemoryRunner``, ``App``, ``AgentTool`` and the framework's agent

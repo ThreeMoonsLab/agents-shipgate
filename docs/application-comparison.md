@@ -261,14 +261,16 @@ full is not one of them and stays as read:
 | --- | --- |
 | The builder's callers could not all be found (the caller census) | The rebinding search below: the census only gathered the modules whose import patches the proof checks, and the search reads every module |
 | `sys.path` or an import-search carrier changes | A repository module or regular package named like the framework (`agents.py`, `agents/__init__.py`, `google/adk/__init__.py`) anywhere in the repository; for a tool's definition, another repository module at the same import path |
-| Another module imports the agent | The write search below: an agent handed to other code is not a doubt about its constructor |
-| A framework name is used where the reader does not follow it | Only when every framework name on that line is a call of the framework's own consumer: `Runner.run`, `Runner.run_sync`, `Runner.run_streamed`, `handoff`, Google ADK's `Runner`, `InMemoryRunner`, `App`, `AgentTool` and the agent constructors. Any other use stays as read |
+| Another module imports the agent | Only when that module hands it to the framework's own consumers alone (below), as an argument, at least once and nowhere else, and no repository module imports that module. A re-export, an attribute of the value, a store, or a module import of it stays as read |
+| A framework name is used where the reader does not follow it | Only when every framework name in that module is the framework's own (a call of it, a value handed to it, a decorator, an annotation, an `isinstance` test) and every call on that line is of the framework, a built-in, or code the repository holds, whose writes the search reads. The framework's own consumers are `Runner.run`, `Runner.run_sync`, `Runner.run_streamed`, `handoff`, Google ADK's `Runner`, `InMemoryRunner`, `App`, `AgentTool` and the agent constructors. Any other use stays as read |
 | An import the scope does not read could rebind the constructor name | The rebinding search below |
 
 - **Rebinding.** An assignment, `del`, `setattr` or namespace write to a
   framework name (`agents.Agent = …`, `setattr(adk, "LlmAgent", …)`,
   `vars(agents).update(Agent=…)`), to a construction or lookup dunder on any
-  receiver (`B.__init__ = …`, `value.__class__.__init__ = …`), or to a name a
+  receiver (`B.__init__ = …`, `value.__class__.__init__ = …`), through any
+  mapping keyed by a framework constructor name (`frame.f_globals["Agent"] =
+  …`), or to a name a
   repository module re-exports from the framework (`Carrier.x = …` after
   `from bridge import Carrier`); a module that binds a framework constructor
   name and is star-imported; a write to `sys.modules` other than its own entry,
@@ -284,7 +286,8 @@ full is not one of them and stays as read:
   asked of every agent one of whose stops was answered, on either side. One
   that names this agent withholds its rows and names the line. One the search
   cannot tie to an agent, a copy with other capabilities (`x.clone(tools=…)`),
-  or the agent handed to code the repository does not hold, other than a
+  or the agent handed to code the repository does not hold (an import from
+  outside it, a name the module never binds, a computed callee), other than a
   consumer above, is a caveat that names the line. An object of a class that
   derives from no agent class (`self` in such a class, `payload = Request(…)`)
   is not an agent.
