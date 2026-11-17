@@ -55,7 +55,7 @@ Finance_Agent_Preflight [partial]: +load_and_validate, +missing_data (reach: non
   +load_and_validate: no outbound call or library effect established; first unread: app/tools/FinanceAgent/tools.py:39 calls asyncio.to_thread, which is not read (and 80 more)
   +missing_data: no outbound call or library effect established; first unread: app/tools/FinanceAgent/tools.py:39 calls asyncio.to_thread, which is not read (and 101 more)
 Caveats: 2 rows state their change as read; the rest of the program was not proven to leave them so (1 cause).
-  - the constructor identity is not established: the constructor caller census is not established: 'run_finance_preflight_agent' (app/Agent/financeAgent.py:139)'s module is used through computed access or as a value at app/api.py:32; 'run_finance_preflight_agent' (app/Agent/financeAgent.py:139)'s retained namespace is used through computed access or as a value at app/api.py:32 [2 rows, head]
+  - Other code may change what 'Finance_Agent_Preflight' holds at run time: app/service/approval.py:428 copies with new capabilities: decision_agent.clone(tools=[tool] if approved else []); whether it reaches this agent is not established. [2 rows, head]
 ```
 
 A row whose list or tool was not read is still withheld as `not_established`.
