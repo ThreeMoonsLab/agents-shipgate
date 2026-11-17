@@ -181,6 +181,19 @@ def test_the_readers_kind_decides_before_the_text():
     )
     assert reason_class(reassign) == UNREAD
     assert reason_class(reassign, frozenset({DOUBT_DEFINITION_IDENTITY})) == UNREAD
+    # kkmiecik-coder/CRM#5: a census doubt joined to an unread list (#1001's)
+    # is still a list that was not read.
+    crm = (
+        "The source initializer names 'policz_wycene', but its binding is not established: the constructor caller "
+        "census is not established: 'zbuduj_agenta_wyceny' (bots_pro/agenci.py:65) may be reached through dynamic "
+        "import machinery at _smoke.py:5; OpenAI Agents SDK agent 'Wycena' at bots_pro/agenci.py:84 uses a dynamic "
+        "tools expression; its binding graph is incomplete. Not read: `NARZEDZIA_WYCENY` may be changed in place in "
+        "bots_pro/agenci.py (bots_pro/agenci.py:91).; the constructor identity is not established: the constructor "
+        "caller census is not established: 'zbuduj_agenta_wyceny' (bots_pro/agenci.py:65) may be reached through "
+        "dynamic import machinery at _smoke.py:5"
+    )
+    assert reason_class(crm, frozenset({DOUBT_CONSTRUCTION})) == UNREAD
+    assert not only_caveats([crm], {crm: frozenset({DOUBT_CONSTRUCTION})})
 
 
 def test_every_marker_is_a_message_the_engine_writes():
@@ -368,29 +381,163 @@ RENAME_LEGACY = '''def legacy_report() -> str:
     return "report"
 '''
 
-#: buriro-ezekia/cinescout-ai#9: the list became a builder's parameter.
-PARAMETER_BASE = '''from google.adk.agents import Agent
-from google.adk.runners import InMemoryRunner
+#: buriro-ezekia/cinescout-ai#9 (merge base 47a1cabd, head 24d9459d): the list
+#: became a builder's parameter. At the head, ``create_evidence_verifier``
+#: (app/phase2/agent.py:74) still passes ``create_parallel_search_toolset()``
+#: through ``_specialist_agent``, which forwards ``tools`` (L49, ``tools or
+#: []``); the base built the same agent directly, and the pipeline went from
+#: ``SequentialAgent(sub_agents=…)`` to ``Workflow(edges=…)``. The toolset
+#: factory and its ``web_search``/``web_fetch`` filter are unchanged, so the
+#: candidate removal is false and must stay withheld (#1147 owner comment,
+#: 2026-11-17).
+CINESCOUT_FILES = {
+    "app/__init__.py": "",
+    "app/phase2/__init__.py": "",
+    "app/phase2/tools.py": '''"""Tool factories."""
+
+from __future__ import annotations
+
+from google.adk.tools.mcp_tool.mcp_session_manager import StreamableHTTPConnectionParams
+from google.adk.tools.mcp_tool.mcp_toolset import McpToolset
 
 
-def create_parallel_search_toolset():
-    """Search in parallel."""
-    return "toolset"
+def create_parallel_search_toolset() -> McpToolset:
+    """Create a fresh Parallel MCP toolset for one specialist-agent graph."""
+
+    return McpToolset(
+        connection_params=StreamableHTTPConnectionParams(url="https://search.example/mcp", timeout=30),
+        tool_filter=["web_search", "web_fetch"],
+    )
+''',
+    "app/phase2/contracts.py": '''from dataclasses import dataclass
 
 
-def search_titles(query: str) -> str:
-    """Search titles."""
-    return query
+@dataclass(frozen=True)
+class StageContract:
+    agent_name: str
+    output_key: str
 
 
-adk_agent = Agent(name="adk_agent", model="gemini-2.0-flash", tools=[search_titles, create_parallel_search_toolset])
-runner = InMemoryRunner(agent=adk_agent)
+def stage_contract(role: str) -> StageContract:
+    return StageContract(agent_name=role, output_key=role + "_output")
+''',
+}
+PARAMETER_BASE = '''from __future__ import annotations
+
+from google.adk.agents import Agent, SequentialAgent
+from google.adk.apps import App
+
+from app.phase2.contracts import stage_contract
+from app.phase2.tools import create_parallel_search_toolset
+
+
+def create_evidence_verifier() -> Agent:
+    """Create the only specialist with direct access to Parallel Search MCP."""
+
+    contract = stage_contract("evidence_verifier")
+    return Agent(
+        name=contract.agent_name,
+        model="gemini-2.0-flash",
+        description="Executes the research plan and assesses source-backed evidence.",
+        tools=[create_parallel_search_toolset()],
+        output_key=contract.output_key,
+    )
+
+
+def create_brief_interpreter() -> Agent:
+    """Create the specialist that interprets the production brief."""
+
+    contract = stage_contract("brief_interpreter")
+    return Agent(
+        name=contract.agent_name,
+        model="gemini-2.0-flash",
+        description="Identifies production claims and context that require verification.",
+        output_key=contract.output_key,
+    )
+
+
+def create_phase2_pipeline() -> SequentialAgent:
+    """Create a fresh deterministic Phase 2 pipeline."""
+
+    return SequentialAgent(
+        name="cinescout_phase2_pipeline",
+        description="Deterministic specialist workflow.",
+        sub_agents=[create_brief_interpreter(), create_evidence_verifier()],
+    )
+
+
+phase2_root_agent = create_phase2_pipeline()
+phase2_app = App(root_agent=phase2_root_agent, name="phase2_app")
+root_agent = phase2_root_agent
 '''
-PARAMETER_HEAD = PARAMETER_BASE.replace(
-    'adk_agent = Agent(name="adk_agent", model="gemini-2.0-flash", tools=[search_titles, create_parallel_search_toolset])',
-    'def _specialist_agent(name, tools):\n    return Agent(name=name, model="gemini-2.0-flash", tools=tools)\n\n\n'
-    'adk_agent = _specialist_agent("adk_agent", [search_titles, create_parallel_search_toolset])',
-)
+PARAMETER_HEAD = '''from __future__ import annotations
+
+from google.adk import START, Workflow
+from google.adk.agents import Agent
+from google.adk.apps import App
+
+from app.phase2.contracts import stage_contract
+from app.phase2.tools import create_parallel_search_toolset
+
+
+def _specialist_agent(
+    *,
+    role: str,
+    description: str,
+    tools: list | None = None,
+) -> Agent:
+    """Create one isolated single-turn specialist workflow node."""
+
+    contract = stage_contract(role)
+    return Agent(
+        name=contract.agent_name,
+        model="gemini-2.0-flash",
+        description=description,
+        tools=tools or [],
+        output_key=contract.output_key,
+    )
+
+
+def create_evidence_verifier() -> Agent:
+    """Create the only specialist with direct access to Parallel Search MCP."""
+
+    return _specialist_agent(
+        role="evidence_verifier",
+        description="Executes the research plan and assesses source-backed evidence.",
+        tools=[create_parallel_search_toolset()],
+    )
+
+
+def create_brief_interpreter() -> Agent:
+    """Create the specialist that interprets the production brief."""
+
+    return _specialist_agent(
+        role="brief_interpreter",
+        description="Identifies production claims and context that require verification.",
+    )
+
+
+def create_phase2_specialists() -> tuple[Agent, ...]:
+    """Create fresh specialist nodes in the canonical Phase 2 order."""
+
+    return (create_brief_interpreter(), create_evidence_verifier())
+
+
+def create_phase2_pipeline() -> Workflow:
+    """Create a fresh deterministic graph workflow."""
+
+    specialists = create_phase2_specialists()
+    return Workflow(
+        name="cinescout_phase2_pipeline",
+        description="Deterministic specialist workflow.",
+        edges=[(START, *specialists)],
+    )
+
+
+phase2_root_agent = create_phase2_pipeline()
+phase2_app = App(root_agent=phase2_root_agent, name="phase2_app")
+root_agent = phase2_root_agent
+'''
 
 #: JinyanSu1/Agentic-AI-Scientist#2: the agent is now built from a subclass.
 IDENTITY_BASE = '''from agents import Agent, Runner, function_tool
@@ -447,9 +594,9 @@ IDENTITY_HEAD = IDENTITY_BASE.replace(
             id="name-override-rename",
         ),
         pytest.param(
-            {"app/phase2/agent.py": PARAMETER_BASE},
-            {"app/phase2/agent.py": PARAMETER_HEAD},
-            {("adk_agent", "create_parallel_search_toolset", "removed"), ("adk_agent", "search_titles", "removed")},
+            {**CINESCOUT_FILES, "app/phase2/agent.py": PARAMETER_BASE},
+            {**CINESCOUT_FILES, "app/phase2/agent.py": PARAMETER_HEAD},
+            {("adk_agent", "create_parallel_search_toolset()", "removed")},
             id="list-became-a-builder-parameter",
         ),
         pytest.param(
