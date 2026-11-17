@@ -11,7 +11,8 @@ test code excluded):
 
 1. **Is there evidence of interference?** An assignment, ``del``, ``setattr``
    or namespace write to a framework name (``agents.Agent = …``,
-   ``setattr(adk, "LlmAgent", …)``, ``Agent.__init__ = …``), a module that
+   ``setattr(adk, "LlmAgent", …)``, ``Agent.__init__ = …`` on anything that
+   can be a framework class or an agent), a module that
    binds a framework constructor name and is star-imported, a write to
    ``sys.modules``, ``sys.meta_path``, ``sys.path_hooks`` or
    ``builtins.__import__``, a repository module named like the framework that
@@ -43,6 +44,7 @@ from __future__ import annotations
 
 import ast
 import re
+import sys
 import warnings
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -667,6 +669,7 @@ class _ModuleScan:
         #: ``a.b``; ``from a import b``: ``a`` and ``a.b``).
         self.import_names: list[str] = []
         self._bound_names: set[str] | None = None
+        self._binding_sites: dict[str, list[ast.AST]] | None = None
 
     # -- bindings -------------------------------------------------------
     def _bind_imports(self) -> None:
@@ -844,6 +847,85 @@ class _ModuleScan:
             self._bound_names = names
         return self._bound_names
 
+    def _may_be_framework(self, receiver: ast.expr, enclosing: str | None) -> bool:
+        """Whether a construction-dunder write's receiver can be a framework class or an agent.
+
+        Fail-closed: only a plain dotted name is resolved, through this
+        module's own bindings. It is no framework class and no agent when it
+        is ``self``/``cls`` in a class that derives from no agent class, or a
+        name every binding of which in this module is such a class or a value
+        built by the standard library from literals (``Actor =
+        namedtuple("Actor", "…")`` before ``Actor.__new__.__defaults__ = …``).
+        A framework name, an agent, any import, a parameter, a computed
+        receiver (``getattr(mod, name).__init__``) or anything else may be.
+        """
+
+        node = receiver
+        while isinstance(node, ast.Attribute):
+            node = node.value
+        if not isinstance(node, ast.Name):
+            return True  # A call, subscript or other computed receiver.
+        name = node.id
+        if name in self.framework or name in self.agents or name in self.imported:
+            return True
+        if name in {"self", "cls"}:
+            return enclosing is None or enclosing not in self.plain_classes
+        sites = self._bindings(name)
+        return not sites or not all(self._plain_binding(site) for site in sites)
+
+    def _bindings(self, name: str) -> list[ast.AST]:
+        """Every statement or node in this module that binds ``name``."""
+
+        if self._binding_sites is None:
+            sites: dict[str, list[ast.AST]] = {}
+            parents: dict[int, ast.AST] = {}
+            for parent in ast.walk(self.tree):
+                for child in ast.iter_child_nodes(parent):
+                    parents[id(child)] = parent
+            for node in ast.walk(self.tree):
+                if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
+                    sites.setdefault(node.name, []).append(node)
+                elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store | ast.Del):
+                    owner = parents.get(id(node))
+                    direct = isinstance(owner, ast.Assign | ast.AnnAssign) and node in (
+                        owner.targets if isinstance(owner, ast.Assign) else [owner.target]
+                    )
+                    sites.setdefault(node.id, []).append(owner if direct else node)  # type: ignore[arg-type]
+                elif isinstance(node, ast.arg):
+                    sites.setdefault(node.arg, []).append(node)
+                elif isinstance(node, ast.ExceptHandler | ast.MatchAs | ast.MatchStar) and node.name:
+                    sites.setdefault(node.name, []).append(node)
+                elif isinstance(node, ast.Global | ast.Nonlocal):
+                    for bound in node.names:
+                        sites.setdefault(bound, []).append(node)
+            self._binding_sites = sites
+        return self._binding_sites.get(name, [])
+
+    def _plain_binding(self, site: ast.AST) -> bool:
+        """A class deriving from no agent class, or a standard-library value built from literals."""
+
+        if isinstance(site, ast.ClassDef):
+            return site.name in self.plain_classes
+        if not isinstance(site, ast.Assign | ast.AnnAssign) or site.value is None:
+            return False
+        value = site.value
+        if isinstance(value, ast.Constant | ast.JoinedStr):
+            return True
+        if not isinstance(value, ast.Call):
+            return False
+        callee = _root_name(value.func)
+        if callee not in self.imported:
+            return False
+        module = self.imported[callee][0]
+        if module.split(".", 1)[0] not in sys.stdlib_module_names:
+            return False
+        # Arguments that are literals only: a framework class handed in could come back.
+        return all(
+            isinstance(part, ast.Constant | ast.JoinedStr | ast.FormattedValue | ast.List | ast.Tuple | ast.keyword | ast.Load)
+            for argument in [*value.args, *value.keywords]
+            for part in ast.walk(argument)
+        )
+
     def _is_sys(self, node: ast.AST, attr: str) -> bool:
         if isinstance(node, ast.Attribute) and node.attr == attr:
             return isinstance(node.value, ast.Name) and node.value.id in self.sys_names
@@ -866,8 +948,10 @@ class _ModuleScan:
                 self._add("framework_name", statement, f"{verb} {_short(target)}", _EXPORTS[target.attr])
             elif target.attr in _CONSTRUCTION_DUNDERS:
                 # ``B.__init__ = …`` through an alias, ``value.__class__.__init__
-                # = …`` through an instance: whatever the receiver names.
-                self._add("framework_name", statement, f"{verb} {_short(target)}")
+                # = …`` through an instance: evidence unless the receiver is
+                # proven to be neither a framework class nor an agent.
+                if self._may_be_framework(target.value, classes.get(id(statement))):
+                    self._add("framework_name", statement, f"{verb} {_short(target)}")
             elif root is not None:
                 # ``Carrier.x = …`` where ``Carrier`` may be another module's
                 # re-export of a framework name: resolved once every module
@@ -911,7 +995,8 @@ class _ModuleScan:
             elif isinstance(key, str) and key in _EXPORTS:
                 self._add("framework_name", node, f"calls {_short(node)}", _EXPORTS[key])
             elif isinstance(key, str) and key in _CONSTRUCTION_DUNDERS:
-                self._add("framework_name", node, f"calls {_short(node)}")
+                if self._may_be_framework(owner, classes.get(id(node))):
+                    self._add("framework_name", node, f"calls {_short(node)}")
             elif key == "__import__" and _root_name(owner) in self.builtins_names:
                 self._add("import_table", node, f"calls {_short(node)}")
             elif isinstance(owner, ast.Name | ast.Attribute):

@@ -267,8 +267,13 @@ full is not one of them and stays as read:
 
 - **Rebinding.** An assignment, `del`, `setattr` or namespace write to a
   framework name (`agents.Agent = …`, `setattr(adk, "LlmAgent", …)`,
-  `vars(agents).update(Agent=…)`), to a construction or lookup dunder on any
-  receiver (`B.__init__ = …`, `value.__class__.__init__ = …`), through any
+  `vars(agents).update(Agent=…)`), to a construction or lookup dunder on a
+  receiver that can be a framework class or an agent (`B.__init__ = …`,
+  `value.__class__.__init__ = …`; not `self` of a class deriving from no
+  agent class, nor a name every binding of which is such a class or a
+  standard-library value built from literals, such as `Actor =
+  namedtuple(…)` before `Actor.__new__.__defaults__ = …`; a computed receiver
+  is one), through any
   mapping keyed by a framework constructor name (`frame.f_globals["Agent"] =
   …`), or to a name a
   repository module re-exports from the framework (`Carrier.x = …` after

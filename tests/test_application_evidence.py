@@ -454,3 +454,24 @@ def test_a_module_imported_by_other_repository_code_is_recorded():
     )
     assert {"pkg/service.py", "pkg/agents.py", "pkg/__init__.py"} <= index.imported_paths
     assert "main.py" not in index.imported_paths
+
+
+@pytest.mark.parametrize(
+    ("source", "evidence"),
+    [
+        # kkmiecik-coder/CRM#5's namedtuple idiom: a standard-library value built
+        # from literals is no framework class and no agent.
+        (
+            "from collections import namedtuple\n\nActor = namedtuple('Actor', 'actor_type user_id worker_id')\n"
+            "Actor.__new__.__defaults__ = (None,)\n",
+            [],
+        ),
+        ("import agents\n\nagents.Agent.__init__ = lambda self, **kw: None\n", ["patch.py:3"]),
+        # An unresolved receiver stays evidence.
+        ("import importlib\n\nmod = importlib.import_module('agents')\ngetattr(mod, NAME).__init__ = None\n", ["patch.py:4"]),
+    ],
+    ids=["namedtuple-defaults", "framework-agent-init", "computed-receiver"],
+)
+def test_a_construction_dunder_write_is_evidence_only_where_it_can_reach_a_framework_class(source, evidence):
+    index = _index({"patch.py": source})
+    assert [item.place for item in index.items if item.kind == "framework_name"] == evidence
