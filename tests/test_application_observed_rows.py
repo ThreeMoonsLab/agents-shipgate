@@ -172,6 +172,15 @@ def test_the_readers_kind_decides_before_the_text():
     assert reason_class("This handoff binding was read from an incomplete construction.", frozenset({DOUBT_CONSTRUCTION})) == UNREAD
     assert reason_class("the constructor identity is not established: x", frozenset({DOUBT_CONSTRUCTION})) == ELSEWHERE
     assert reason_class("something new", frozenset({DOUBT_CONSTRUCTION})) == UNREAD
+    # An unread import that could reassign the tool's name doubts which
+    # definition is bound: not read, by its kind and by the reference's text.
+    reassign = (
+        "OpenAI Agents SDK agent 'a' at app.py:3 binds 'f' (tools.py:1), but app.py:2 imports 'helpers' from above "
+        "the read scope, which is not read and could reassign it; the definition read for it is not established as "
+        "the one bound."
+    )
+    assert reason_class(reassign) == UNREAD
+    assert reason_class(reassign, frozenset({DOUBT_DEFINITION_IDENTITY})) == UNREAD
 
 
 def test_every_marker_is_a_message_the_engine_writes():
