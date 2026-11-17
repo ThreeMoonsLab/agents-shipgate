@@ -189,8 +189,11 @@ def test_import_bound_agent_name_is_not_a_removal(repo, spelling):
         (r["agent"], r["tool"], r["change"], r["candidate_change"]) for r in result["rows"]
     ] == [
         ("agent", "lookup", "not_established", "removed"),
-        ("assistant", "lookup", "not_established", "added"),
+        # The factory's agent, read in full, states its tool with the
+        # constructor doubt as a caveat (#1147, D1).
+        ("assistant", "lookup", "added", None),
     ]
+    assert result["rows"][1]["caveats"]
     assert list(result["rows"][0]["uncertainty"]) == ["head"]
     assert result["rows"][1]["after"]["agent_source"] == "agent_factory.py"
     assert any("constructor identity is not established" in gap["reason"]

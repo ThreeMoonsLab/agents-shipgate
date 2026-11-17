@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from tests.application_doubts import doubted
+from tests.application_doubts import candidate, doubted
 from tests.constructor_engine_fixture import frozen_constructor_engine as frozen_constructor_engine
 from tests.test_framework_constructor_bindings import (
     _adk,
@@ -849,8 +849,8 @@ def test_self_wrapped_callable_imports_cannot_clear_actual_retained_handle(tmp_p
     head = _commit(tmp_path, {"agent.py": source.replace("return q\n", "return q.upper()\n")})
     result = _compare(tmp_path, base, head, "--scope", ".")
     assert result["comparison_status"] == "partial"
-    assert [(row["agent"], row["tool"], row["change"], row["candidate_change"])
-            for row in result["rows"]] == [("app", "score", "not_established", "changed")]
+    assert [(row["agent"], row["tool"], candidate(row)) for row in result["rows"]] == [("app", "score", "changed")]
+    assert all(doubted(row) for row in result["rows"])
     assert result["rows"][0]["after"]["definition"]["source"] == "agent.py"
     assert result["rows"][0]["after"]["definition"]["line"] == 3
     assert any("constructor identity is not established" in gap["reason"]

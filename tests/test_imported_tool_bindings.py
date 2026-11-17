@@ -641,9 +641,10 @@ def test_application_diff_names_an_unresolved_wrapper_once_beside_constructor_li
     head = _commit(tmp_path, {"agent.py": agent.replace("TOOLS", "[lookup]")})
     result = _compare(tmp_path, base, head)
 
-    assert [(row["agent"], row["tool"], row["change"]) for row in result["rows"]] == [
-        ("support", "lookup", "not_established" if external else "added")
-    ]
+    assert [(row["agent"], row["tool"], candidate(row)) for row in result["rows"]] == [("support", "lookup", "added")]
+    # An unread external handle is a doubt the row carries, withheld or as a
+    # caveat (#1147, D1).
+    assert doubted(result["rows"][0]) is external
     if external:
         assert candidate(result["rows"][0]) == "added"
         assert result["rows"][0]["after"]["definition"]["source"] == "agent.py"
@@ -677,9 +678,8 @@ def test_external_tool_ownership_follows_actual_module_imports(tmp_path, wrapped
     result = _compare(tmp_path, base, head)
     assert result["comparison_status"] == "partial"
     (row,) = result["rows"]
-    assert (row["agent"], row["tool"], row["change"]) == (
-        "support", "lookup", "not_established" if imported else "added"
-    )
+    assert (row["agent"], row["tool"], candidate(row)) == ("support", "lookup", "added")
+    assert doubted(row) is imported
     assert row["after"]["definition"]["source"] == "support.py"
     support_gaps = [gap for gap in result["head"]["coverage_gaps"] if gap["agent"] == "support"]
     if imported:

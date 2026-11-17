@@ -207,9 +207,15 @@ agent's list and the tool on both sides, even when it could not prove that the
 rest of the program leaves them as read (#1147). What it could not prove is the
 row's `caveats`: one entry per reason, with its `side` (`base` or `head`), the
 `reason` as the reader wrote it, and `at`, the place it names, spelled from the
-repository root: the last `file:line` in the reason, which is its cause, or,
-for a reason that names none, where that side binds the tool. Every reason a
-row can carry is one of three kinds:
+repository root: the last `file:line` in the reason, which is its cause (for a
+retained value, the import that retains it), or, for a reason that names none,
+where that side binds the tool. Every reason a row can carry is one of three
+kinds. What the reader recorded the reason as doubting decides first (#1146's
+`doubts`): which definition or settings are bound is not read, and only which
+file an import search reaches is the rest of the program. Whether the agent's
+construction holds the binding covers both a constructor or census that was
+not proved and a construction read in part, so for it the reason's text
+decides, as it does for a reason no reader classified:
 
 | Kind | What it says | The row |
 | --- | --- | --- |
@@ -367,8 +373,16 @@ was read from what is bound and is equal on both sides, and that its only
 doubts are those two; it claims nothing about whether the agent holds it or
 how it behaves at runtime. A row's `doubts`, present only on a binding whose
 two sides read the same, names why that reading does not show it unchanged
-(`definition_identity`, `settings`, `unclassified`). Neither version has a
-published schema document yet (#1044).
+(`definition_identity`, `settings`, `unclassified`). 0.5 is still
+unreleased, so #1147 extends it rather than adding 0.6: every row also carries
+`caveats` (`side`, `reason`, `at`), empty unless the row states its change
+with whole-program doubts, so a stated `added`, `removed` or `changed` row may
+now carry caveats and a consumer that read a stated row as established checks
+them (see [Observed changes and their caveats](#observed-changes-and-their-caveats));
+and the summary gains `counts.with_caveats`, `caveats[]`,
+`findings[].caveats` and `findings[].tools[].caveats`, and lists the findings
+that state a change first. Neither version has a published schema document
+yet (#1044).
 This is a separate advisory
 artifact from the existing host diff JSON and verifier receipt.
 

@@ -646,7 +646,13 @@ def test_summary_counts_match_a_counter_of_rows():
         _row("a", "z", "changed", before=_binding("z"), after=_binding("z", sha="b" * 64)),
     ]
     summary = build_summary(_payload(rows))
-    assert summary["counts"] == {"total": 3, **Counter(r["change"] for r in rows), "not_established": 0}
+    assert summary["counts"] == {
+        "total": 3,
+        **Counter(r["change"] for r in rows),
+        "not_established": 0,
+        # No row states its change with caveats (#1147).
+        "with_caveats": 0,
+    }
 
 
 def test_the_docs_quote_lines_the_goldens_print():
