@@ -94,7 +94,8 @@ def reduce(payload: dict) -> dict:
         for row in result["rows"]:
             slim = {
                 key: row[key]
-                for key in ("agent", "agent_source", "tool", "change", "candidate_change", "uncertainty")
+                for key in ("agent", "agent_source", "tool", "change", "candidate_change", "uncertainty", "caveats")
+                if key in row
             }
             for side in ("before", "after"):
                 value = row[side]

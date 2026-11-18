@@ -51,18 +51,19 @@ Not established: 2 rows share 2 causes.
 ```
 
 and for [MIS_TALENT#7](https://github.com/Tiendat2703/MIS_TALENT/pull/7), where
-a candidate addition still names the database read it would bring:
+the two changes read on both sides are stated with their caveat (#1147) and the
+addition names the database read it brings:
 
 ```text
-Finance_Agent_Preflight [partial]: ?+load_service_catalog, ?~load_and_validate (not read beyond app/Agent/financeAgent.py:139)
-  ?+load_service_catalog (candidate, not established): reaches database read SELECT (postgresql, psycopg2 cursor.execute) at app/database/repository.py:80 [host aws-0-ap-southeast-1.pooler.supabase.com, env SUPABASE_DB_HOST; credential env SUPABASE_DB_PASSWORD, env SUPABASE_PASSWORD → keyword password]
+Finance_Agent_Preflight [partial]: +load_service_catalog, ~load_and_validate (new reach: database read; not read beyond app/Agent/financeAgent.py:139; 1 caveat below)
+  +load_service_catalog: reaches database read SELECT (postgresql, psycopg2 cursor.execute) at app/database/repository.py:80 [host aws-0-ap-southeast-1.pooler.supabase.com, env SUPABASE_DB_HOST; credential env SUPABASE_DB_PASSWORD, env SUPABASE_PASSWORD → keyword password]; first unread: app/tools/FinanceAgent/tools.py:56 calls asyncio.to_thread, which is not read (and 9 more)
 ```
 
 The committed goldens in
 [`benchmark/application-q2/goldens/`](../benchmark/application-q2/goldens/)
 hold the whole text of six real answers, among them these two and the 234-row
 [O.R.I.O.N#126](https://github.com/VidulaWickramasinghe/O.R.I.O.N/pull/126),
-which reads in 35 lines.
+which reads in 29 lines.
 
 What a finding states, and from where:
 
