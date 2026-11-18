@@ -136,9 +136,16 @@ def test_a_tools_write_after_construction_is_raised_and_names_the_line(repo, aft
     head = commit(repo, {"app.py": _readme(after=after)})
     result = run(repo, base, head)
 
-    [row] = result["rows"]
+    [row] = [row for row in result["rows"] if row["tool"] == "issue_refund"]
     assert (row["tool"], row["change"], row["candidate_change"]) == ("issue_refund", "not_established", "added")
     assert any("app.py:30" in reason for reason in _reasons(row)), _reasons(row)
+    # setattr in the agent's module can rebind any of its names: the tools it
+    # already bound stay withheld rows for which definition is bound (#1146
+    # follow-up), never read-same entries.
+    others = [row for row in result["rows"] if row["tool"] != "issue_refund"]
+    assert all(other["change"] == "not_established" for other in others)
+    assert all("definition_identity" in other.get("doubts", []) for other in others)
+    assert bool(others) == after.startswith("\nsetattr")
     assert result["comparison_status"] == "partial"
     assert "assumptions" in result  # The consumer was answered; the write was not.
 
