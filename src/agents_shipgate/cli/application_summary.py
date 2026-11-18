@@ -582,12 +582,16 @@ def build_summary(payload: dict[str, Any]) -> dict[str, Any]:
     ]
 
     # Caveats on rows that state their change (#1147): one entry per cause,
-    # like ``causes``, with the place its example names.
+    # like ``causes``, with the place its example names. A reader's
+    # agent-level spelling of a binding's doubt is the same cause.
+    def caveat_pattern(reason: str) -> str:
+        return pattern_of(_as_binding_reason(reason))
+
     noted: dict[str, dict[str, Any]] = {}
     for index, row in enumerate(rows):
         for caveat in sorted(row.get("caveats") or [], key=lambda item: (item["side"], item["reason"])):
             cause = noted.setdefault(
-                pattern_of(caveat["reason"]),
+                caveat_pattern(caveat["reason"]),
                 {"example": caveat["reason"], "at": caveat["at"], "reasons": set(), "rows": set(), "sides": set(), "agents": []},
             )
             cause["reasons"].add(caveat["reason"])
@@ -666,7 +670,7 @@ def build_summary(payload: dict[str, Any]) -> dict[str, Any]:
             first["at"] = _place(first["text"])
         for entry in entries:
             entry["caveats"] = sorted(
-                {caveat_position[pattern_of(caveat["reason"])] for caveat in rows[entry["row"]].get("caveats") or []}
+                {caveat_position[caveat_pattern(caveat["reason"])] for caveat in rows[entry["row"]].get("caveats") or []}
             )
         noted_here = sorted({cause for entry in entries for cause in entry["caveats"]})
         finding: dict[str, Any] = {

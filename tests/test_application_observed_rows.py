@@ -773,3 +773,27 @@ def test_the_text_leads_with_changes_then_each_caveat_once_then_what_was_withhel
     ]
     assert order == sorted(order), lines
     assert sum(caveat in line for line in lines) == 1
+
+
+def test_an_agent_level_spelling_of_a_caveat_is_the_same_cause():
+    """A reader states one doubt for the agent and for its bindings; the summary names it once."""
+
+    issue = "a framework constructor or namespace is retained or used opaquely in app.py:40"
+    spellings = [
+        f"OpenAI Agents SDK agent 'a' at app.py:22: its constructor identity is not established: {issue}.",
+        f"the constructor identity is not established: {issue}",
+    ]
+    rows = [
+        {
+            "agent": "a", "agent_source": "app.py", "tool": tool, "change": "added", "candidate_change": None,
+            "uncertainty": {}, "caveats": [{"side": "head", "reason": reason, "at": "app.py:40"}],
+            "before": None, "after": _binding(tool, "1" * 64),
+        }
+        for tool, reason in zip(("read", "write"), spellings, strict=True)
+    ]
+    payload = {"rows": rows, "base": {"limits": [], "coverage_gaps": []}, "head": {"limits": [], "coverage_gaps": []}}
+    summary = build_summary(payload)
+
+    [cause] = summary["caveats"]
+    assert (cause["rows"], cause["reasons"]) == ([0, 1], 2)
+    assert "(1 cause)" in "\n".join(summary_lines(summary))
