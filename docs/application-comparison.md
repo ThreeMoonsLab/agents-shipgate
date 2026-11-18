@@ -39,15 +39,14 @@ establish widening, narrowing, business impact or runtime behavior.
 The text opens with one **finding per changed agent**, then the rows. A finding
 names the tools the change added (`+`), removed (`-`) or changed (`~`); a
 leading `?` marks a candidate the comparison could not establish. Its first line
-stands alone. For [jpka/attest#3](https://github.com/jpka/attest/pull/3), whose
-two additions the comparison cannot establish, and whose four other tools read
-the same on both sides:
+stands alone. For [jpka/attest#3](https://github.com/jpka/attest/pull/3), whose two
+additions are stated with no caveat once the repository search finds nothing
+that interferes (#1147, part 2):
 
 ```text
-Findings: 1 changed agent, 2 rows (2 not established).
-attest_orchestrator [partial]: ?+recall_firm_memory, ?+remember_firm_finding (not read beyond agent.py:35)
-  4 bindings read the same on both sides (append_evidence, get_adv_ground_truth, list_covered_firms, score_answer); whether attest_orchestrator holds them is not established: Google ADK agent 'attest_orchestrator': its constructor identity is not established: a framework constructor or namespace is retained or used opaquely in agent.py:35.
-Not established: 2 rows share 2 causes.
+Findings: 1 changed agent, 2 rows (2 added); effect evidence 2 write (provisional: unknown effect).
+attest_orchestrator [partial]: +recall_firm_memory, +remember_firm_finding (reach: none established; not read beyond agents/attest_orchestrator/memory_bank.py:531)
+  +recall_firm_memory: no outbound call or library effect established; first unread: agents/attest_orchestrator/memory_bank.py:531 calls MemoryBank.from_env ('MemoryBank' in memory_bank.py:233 is a class, not a function definition), which is not read (and 1 more)
 ```
 
 and for [MIS_TALENT#7](https://github.com/Tiendat2703/MIS_TALENT/pull/7), where
@@ -55,7 +54,7 @@ the two changes read on both sides are stated with their caveat (#1147) and the
 addition names the database read it brings:
 
 ```text
-Finance_Agent_Preflight [partial]: +load_service_catalog, ~load_and_validate (new reach: database read; not read beyond app/Agent/financeAgent.py:139; 1 caveat below)
+Finance_Agent_Preflight [partial]: +load_service_catalog, ~load_and_validate (new reach: database read; not read beyond app/service/approval.py:428; 1 caveat below)
   +load_service_catalog: reaches database read SELECT (postgresql, psycopg2 cursor.execute) at app/database/repository.py:80 [host aws-0-ap-southeast-1.pooler.supabase.com, env SUPABASE_DB_HOST; credential env SUPABASE_DB_PASSWORD, env SUPABASE_PASSWORD → keyword password]; first unread: app/tools/FinanceAgent/tools.py:56 calls asyncio.to_thread, which is not read (and 9 more)
 ```
 
@@ -63,7 +62,7 @@ The committed goldens in
 [`benchmark/application-q2/goldens/`](../benchmark/application-q2/goldens/)
 hold the whole text of six real answers, among them these two and the 234-row
 [O.R.I.O.N#126](https://github.com/VidulaWickramasinghe/O.R.I.O.N/pull/126),
-which reads in 33 lines.
+which reads in 26 lines.
 
 What a finding states, and from where:
 
