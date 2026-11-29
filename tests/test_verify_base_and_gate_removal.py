@@ -328,6 +328,11 @@ def _assert_manifest_removal_stop(result, payload: dict) -> None:
     # Typed since verifier 0.22 (#1071): the reason, not the sentence, says why.
     assert payload["diff_status"]["reason"] == "manifest_removed"
     assert payload["diff_status"]["fetch_repairable"] is False
+    # Published 0.22 text, now projected from cli/verify/git.py's reason table.
+    assert payload["diff_status"]["remediation"] == (
+        "A human decides whether Shipgate may be removed. To verify the change "
+        "instead, restore the manifest and rerun."
+    )
     rendered = json.dumps(payload["control"])
     for misroute in ("configure", "initialize", "init --write", "--preview"):
         assert misroute not in rendered
