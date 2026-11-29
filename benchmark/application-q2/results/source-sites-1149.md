@@ -113,4 +113,68 @@ locations. Confirming a binding change requires tracing it from source.
 | **Total** | **85** | **91** | **268** |
 
 The complete source adjudication, hand scoring and decision under #1149's
-proposed rule are pending.
+proposed rule follow below.
+
+## The B prototype
+
+[`b_statements.py`](../b_statements.py) is B as an offline script over the
+pins. It is not an engine change: nothing under `src/` reads it. It reuses the
+marker probe's Git and import helpers and turns changed lines into two kinds
+of statement:
+
+- **element**: this pull request adds (or removes) element X in the list or
+  call argument at file:line, and that list reaches the `tools=`,
+  `handoffs=`, `sub_agents=` or `mcp_servers=` argument of constructor Y at
+  file:line, through the hops and under the conditions the statement lists.
+- **body**: this pull request changes the code of tool X at file:line. It
+  names the constructors read to bind X, or says they were not read.
+
+Each statement names the agents it reaches as far as they were read (the
+literal `name`, or the call site's literal argument when the name is a
+builder parameter) and lists, under `not_read`, every origin of those
+constructors' lists that was not read. The statement rules are the six in
+the script's docstring. They were written, and the script committed, before
+any statement was scored.
+
+### How statements are scored
+
+There is one scorer, a Claude Code agent, labelled **scorer 1 (agent)**.
+The scorer 2 column is empty. Nothing here is a two-scorer result, and no
+level is raised or settled by agreement.
+
+The scorer read the source at the pinned merge base and head for every
+statement. A statement reports a binding change as the
+[Definitions](../README.md#definitions) define it, and the facts on the way
+to it. It is **true** when all of these hold at the pins:
+
+1. The edit is real. An element statement's element is in the stated list on
+   the stated side, and not in what the statement compares it with on the
+   other side. A body statement's function has different code on the two
+   sides.
+2. The path is real. The stated list reaches the stated argument of the
+   stated constructor along the stated hops and under the stated conditions.
+   The constructor is an OpenAI Agents SDK or Google ADK agent in application
+   code: the member's frozen Q0 judgment is yes, and the file is neither test
+   code nor framework internals.
+3. The binding change happened. The named agent, or the agents the named
+   constructor builds when its name was not read, gains or loses the element
+   between the pins. For a body statement, an application agent binds the
+   changed tool on at least one side. A caveat under `not_read` does not make
+   a statement true when this change did not happen.
+
+Otherwise the statement is **false**. Every statement on a member whose
+frozen Q0 judgment is no is false, because that judgment says the pull
+request makes no binding change in application code. Withheld entries are
+not statements and are not scored.
+
+An **omission** is a binding change in the inventory of the 18 below that no
+true statement states. A true statement states an inventory change when it
+names the same element or tool, the same direction (adds, removes or
+changes), and the same agent or the constructor that builds it.
+
+**How the rule is read.** The phrase "states the true change in at least 9
+of the 18" is read as follows: a member counts when a true statement states
+at least one of its inventory changes. That matches the headline metric,
+relevant pull requests with at least one correct row. The number of members
+whose every inventory change is stated is reported beside it. "No false
+statement on any of the 49" counts every statement of every member.
