@@ -216,7 +216,7 @@
   "agent_handoff_schema_version": "shipgate.agent_handoff/v9",
   "agent_handoff_schema_path": "docs/agent-handoff-schema.v9.json",
   "agent_handoff_artifact": "agents-shipgate-reports/agent-handoff.json",
-  "contract_version": "42",
+  "contract_version": "43",
   "minimum_control_contract_version": "21",
   "local_agent_contract_schema_version": "10",
   "inputs": [
@@ -374,8 +374,9 @@
     "2": "configuration or CLI flag error",
     "3": "input parse or missing artifact error",
     "4": "other or internal error",
+    "5": "requested write refused; nothing written",
     "6": "baseline integrity failure",
-    "20": "strict-mode gate failure or opt-in governance failure"
+    "20": "gate failure: a fail_on match in either CI mode, a strict-mode condition, a fixture that differs from its golden or recorded expectation, or an opt-in gate flag or governance gate"
   },
   "mcp_tools": [
     "shipgate.check",
@@ -592,8 +593,9 @@
     "2": "config_error",
     "3": "input_parse_error",
     "4": "other_error",
+    "5": "write_refused",
     "6": "baseline_integrity_failure",
-    "20": "gate_failure (strict-mode scan/verify; or opt-in governance gates: baseline status --require-owner/--require-expiry/--max-age-days, audit --host --drift --fail-on-drift)"
+    "20": "gate_failure"
   },
   "agent_mode_env_var": "AGENTS_SHIPGATE_AGENT_MODE",
   "plugin_opt_in_env_var": "AGENTS_SHIPGATE_ENABLE_PLUGINS",

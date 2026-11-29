@@ -13,6 +13,7 @@ from agents_shipgate.invocation import (
     retarget_command,
     split_invocation,
 )
+from agents_shipgate.schemas.exit_codes import agent_mode_error_exits
 
 AGENT_MODE_ENV_VAR = "AGENTS_SHIPGATE_AGENT_MODE"
 
@@ -73,12 +74,9 @@ def detect_actor(env: Mapping[str, str] | None = None) -> str:
 # None outside the root invocation preserves direct emitter use in commands,
 # the separately installed MCP entry point, and tests.
 _CLI_ROUTING_REPORTED: ContextVar[bool | None] = ContextVar("cli_routing_reported", default=None)
-_CLI_ERROR_EXITS = {
-    2: ("config_error", "The command rejected its arguments or configuration."),
-    3: ("input_parse_error", "The command could not read or validate an input."),
-    4: ("other_error", "The command stopped before producing a result."),
-    5: ("other_error", "The requested operation was refused."),
-}
+#: Handled error exits -> (error kind, default message), from the one exit-code
+#: table. Result codes (0, 6, 20) are not in it.
+_CLI_ERROR_EXITS = agent_mode_error_exits()
 
 
 def _emit_cli_exit_error(exit_code: object, message: str | None = None, details: object = None) -> None:

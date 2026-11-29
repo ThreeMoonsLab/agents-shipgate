@@ -50,6 +50,7 @@ from agents_shipgate.schemas.current_control import (
     CURRENT_CONTROL_SCHEMA_PATH,
     CURRENT_CONTROL_SCHEMA_VERSION,
 )
+from agents_shipgate.schemas.exit_codes import exit_code_policy
 from agents_shipgate.schemas.governance_benchmark import (
     GOVERNANCE_BENCHMARK_CATALOG_SCHEMA_VERSION,
     GOVERNANCE_BENCHMARK_RESULT_SCHEMA_VERSION,
@@ -292,7 +293,16 @@ from agents_shipgate.schemas.verify_run import VERIFY_RUN_SCHEMA_VERSION
 # writes ``capability-delta-attestation.v2.json`` beside the unchanged v1 file,
 # and the contract names the v2 versions, schema paths, predicate type and
 # artifact in six fields beside v1's. Additive; nothing v1 names moves.
-CONTRACT_VERSION: Literal["42"] = "42"
+#
+# v43 publishes exit code ``5`` in ``exit_code_policy`` (#1045). ``apply-patches``
+# has exited ``5`` when it refuses a requested write since before 1.0, but the
+# contract listed only ``0``, ``2``, ``3``, ``4``, ``6`` and ``20``, so a caller
+# built from it had no row for a real code. The map is now projected from the
+# one exit-code table in ``schemas.exit_codes``, which every other rendering is
+# tested against, and the ``20`` meaning names the advisory ``fail_on`` match it
+# left out. Additive: no exit code a command returns moves.
+# ``MINIMUM_CONTROL_CONTRACT_VERSION`` stays at 21.
+CONTRACT_VERSION: Literal["43"] = "43"
 MINIMUM_CONTROL_CONTRACT_VERSION: Literal["21"] = "21"
 GATING_SIGNAL: Literal["release_decision.decision"] = "release_decision.decision"
 AGENT_RESULT_SCHEMA_VERSION: Literal["agent_result_v3"] = "agent_result_v3"
@@ -459,14 +469,8 @@ AGENT_INTERFACE_OPERATIONS: tuple[str, ...] = (
     "verify_local",
     "verify_preview",
 )
-EXIT_CODE_POLICY: dict[str, str] = {
-    "0": "command completed; inspect JSON verdict fields for release state",
-    "2": "configuration or CLI flag error",
-    "3": "input parse or missing artifact error",
-    "4": "other or internal error",
-    "6": "baseline integrity failure",
-    "20": "strict-mode gate failure or opt-in governance failure",
-}
+#: Projected from the one exit-code table in ``schemas.exit_codes`` (#1045).
+EXIT_CODE_POLICY: dict[str, str] = exit_code_policy()
 MCP_TOOLS: tuple[str, ...] = (
     "shipgate.check",
     "shipgate.preflight",

@@ -473,11 +473,14 @@ when no JSON line appears, act on the message and the exit code.
 | Code | Meaning |
 |---|---|
 | `0` | Success; the gate did not fail (with no `fail_on` in effect, advisory mode exits `0` on every decision, `blocked` included) |
-| `2` | Manifest config error |
-| `3` | Input parse error (file missing, malformed, path traversal blocked) |
+| `2` | Configuration or usage error (manifest missing or invalid, an option or argument rejected) |
+| `3` | Input parse error (file missing, malformed, path traversal blocked, file too large) |
 | `4` | Other Agents Shipgate error |
+| `5` | A requested write was refused and nothing was written (`apply-patches` only) |
 | `6` | Baseline integrity failure: `baseline verify --strict` reported `SHIP-BASELINE-INTEGRITY-MISMATCH` (the baseline is not backed by its audit log); no other command exits `6` |
-| `20` | Gate failure: a blocker or finding matched `fail_on` (either mode), or strict mode saw a `blocked` or `insufficient_evidence` decision, a semantic, binding or policy evidence gap, or a `blocks_release` finding; elsewhere, `skill lint`/`security`/`review` on a `fail_on` match, `fixture verify` on a changed fixture summary, `org status` on a governance violation, and an opt-in gate flag such as `audit --host --drift --fail-on-drift` that found a violation ([full rule](STABILITY.md#exit-codes)) |
+| `20` | Gate failure: a blocker or finding matched `fail_on` (either mode), or strict mode saw a `blocked` or `insufficient_evidence` decision, a semantic, binding or policy evidence gap, or a `blocks_release` finding; elsewhere, `skill lint`/`security`/`review` on a `fail_on` match, `fixture verify` or `fixture run` on a fixture that differs from its golden or recorded expectation, `org status` on a governance violation, and an opt-in gate flag such as `audit --host --drift --fail-on-drift` that found a violation |
+
+Any other code is outside the contract. Exit `1` means the run ended on an uncaught internal error (a traceback, which is a bug to report) or was interrupted. The full rule for each code: [STABILITY.md § Exit codes](STABILITY.md#exit-codes).
 
 Exit zero is not merge permission. Read the verdict.
 

@@ -17,6 +17,12 @@ with optional `doubts`. `compared` can become `partial` when a handoff or
 sub-agent target name is bound more than once or an MCP endpoint cannot be
 named. No published schema document exists for either version yet (#1044).
 
+Unreleased, runtime contract v43: `exit_code_policy` lists exit code `5`,
+which `apply-patches` already returned when it refused a requested write, and
+every published copy of the exit-code table is now one table (#1045). No
+command's exit code moves; `minimum_control_contract_version` stays `21`. See
+[the migration note](#exit-code-table-1045).
+
 What agents and CI integrations can rely on across versions of Agents Shipgate.
 
 New in 1.3.0, runtime contract v42: an empty preflight plan no longer mints
@@ -370,6 +376,51 @@ defaults. The stable/provisional inventory, the `1.x` rules and the migration
 from the shipped `v0.15.0` contract are in
 [`docs/report-1-0-contract.md`](docs/report-1-0-contract.md). Pin a version (or
 the Action tag) for reproducible CI.
+
+---
+
+<a id="exit-code-table-1045"></a>
+
+## Migration Note: Unreleased — one exit-code table, and exit `5` in the contract (contract v43, #1045)
+
+**What was wrong.** The exit codes were written out by hand in more than ten
+places, with three different sets of codes. `contract --json` (`exit_code_policy`) and
+`.well-known/agents-shipgate.json` listed `0`, `2`, `3`, `4`, `6` and `20`;
+`docs/errors.json` added `5`; `AGENTS.md` and the shipped skill listed `0`,
+`2`, `3`, `4` and `20` and described `20` as a strict-mode failure, though
+advisory mode exits `20` on a `fail_on` match. `apply-patches` exits `5` when
+it refuses a requested write, so a caller built from the contract had no row
+for a code a command returns.
+
+**What changes.**
+
+- `exit_code_policy` gains `"5"`: a requested write was refused and nothing
+  was written. Its `"20"` meaning now names the advisory `fail_on` match
+  and the fixture gates beside strict mode's conditions and the opt-in
+  gates. Row `20` of [§ Exit codes](#exit-codes) also names `registry report
+  --drift --fail-on-drift` and `fixture run`'s replay check, which it left
+  out, and row `2` the commands that exit `2` on an unreadable input file.
+- `.well-known/agents-shipgate.json` `exit_codes` maps each code to its
+  identifier only (`"20": "gate_failure"`, new `"5": "write_refused"`); the
+  long `20` text it carried left out the advisory case. The meaning is in
+  `exit_code_policy` beside it.
+- [`STABILITY.md` § Exit codes](#exit-codes), `docs/errors.json`, the README,
+  `AGENTS.md`, the agent guide and the skill are rendered from one table,
+  `src/agents_shipgate/schemas/exit_codes.py`, and a test checks every copy
+  against it and every exit code the CLI raises against the table.
+- Each Markdown table now says that exit `1` is outside the contract: an
+  uncaught internal error or an interrupted run.
+
+**Who must act.** A caller that switches on `exit_code_policy` can add a `5`
+row. A caller that parsed the old `.well-known` `exit_codes."20"` text must
+read `exit_code_policy."20"` instead.
+
+**What does not change.** No command's exit code moves: the commands that
+exit `2` on an input file they cannot read (`apply-patches --from`,
+`evidence-packet --from`, `mcp audit --diff`, `trigger` and the others row `2`
+names) still do, as the table now says, and `apply-patches` keeps exit `5` for
+each of its refusals. No schema, error kind or control state changes, and
+`minimum_control_contract_version` stays `21`.
 
 ---
 
@@ -6297,12 +6348,15 @@ release-gate artifact.
 
 | Code | Meaning |
 |---|---|
-| `0` | Success. For `scan` and `verify`: no exit-`20` condition below holds. Advisory mode with an empty resolved `fail_on` (the advisory default) therefore exits `0` on every decision, `blocked` included. Exit `0` is not merge permission. |
-| `2` | Manifest config error (missing/typo/invalid) |
-| `3` | Input parse error (malformed YAML/JSON, file too large, path traversal blocked) |
-| `4` | Other Agents Shipgate error |
-| `6` | Baseline integrity failure (v0.11+) — `agents-shipgate baseline verify --strict` detected `SHIP-BASELINE-INTEGRITY-MISMATCH`. Only the standalone `baseline verify` command emits this code; `scan` continues to use `20` for gate failure regardless of integrity-mode. |
-| `20` | Gate failure. `scan` and `verify` exit `20` when either holds. **(1) Either mode:** a `release_decision.blockers[]` entry or an active finding has a severity in the resolved `fail_on`. **(2) Strict mode only, with or without a `fail_on` match:** the decision is `blocked` or `insufficient_evidence`; the run has a semantic, binding or policy evidence gap (a non-zero `semantic_coverage.gap_count`, `binding_coverage.gap_count` or `policy_gap_count` under `release_decision.evidence_coverage`), even where a named concern makes the decision `review_required`; or an active finding sets `blocks_release`. The resolved `fail_on` is `--fail-on` when given, else the manifest's `ci.fail_on`, else the mode's default: none in advisory, `critical` in strict. With a base, `verify` floors each knob the command line leaves open (#1024): without `--fail-on`, it adds the base manifest's declared `ci.fail_on` to the resolved list for the exit code only, in either mode, even where the change's own list (which still sets the blockers and the verdict) leaves a severity out; without `--ci-mode`, it runs strict when the base declares strict. An active finding is unsuppressed, carries no `support` or a `support` with `policy_eligible: true`, and, when a baseline is loaded, is not baseline-matched. `fixture run` exits with the code of the `scan` or `verify` it runs. Other commands exit `20` only on their own conditions: `skill lint`, `skill security` and `skill review` when an unsuppressed finding has a severity in their `fail_on` (`--fail-on`, else the skill config's `policy.fail_on`, else `critical` and `high` under `--ci-mode strict`, else none); `fixture verify` when a fixture's summary differs from its `expected/summary.json`; `org status`, an opt-in governance gate, when it reports a violation; and an opt-in gate flag, without which its command is advisory and exits `0`: `baseline status --require-owner`/`--require-expiry`/`--max-age-days` on a violation and `audit --host --drift --fail-on-drift` on host-grant drift (both v0.13+), `registry report --fail-on-bypass` when it lists a bypass row, and `registry verify --fail-on-issue` when the registry has an issue. |
+| `0` | Success. For `scan` and `verify`: no exit-`20` condition holds. Advisory mode with an empty resolved `fail_on` (the advisory default) therefore exits `0` on every decision, `blocked` included. Exit `0` is not merge permission. |
+| `2` | Configuration, usage, catalog lookup or patch-payload error: the manifest is missing or invalid, an option or argument was rejected, a check id or fingerprint is unknown, or a patch is malformed (`config_error`, `config_already_exists`, `unknown_check_id`, `unknown_fingerprint`, `malformed_patch`), or a partial clone is missing the objects `diff` needs (`objects_missing`). Some commands also exit `2` instead of `3` on an input file they cannot read, among them `apply-patches --from`, `evidence-packet --from` (an invalid one too), `init --agent-instructions-kit`, `mcp audit --diff`, `preflight --host-baseline`, `registry report --control-map`, `scan --changed-files`, `scan`/`verify --policy-pack` and `trigger --changed-files`/`--diff`/`--detect-json`. |
+| `3` | Input parse error (`input_parse_error`): a referenced input file or output path could not be read, parsed, validated or safely resolved (missing, malformed YAML or JSON, too large, or outside its allowed root, path traversal blocked). |
+| `4` | Other Agents Shipgate error (`other_error`, `internal_error`), including a plugin or adapter failure under `--strict-plugins`, or an environment that cannot start Agents Shipgate at all (`environment_error`). |
+| `5` | A requested write was refused and nothing was written. Only `apply-patches` exits `5`: when the report names no `manifest_dir`; when a patch target is not the Shipgate manifest inside `manifest_dir` and the workspace; or when a derived declaration meets a row the manifest already answers differently, two equally compatible rows naming the same tool, or a manifest that changed since the scan. Agent mode reports it as `other_error`. |
+| `6` | Baseline integrity failure (v0.11+): `baseline verify --strict` reported `SHIP-BASELINE-INTEGRITY-MISMATCH`, so the baseline is not backed by its audit log. No other command exits `6`; `scan` keeps using `20` for a gate failure whatever its integrity mode. |
+| `20` | Gate failure. `scan` and `verify` exit `20` when either holds. **(1) Either mode:** a `release_decision.blockers[]` entry or an active finding has a severity in the resolved `fail_on`. **(2) Strict mode only, with or without a `fail_on` match:** the decision is `blocked` or `insufficient_evidence`; the run has a semantic, binding or policy evidence gap (a non-zero `semantic_coverage.gap_count`, `binding_coverage.gap_count` or `policy_gap_count` under `release_decision.evidence_coverage`), even where a named concern makes the decision `review_required`; or an active finding sets `blocks_release`. The resolved `fail_on` is `--fail-on` when given, else the manifest's `ci.fail_on`, else the mode's default: none in advisory, `critical` in strict. With a base, `verify` floors each knob the command line leaves open (#1024): without `--fail-on`, it adds the base manifest's declared `ci.fail_on` to the resolved list for the exit code only, in either mode, even where the change's own list (which still sets the blockers and the verdict) leaves a severity out; without `--ci-mode`, it runs strict when the base declares strict. An active finding is unsuppressed, carries no `support` or a `support` with `policy_eligible: true`, and, when a baseline is loaded, is not baseline-matched. `fixture run` exits with the code of the `scan` or `verify` it runs, and `20` when a replay fixture's verifier result differs from the one it records; `fixture verify` on a replay fixture does the same. Other commands exit `20` only on their own conditions: `skill lint`, `skill security` and `skill review` when an unsuppressed finding has a severity in their `fail_on` (`--fail-on`, else the skill config's `policy.fail_on`, else `critical` and `high` under `--ci-mode strict`, else none); `fixture verify` when a fixture's summary or release decision differs from its checked-in golden; `org status`, an opt-in governance gate, when it reports a violation; and an opt-in gate flag, without which its command is advisory and exits `0`: `baseline status --require-owner`/`--require-expiry`/`--max-age-days` on a violation, `audit --host --drift --fail-on-drift` on host-grant drift or a baseline it cannot compare (both v0.13+), `registry report --fail-on-bypass` when it lists a bypass row, `registry report --drift --fail-on-drift` when a recorded comparison found drift or could not compare or the monitoring has a gap, and `registry verify --fail-on-issue` when the registry has an issue. |
+
+Any other code is outside the contract. Exit `1` means the run ended on an uncaught internal error (a traceback, which is a bug to report) or was interrupted.
 
 ### Runtime contract JSON
 
