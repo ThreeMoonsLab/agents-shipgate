@@ -1000,7 +1000,14 @@ def test_first_adoption_is_not_a_failed_base_comparison():
 
     assert "missing_manifest" not in _BASE_COMPARISON_FAILURES
     # The states where a base *was* asked for and genuinely could not be read.
-    assert _BASE_COMPARISON_FAILURES == {"ref_missing", "archive_failed", "scan_failed"}
+    # ``base_unresolved`` (verifier 0.22, #1071) is the no-base stop that 0.21
+    # published as ``ref_missing``.
+    assert _BASE_COMPARISON_FAILURES == {
+        "ref_missing",
+        "base_unresolved",
+        "archive_failed",
+        "scan_failed",
+    }
     # And the states that never asked stay out too.
     assert not _BASE_COMPARISON_FAILURES & {"not_requested", "skipped"}
     assert not _BASE_COMPARISON_FAILURES & {

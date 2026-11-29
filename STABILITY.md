@@ -417,6 +417,8 @@ never reached a diff for any other cause publishes, and only the sentence in
   `"base_unresolved"` as an unavailable base, as it treated `"ref_missing"`:
   the `fetch_base` route, the withheld repair task and the compact agent
   result's `verify_base_base_unresolved` diagnostic. None reads `detail`.
+- The PR comment's `Base diff:` line names `base_unresolved` for the no-base
+  stop, and a no-base preview now prints that line too.
 - Runtime contract v44 advertises verifier `0.22`. It follows v43 (#1045) in
   the same unreleased cycle because the contract names the verifier version.
 
