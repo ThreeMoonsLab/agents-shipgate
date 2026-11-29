@@ -400,8 +400,34 @@ jobs:
           assert environment["mismatches"] == [], environment["mismatches"]
           PY
 
-      - name: Dependency audit
-        run: python -m pip_audit .
+      - name: Dependency audit (test and build locks)
+        # The exact pins `Install` put into this environment, read from
+        # constraints/dev.txt and constraints/build-backend.txt and queried with
+        # resolution disabled. `--check-installed` makes the step fail if what
+        # this job ran differs from those pins. The `pip_audit .` this replaces
+        # resolved the runtime ranges afresh in a temporary environment, so it
+        # covered neither the packages this job used nor the build backend
+        # (#1167). Exit 1 means advisories were found, and exit 2 means coverage
+        # was incomplete (for example, the advisory service did not answer).
+        # Both fail the step.
+        run: python scripts/audit_dependency_locks.py --subject test-build --check-installed --out "${RUNNER_TEMP}/dependency-audit/test-build"
+
+      - name: Dependency audit (publishing lock)
+        # constraints/release-publish.txt, the toolchain release.yml's `stage`,
+        # `publish` and `finalize` jobs install. This job does not install it,
+        # so its pins are audited without `--check-installed`.
+        run: python scripts/audit_dependency_locks.py --subject release-publishing --out "${RUNNER_TEMP}/dependency-audit/release-publishing"
+
+      - name: Upload the dependency audit evidence
+        # Each subject's directory holds its lock snapshots, the audited pins,
+        # pip-audit's report and `evidence.json` (digests, auditor version,
+        # advisory source and times). Uploaded when an audit fails as well,
+        # because that is when the evidence is read.
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: dependency-audit
+          path: ${{ runner.temp }}/dependency-audit/
 
       - name: Generate SBOM
         run: cyclonedx-py environment --pyproject pyproject.toml -o sbom.json
