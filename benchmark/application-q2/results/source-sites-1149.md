@@ -115,6 +115,85 @@ locations. Confirming a binding change requires tracing it from source.
 The complete source adjudication, hand scoring and decision under #1149's
 proposed rule follow below.
 
+## Every binding change in the 18
+
+The table above gives one representative change per case. This one lists
+every binding change found in each of the 18. The scorer read every non-test
+Python file each pull request changes, at the pinned merge base and head. Where
+a list or tool came from another module, the scorer also read the modules it
+imports or is imported by. A change counts when it fits the README's
+[Definitions](../README.md#definitions): a tool, handoff, sub-agent or MCP
+server added to or removed from an agent in application code, or a change to
+the code of a tool function such an agent binds.
+
+The class is where the change sits: **a** a tool function's body; **b** an
+element of a list literal or of a call argument; **c** inside a comprehension,
+loop, condition or in-place edit; **d** elsewhere, such as an overriding
+method, a registry, configuration or a run-time factory. A change can carry a
+second class, noted in brackets. That second class names the hop by which the
+change reaches the agent. The inventory was written and committed before any
+probe statement was read.
+
+The agents and most tools in the three `agr_ai_curation` cases are assembled
+at run time from package configuration and database records. Those three are
+inventoried by category with a location, not tool by tool, so their omission
+counts are a floor.
+
+| Case | Id | Agent | Change | Class | Where (pin) |
+| --- | --- | --- | --- | --- | --- |
+| FEDOT.MAS#30 | — | — | None found. The ADK construction moves into `backends/adk/builder.py`. The `McpToolset` per configured tool, the `sub_agents` children, the routing `coord.sub_agents = workers` and the `exit_loop` injection read the same on both sides, as do the debugger's `FunctionTool(func=f)` tools. The frozen Q0 judgment (yes) is not revisited here. | — | `packages/fedotmas/src/fedotmas/backends/adk/builder.py` (head) |
+| FEDOT.MAS#36 | F36-1 | every generated agent that lists `web-scraping` | that server's tools are renamed `web_scraping_<name>` | d [b] | `mcp-servers/web-scraping/pyproject.toml:28`, `packages/fedotmas/src/fedotmas/mcp/registry.py:69` (head) |
+| FEDOT.MAS#38 | F38-1 | the routing coordinator (`config.coordinator.name`) | receives its workers at construction as `single_turn` sub-agents, which ADK registers as call-and-return tools; membership unchanged | b [c] | `packages/fedotmas/src/fedotmas/mas/builder.py:48` (head) |
+| FEDOT.MAS#42 | F42-1 | agents generated from the MCP registry | no longer receive an undescribed MCP server that does not answer | d | `packages/fedotmas/src/fedotmas/core/base.py:107` (head) |
+| GRAAL#33 | G33-1 | `Code Chooser Agent` | removes `get_code_information`, `get_children`, `get_descendants`, `get_siblings`, `get_parent` | d | `src/agents/closers/code_chooser.py:47`, `src/agents/base_agent.py:50` (head) |
+| GRAAL#33 | G33-2 | `MatchVerifier Agent` | removes the same five graph tools | d | `src/agents/closers/match_verifier.py:191` (head) |
+| agr_ai_curation#842 | A842-1 | the supervisor | the `prepare_for_curation` tool's code changes (preview, then confirm) | a | `backend/src/lib/openai_agents/agents/supervisor_agent.py:1612` (head) |
+| agr_ai_curation#842 | A842-2 | Agent Studio runtime agents (new) | bind `FunctionTool`s built from the authorized tool definitions | c [d] | `backend/src/lib/agent_studio/openai_runtime.py:168` (head) |
+| agr_ai_curation#842 | A842-3 | catalog-built specialist agents | gain profile tools when a profile resolves | c [d] | `backend/src/lib/agent_studio/catalog_service.py:1932`, `profile_tools.py:15` (head) |
+| agr_ai_curation#858 | A858-1 | package validator agents | `finalize_validator_result` and `finalize_validator_batch_results` change | a | `backend/src/lib/domain_packs/validator_dispatch.py:2532`, `:2576` (head) |
+| agr_ai_curation#858 | A858-2 | structured specialists | the structured finalization tool changes | a | `backend/src/lib/openai_agents/streaming_tools.py:2644` (head) |
+| agr_ai_curation#858 | A858-3 | the supervisor | each streaming specialist tool passes a new result callback | a | `backend/src/lib/openai_agents/agents/supervisor_agent.py:956` (head) |
+| agr_ai_curation#858 | A858-4 | validator and specialist agents with a compact runtime | lookup tools are replaced by wrapped ones | c | `backend/src/lib/domain_packs/compact_runtime.py:175` (head) |
+| agr_ai_curation#860 | A860-1 | agents compiled by the tool surface | tools are replaced by the compiled, namespaced surface | d | `backend/src/lib/openai_agents/tool_surface.py:798` (head) |
+| agr_ai_curation#860 | A860-2 | Agent Studio runtime agents | receive the tools the compiled surface selects, not the local eager and deferred list | c [d] | `backend/src/lib/agent_studio/openai_runtime.py:281` (head) |
+| agr_ai_curation#860 | A860-3 | formatter agents | gain `read_output_value` and `finalize_chat_output` | d | `backend/src/lib/openai_agents/tools/output_formatter_tools.py:1875`, `:2226` (head) |
+| agr_ai_curation#860 | A860-4 | Agent Studio workshop agents | inherited identity lookups are withheld from their tools | d | `backend/src/lib/agent_studio/workshop_authoring.py:258` (head) |
+| pastoriza#66 | P66-1 | `pastoriza-pedido`, `pastoriza-ventas` (and custom agents with the `cotizar` pack) | `cotizar`'s code changes: it now delegates to `cotizar_impl` | a | `app/tools/cotizar_tools.py:160` (head) |
+| pastoriza#69 | P69-1 | `pastoriza-pedido` (and custom agents with the `pedido` pack) | `crear_contacto`'s code changes | a | `app/tools/odoo_tools.py:237` (head) |
+| pastoriza#69 | P69-2 | `pastoriza-pedido` (likewise) | `actualizar_contacto`'s code changes | a | `app/tools/odoo_tools.py:262` (head) |
+| starchatter-telegram#4 | SC4-1 | `StarChatter` | removes the MCP server `Tools` (fixed SSE URL) | b | `app/ai/agent.py:171`, `:181` (base) |
+| starchatter-telegram#4 | SC4-2 | `StarChatter` | gains the MCP servers enabled in the database | c [d] | `app/ai/agent.py:181` (head) |
+| skye-next#17 | S17-1 | the main agent (`active.version.name`, else `"Skye"`) | adds `send_message` | c [d] | `src/skye/runtime.py:812` (head) |
+| llm-agent-for-ai-studio#19 | L19-1, L19-2 | `One Prompt Agent` | adds `update_agent_specification`, `finalize_agent_specification` | b [d] | `src/custom_agents/one_prompt_agent.py:57` (head) |
+| llm-agent-for-ai-studio#19 | L19-3, L19-4 | `RAG Agent` | adds `update_agent_specification`, `finalize_agent_specification` | b [d] | `src/custom_agents/rag_agent.py:80` (head) |
+| llm-agent-for-ai-studio#19 | L19-5 to L19-8 | `RAG Agent` | removes `upload_file`, `search_in_vector_index`, `delete_vector_store_file`, `upload_vector_store_file` | b [d] | `src/custom_agents/rag_agent.py:78` (base) |
+| llm-agent-for-ai-studio#19 | L19-9, L19-10 | `Coordinator Agent` | `delegate_rag` and `delegate_one_prompt` change | a | `src/custom_agents/tools/delegate_tools.py:12`, `:25` (head) |
+| llm-agent-for-ai-studio#19 | L19-11 | `One Prompt Agent`, `RAG Agent` | `finish_dialog` changes | a | `src/custom_agents/tools/finish_dialog.py:12` (head) |
+| llm-agent-for-ai-studio#19 | L19-12 | `RAG Agent` | `create_search_index` changes | a | `src/custom_agents/tools/vector_index.py:201` (head) |
+| llm-agent-for-ai-studio#20 | L20-1 | `RAG Agent` | `create_search_index` changes (no `file_ids` parameter) | a | `src/custom_agents/tools/vector_index.py:258` (head) |
+| llm-agent-for-ai-studio#23 | L23-1, L23-2 | `Coordinator Agent` | `delegate_rag` and `delegate_one_prompt` change in their moved file | a | `src/ai_studio_agent_builder/builder/agents/tools/delegate_tools.py:19`, `:28` (head) |
+| llm-agent-for-ai-studio#23 | L23-3 | `One Prompt Agent`, `RAG Agent` | `finish_dialog` changes in its moved file | a | `src/ai_studio_agent_builder/builder/agents/tools/finish_dialog.py:11` (head) |
+| llm-agent-for-ai-studio#23 | L23-4 | `One Prompt Agent`, `RAG Agent` | `update_agent_specification` gains `code_interpreter` | a | `src/ai_studio_agent_builder/builder/agents/tools/agent_specification.py:91` (head) |
+| Vesta#53 | V53-1, V53-2 | `VestaRootAgent` | adds `remember_user_fact`, `delete_user_fact` | b [d] | `backend/app/services/gemini_tools.py:329`, `adk_service.py:141` (head) |
+| Vesta#58 | V58-1 | `VestaRootAgent` | removes the sub-agent `calendar` (`CalendarAgent`) | b | `backend/app/services/adk_service.py:138` (base) |
+| Vesta#58 | V58-2 | `VestaRootAgent` | adds the sub-agent `secretary` (`SecretaryAgent`) | b | `backend/app/services/adk_service.py:137` (head) |
+| Vesta#58 | V58-3 to V58-5 | `SecretaryAgent` (new) | binds `get_calendar_events`, `schedule_event_tool`, `check_emails` | b [d] | `backend/app/services/adk_service.py:124`, `gemini_tools.py:389` (head) |
+| Vesta#70 | V70-1 to V70-4 | `SecretaryAgent` | adds `get_tasks_tool`, `create_task_tool`, `complete_task_tool`, `delete_task_tool` | b [d] | `backend/app/services/gemini_tools.py:600`, `adk_service.py:126` (head) |
+
+Changes the inventory does not count:
+
+- The callees `crear_pedido_impl` (pastoriza#66) and `_rich_allele_search` (agr_ai_curation#858) change, but their tools' own code does not.
+- In llm-agent-for-ai-studio#20 and #23, the generated agent's tool descriptors (`web_search`, `code_interpreter`) configure the user's Responses API agent. That agent is not an SDK or ADK construction.
+
+That gives 50 binding changes in 17 of the 18, and none found in FEDOT.MAS#30.
+
+| Class | Changes | Cases |
+| --- | ---: | ---: |
+| a, a tool body | 16 | 7 |
+| b, a list or call-argument element | 21 | 6 |
+| c, a comprehension, loop, condition or in-place edit | 6 | 5 |
+| d, elsewhere | 7 | 4 |
+
 ## The B prototype
 
 [`b_statements.py`](../b_statements.py) is B as an offline script over the
