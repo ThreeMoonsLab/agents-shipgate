@@ -59,7 +59,9 @@ def test_unproven_consumers_and_class_hooks_keep_partial_evidence(tmp_path, fram
 
     assert result["comparison_status"] != "compared"
     assert result["rows"]
-    assert all(row["change"] == "not_established" for row in result["rows"])
+    # #1147 D1: an unproven constructor is a whole-program doubt, so the
+    # rows state their change with it as a caveat; either way they carry it.
+    assert all(doubted(row) for row in result["rows"])
 
 
 @pytest.mark.parametrize("framework", ["sdk", "adk"])
