@@ -74,8 +74,9 @@ version-1 provenance object whose every bundle names the GitHub publisher
 fills that field from the Trusted Publisher it stores, so a publisher with no
 environment fails a required one — and whose every attestation's statement
 names this wheel and digest, with at least one of the publish/v1 type. It does
-not re-verify the signatures: PyPI did that at upload, and
-``pypi-attestations verify pypi`` does it offline. Only a 404 is waited out,
+not re-verify the signatures: PyPI did that at upload. For independent
+signature verification, ``pypi-attestations verify pypi`` can fetch the wheel
+and provenance from PyPI. Only a 404 is waited out,
 with the same budget and backoff as ``--require-published``; any other status,
 an unreachable endpoint or a malformed answer is final on the read that sees
 it.
@@ -610,9 +611,9 @@ def _require_publisher(
     if named_workflow != workflow:
         raise ReleaseError(f"{where} names workflow {named_workflow!r}, not {workflow!r}.")
     named_environment = publisher.get("environment")
-    # PyPI fills this from the Trusted Publisher it stores, not from the
-    # signer: no environment there means no environment's reviewers gated the
-    # upload. So a required environment must be named, not merely not contradicted.
+    # PyPI fills this from its Trusted Publisher configuration. Require that
+    # the publisher is scoped to the requested environment. The repository
+    # owner verifies the environment's GitHub protection rules separately.
     if environment is not None and (
         not isinstance(named_environment, str)
         or named_environment.casefold() != environment.casefold()
@@ -674,9 +675,10 @@ def check_provenance(
 
     _require_environment_name(environment)
     subject = f"Provenance for {wheel_filename}"
-    if provenance.get("version") != 1:
+    version = provenance.get("version")
+    if type(version) is not int or version != 1:
         raise ReleaseError(
-            f"{subject} has version {provenance.get('version')!r}; only version 1 is understood."
+            f"{subject} has version {version!r}; only version 1 is understood."
         )
     bundles = provenance.get("attestation_bundles")
     if not isinstance(bundles, list) or not bundles:

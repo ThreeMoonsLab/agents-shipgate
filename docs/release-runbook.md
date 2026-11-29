@@ -144,8 +144,9 @@ python tools/release_publication.py pypi-provenance \
 serves a version-1 provenance object. Every bundle in it names the GitHub
 Trusted Publisher `ThreeMoonsLab/agents-shipgate` with workflow `release.yml`
 and environment `pypi`. PyPI fills the publisher from the Trusted Publisher it
-stores, not from the signer, so a publisher naming no environment fails: the
-`pypi` environment's reviewers did not gate the upload it made. Every
+stores. A publisher naming no environment fails because its configuration
+does not require the `pypi` environment. GitHub's environment protection
+settings are verified separately during pre-flight. Every
 attestation's statement is about exactly the wheel filename and the SHA-256 that
 verification approved, and at least one is of type
 `https://docs.pypi.org/attestations/publish/v1`. PyPI accepts attestations only
@@ -938,8 +939,8 @@ how the job failed:
 - **Any other HTTP status, an unreachable endpoint or a malformed answer.**
   Not waited out, by design. Re-run the job later.
 - **A publisher that names no environment.** The upload went through a PyPI
-  Trusted Publisher with no environment, so the `pypi` environment's reviewers
-  did not gate it. Whether that is only a configuration gap depends on who
+  Trusted Publisher that was not scoped to the `pypi` environment. Whether
+  that is only a configuration gap depends on who
   uploaded, so read the `publish` log of every attempt of this run first:
   - If an attempt ran `uv publish` and uploaded, **and** PyPI has no
     environment-scoped publisher for this project, it is a configuration gap,

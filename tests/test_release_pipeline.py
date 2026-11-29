@@ -1468,8 +1468,8 @@ def _set_publisher(**overrides: Any) -> Any:
         ),
         pytest.param(_set_publisher(kind="GitLab"), "not GitHub", id="another-publisher-kind"),
         pytest.param(_set_publisher(environment="staging"), "names environment", id="another-environment"),
-        # PyPI fills `environment` from the Trusted Publisher it stores, so an
-        # empty one means no environment's reviewers gated the upload.
+        # PyPI fills `environment` from its Trusted Publisher configuration.
+        # Empty means the publisher was not scoped to an environment.
         pytest.param(
             _set_publisher(environment=""), "names environment '', not 'pypi'", id="no-environment-empty"
         ),
@@ -1544,6 +1544,8 @@ def _set_publisher(**overrides: Any) -> Any:
         ),
         pytest.param(lambda p: p.update(attestation_bundles=[]), "lists no attestation bundles", id="no-bundles"),
         pytest.param(lambda p: p.update(version=2), "only version 1", id="a-later-provenance-version"),
+        pytest.param(lambda p: p.update(version=True), "only version 1", id="a-boolean-provenance-version"),
+        pytest.param(lambda p: p.update(version=1.0), "only version 1", id="a-float-provenance-version"),
     ],
 )
 def test_provenance_that_does_not_tie_this_wheel_to_this_workflow_is_refused(
