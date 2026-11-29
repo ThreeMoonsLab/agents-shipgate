@@ -23,7 +23,7 @@ import pytest
 import yaml
 
 from scripts import install_action_engine
-from tests.test_action_application import run_step
+from tests.test_action_application import STEPS, run_step
 from tests.test_application_diff import commit, git
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -193,10 +193,38 @@ def sample_repository(tmp_path):
     return workspace, base
 
 
+def _step_environment(inputs: dict) -> dict[str, str]:
+    """What the job's `with:` sets in the `Run Agents Shipgate` step's environment.
+
+    Each `with:` value reaches the step through the `env:` entry that reads
+    `${{ inputs.<name> }}`, so the shipped step runs with the job's inputs and
+    not with defaults. `with:` keys the step does not read (`pr_comment`,
+    `upload_artifact`) belong to later steps.
+    """
+
+    by_input = {}
+    for name, expression in STEPS["Run Agents Shipgate"]["env"].items():
+        if match := re.fullmatch(r"\$\{\{ inputs\.(\w+) \}\}", expression):
+            by_input[match[1]] = name
+    return {by_input[key]: str(value) for key, value in inputs.items() if key in by_input}
+
+
+def _run_job_step(tmp_path, workspace, base, head, inputs=None):
+    inputs = _action_step()["with"] if inputs is None else inputs
+    outputs, summary, _ = run_step(tmp_path, workspace, base, head, **_step_environment(inputs))
+    return outputs, summary
+
+
 def _run_dogfood_step(tmp_path, workspace, base, head):
-    outputs, summary, _ = run_step(tmp_path, workspace, base, head, APPLICATION_SCOPE=_scope())
+    outputs, summary = _run_job_step(tmp_path, workspace, base, head)
     assert outputs["exit_code"] == "0", summary
     return outputs, json.loads(Path(outputs["application_json"]).read_text()), summary
+
+
+def test_the_jobs_inputs_reach_the_shipped_step() -> None:
+    environment = _step_environment(_action_step()["with"])
+
+    assert environment == {"APPLICATION": "true", "APPLICATION_SCOPE": _scope()}
 
 
 def test_an_unchanged_sample_compares_with_no_change(tmp_path, sample_repository):
@@ -224,3 +252,32 @@ def test_a_tool_removed_from_the_sample_is_a_row(tmp_path, sample_repository):
     assert outputs["application_status"] == "compared"
     assert [(row["tool"], row["change"]) for row in payload["rows"]] == [("support.render_reply", "removed")]
     assert "support.render_reply" in summary
+
+
+@pytest.mark.parametrize(
+    ("extra", "exit_code", "status"),
+    [
+        # A verifier option is refused in application mode.
+        ({"fail_on": "critical"}, "2", "refused"),
+        ({"ci_mode": "strict"}, "2", "refused"),
+        # GitHub compares the input without case; the step does not.
+        ({"application": "TRUE"}, "2", None),
+        # A fail policy naming the status the run reaches fails the job.
+        ({"application_fail_on": "compared"}, "20", "compared"),
+    ],
+    ids=["fail_on", "ci_mode", "application-case", "application_fail_on"],
+)
+def test_a_wrong_input_in_the_job_fails_the_step(tmp_path, sample_repository, extra, exit_code, status):
+    """The step runs with the job's whole `with:`, so an input that would break
+    the real job breaks it here too, not only a wrong `application_scope`."""
+
+    workspace, base = sample_repository
+    head = commit(workspace, {"README.md": "A change outside the sample.\n"})
+    inputs = {**_action_step()["with"], **extra}
+
+    outputs, _ = _run_job_step(tmp_path, workspace, base, head, inputs)
+
+    assert outputs["exit_code"] == exit_code
+    assert outputs.get("application_status") == status
+    # The job as written runs the same comparison to success.
+    assert _run_job_step(tmp_path, workspace, base, head)[0]["exit_code"] == "0"
