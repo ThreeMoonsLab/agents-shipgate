@@ -495,8 +495,8 @@ checks:
         reports / "verifier.json",
         {
             # No receipt beside it, so a verifier written before receipts
-            # (#1022); real verify output is in
-            # tests/test_verification_receipt_consumers.py.
+            # (#1022) in that version's shape (#1069); real verify output is
+            # in tests/test_verification_receipt_consumers.py.
             "verifier_schema_version": "0.4",
             "base_ref": "origin/main",
             "head_ref": "HEAD",
@@ -506,7 +506,7 @@ checks:
             "applicability": "verified",
             "can_merge_without_human": False,
             "release_decision": {"decision": "blocked"},
-            "human_review": {"required": True},
+            "control": {"human_review": {"required": True}},
             "capability_review": {
                 "added": 1,
                 "modified": 0,
@@ -599,7 +599,7 @@ organization:
         reports / "verifier.json",
         {
             # The verifier a v0.3 attestation was written beside predates
-            # receipts (#1022).
+            # receipts (#1022), in that version's shape (#1069).
             "verifier_schema_version": "0.4",
             "base_ref": "origin/main",
             "head_ref": "HEAD",
@@ -609,7 +609,7 @@ organization:
             "applicability": "verified",
             "can_merge_without_human": True,
             "release_decision": {"decision": "passed"},
-            "human_review": {"required": False},
+            "control": {"human_review": {"required": False}},
             "capability_review": {
                 "added": 0,
                 "modified": 0,
