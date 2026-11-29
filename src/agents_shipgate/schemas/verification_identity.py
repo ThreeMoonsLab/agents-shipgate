@@ -17,6 +17,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from agents_shipgate.schemas.legacy_verifier_shapes import has_legacy_verifier_shape
+
 VERIFICATION_PLAN_SCHEMA_VERSION = "shipgate.verification_plan/v1"
 VERIFICATION_UNIT_RESULT_SCHEMA_VERSION = "shipgate.verification_unit_result/v1"
 VERIFICATION_ARTIFACT_MANIFEST_SCHEMA_VERSION = "shipgate.verification_artifact_manifest/v1"
@@ -402,20 +404,6 @@ class VerificationReceipt(BaseModel):
 #: inventories in #700.
 VERIFIER_SCHEMA_VERSIONS_BEFORE_RECEIPTS = frozenset({"0.1", "0.2", "0.3", "0.4"})
 
-#: Identity fields verifier ``0.5`` introduced together with receipts (#273).
-#: No verifier written before receipts carries one, so a payload labelled
-#: ``0.1``-``0.4`` that does is current output relabelled, not legacy output.
-#: ``control`` and ``execution`` are not on this list: ``0.3`` and ``0.4``
-#: already wrote them.
-_RECEIPT_ERA_FIELDS = (
-    "request_id",
-    "subject_id",
-    "input_set_id",
-    "engine_requirement_id",
-    "executor_id",
-    "decision_id",
-)
-
 #: Executions ``verify`` closes with a terminal receipt. A ``failed`` or
 #: ``not_run`` execution (a missing manifest, a head that could not be
 #: evaluated, the manifest-free host route) never receives one.
@@ -445,16 +433,20 @@ def requires_verification_receipt(
     belongs to another run. A manifest-backed preview can leave an earlier
     report in place, so the consumer passes only the report the verifier names.
 
-    The legacy label is believed only for a payload shaped like legacy
-    output. One that carries a receipt-era identity field is read as
-    receipt-era, whatever version it names.
+    A legacy-labelled payload is honoured as legacy only when it has the
+    legacy shape for its labelled version: every object that version's
+    published schema closes holds only keys the schema names, and every value
+    has a type the schema allows (``schemas/legacy_verifier_shapes.py``,
+    #1069). One that does not, such as a payload carrying an identity field
+    verifier ``0.5`` introduced with receipts, is read as receipt-era,
+    whatever version it names.
     """
 
     version = verifier_payload.get("verifier_schema_version")
     if (
         isinstance(version, str)
         and version in VERIFIER_SCHEMA_VERSIONS_BEFORE_RECEIPTS
-        and not any(field in verifier_payload for field in _RECEIPT_ERA_FIELDS)
+        and has_legacy_verifier_shape(verifier_payload, version)
     ):
         return False
     if report_payload is not None:
