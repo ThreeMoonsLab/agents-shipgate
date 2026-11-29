@@ -19,7 +19,7 @@ A release runs as five stages with an explicit, content-addressed handoff.
 
 | Job | Permissions | What it does |
 |---|---|---|
-| `verify` → `suite`, then `tests` | `contents: read` | `suite` runs the correctness suite in six parallel shards, `not perf` and including the `slow` tests, each installing the locked closure and checking the locks against the declarations. `tests` waits for every shard, requires each to have reported and to have tested this commit, enforces the 85% coverage floor over the combined shards, then lints, compiles, checks the schemas, runs the dependency audit and re-derives the qualification policy |
+| `verify` → `suite`, then `tests` | `contents: read` | `suite` runs the correctness suite in six parallel shards, `not perf` and including the `slow` tests, each installing the locked closure and checking the locks against the declarations. `tests` waits for every shard, requires each to have reported and to have tested this commit, enforces the 85% coverage floor over the combined shards, then lints, compiles, checks the schemas, audits the exact pins of the test-and-build locks and of the publishing lock, and re-derives the qualification policy |
 | `verify` → `artifact` | `contents: read` | Requires a changelog section for the tag, builds from the tagged source, validates the signed qualification, binds wheel to source, produces the wheel-scoped SBOM, seals and uploads the candidate bundle |
 | `stage` | `contents: write`, `actions: read` | Re-peels the tag, requires a matching rehearsal, re-derives every digest, extracts the release notes, classifies the index, creates or repairs the **draft** release |
 | `publish` | `id-token: write`, `environment: pypi` | Signs and uploads to PyPI once |
@@ -392,7 +392,12 @@ Check the run's readiness summary before tagging:
 - every control row reads `pass`;
 - **Wheel bound to tagged source** reads `identical_bytes` (`identical_payload`
   means the backend pin drifted);
-- the wheel SHA-256 matches the wheel you expect to ship.
+- the wheel SHA-256 matches the wheel you expect to ship;
+- the two **Dependency audit** rows name the locks they cover. The evidence
+  behind them is the `tests` job's `release-dependency-audit` artifact: one
+  directory per subject, holding the lock snapshots, the audited pins,
+  pip-audit's report and `evidence.json`, which records the lock and inventory
+  digests, the pip-audit version, the advisory source and the run times.
 
 ### The failure path is rehearsed automatically
 
@@ -834,6 +839,14 @@ mistaken for the shipped ones.
 Verification does not publish a release or upload a distribution. Inspect any
 earlier attempt before assuming that nothing was published. A transient failure
 with an unchanged candidate can be retried against the same tag and commit.
+
+A `Dependency audit` step that exits `2` could not establish complete coverage,
+most often because PyPI's advisory service did not answer. The step fails
+closed. Its log carries pip-audit's own message, and `evidence.json` in the
+`release-dependency-audit` artifact records the error, or the pins that were
+skipped, unsupported or not installed as locked. With an unchanged candidate a
+service outage is a transient failure. Exit `1` means a pinned package has a
+known advisory, and updating the lock changes the source.
 
 If fixing the cause changes the source, fix it on the branch, cut a new version
 and use a new tag. Rebuild and refresh the qualification, signing and rehearsal

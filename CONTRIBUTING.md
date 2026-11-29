@@ -142,6 +142,8 @@ interpreter's environment markers. The evidence directory includes the lock
 snapshots, sorted audited pins, pip-audit output, and `evidence.json` with
 their provenance and coverage. Exit `1` means the complete audit found known
 advisories. Exit `2` means the audit could not establish complete coverage.
+CI's `test` job and release verification's `tests` job run both commands and
+upload the evidence, as `dependency-audit` and `release-dependency-audit`.
 
 ### Runtime floors
 
