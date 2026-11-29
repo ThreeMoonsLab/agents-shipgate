@@ -853,6 +853,10 @@ installed as locked. With an unchanged candidate a service outage is a
 transient failure. Exit `1` means a pinned package has a known advisory, and
 updating the lock changes the source.
 
+The artifact contains the evidence produced by the audits that ran. If the
+test-and-build audit fails, the publishing audit is skipped and the artifact
+has no evidence for that subject.
+
 If fixing the cause changes the source, fix it on the branch, cut a new version
 and use a new tag. Rebuild and refresh the qualification, signing and rehearsal
 evidence affected by the new candidate identity before tagging. Do not move or
