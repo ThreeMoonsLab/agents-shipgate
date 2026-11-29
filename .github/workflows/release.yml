@@ -521,6 +521,23 @@ jobs:
           done
           sigstore sign --output-directory dist --overwrite "${targets[@]}"
 
+      - name: Sign the PEP 740 publish attestation
+        # PyPI keeps provenance for a file only if it arrives with the upload,
+        # and accepts an attestation only when its signing identity is the
+        # Trusted Publisher making that upload: this workflow, run as this
+        # job. So it is signed here, by this job's own ambient OIDC
+        # identity — the one `sigstore sign` just used — and needs no other
+        # permission. `pypi-attestations` comes from the hash-locked
+        # toolchain. It writes `<wheel>.publish.attestation` beside the wheel
+        # and refuses to overwrite one, so a file of that name arriving with
+        # the candidate fails here instead of being uploaded as ours (`stage`
+        # already refuses any file the manifest does not list).
+        env:
+          WHEEL_FILENAME: ${{ needs.candidate.outputs.wheel_filename }}
+        run: |
+          set -euo pipefail
+          pypi-attestations sign "dist/${WHEEL_FILENAME}"
+
       - name: Publish to PyPI with Trusted Publishing
         # The index is reclassified here rather than reusing `stage`'s result.
         # That result predates environment approval and, on "Re-run failed
@@ -588,7 +605,19 @@ jobs:
           fi
           echo "${WHEEL_SHA256}  dist/${WHEEL_FILENAME}" | sha256sum --check --strict
 
-          uv publish --trusted-publishing always "dist/${WHEEL_FILENAME}"
+          # The attestation is named on the command line, not left for uv to
+          # find: uv attaches one only when it is among the paths it is given,
+          # and given the wheel alone it uploads without one and says nothing.
+          # That is also why its absence is refused here rather than trusted
+          # to the provenance job, which can only report it once the
+          # immutable upload has happened. PyPI rejects the whole upload if the
+          # attestation does not verify against this publisher and these bytes.
+          attestation="dist/${WHEEL_FILENAME}.publish.attestation"
+          if [ ! -s "${attestation}" ]; then
+            echo "::error::${attestation} is missing or empty; refusing to upload without the PEP 740 attestation."
+            exit 1
+          fi
+          uv publish --trusted-publishing always "dist/${WHEEL_FILENAME}" "${attestation}"
 
       - name: Upload signatures for finalisation
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
@@ -826,3 +855,74 @@ jobs:
             --draft=false \
             "${maturity}" \
             --notes-file "${RUNNER_TEMP}/release-notes.md"
+
+  provenance:
+    name: Confirm PyPI holds the publish attestation
+    needs: [candidate, stage, publish]
+    # Each dependency's success is named, never implied: see `candidate`.
+    #
+    # Beside `finalize`, never in front of it. By now PyPI serves the wheel,
+    # and it accepts an attestation only with the upload, so a version that
+    # landed without one stays without one. Holding the GitHub Release in
+    # draft over that would leave the registries disagreeing and repair
+    # nothing. A failure here is a red run that says so, and
+    # docs/release-runbook.md § Publication succeeded, provenance check failed
+    # says what it means.
+    if: ${{ !cancelled() && needs.candidate.result == 'success' && needs.stage.result == 'success' && needs.publish.result == 'success' && needs.stage.outputs.release_state != 'published' }}
+    runs-on: ubuntu-latest
+    # Not yet measured: no release has run this job. It may wait 300 s for
+    # PyPI to serve the provenance, and the read that starts at that bound can
+    # take its 30 s network timeout, so a healthy run should take under six
+    # minutes and 15 leaves roughly 2.5x headroom, as `finalize` does. Re-derive
+    # it from the first release's log; see docs/release-runbook.md
+    # § Re-deriving the timeout.
+    timeout-minutes: 15
+    # Read-only and no `id-token`: it reads public PyPI and runs one
+    # standard-library script, fetched by immutable SHA.
+    permissions:
+      contents: read
+    steps:
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: "3.12"
+
+      - name: Fetch the standard-library verification scripts
+        # Fetched rather than checked out, as in `finalize`. They import
+        # nothing beyond the standard library.
+        env:
+          RAW_BASE: https://raw.githubusercontent.com/${{ github.repository }}/${{ needs.candidate.outputs.source_sha }}
+        run: |
+          set -euo pipefail
+          mkdir -p tools
+          for path in \
+            scripts/release_publication.py \
+            scripts/_release_support.py
+          do
+            curl --fail --location --proto '=https' --proto-redir '=https' \
+              --output "tools/$(basename "${path}")" "${RAW_BASE}/${path}"
+          done
+
+      - name: Require PEP 740 provenance from this workflow
+        # PyPI's Integrity API must answer with provenance whose every bundle
+        # names this repository's release.yml, in the `pypi` environment, as
+        # its GitHub Trusted Publisher, and whose every attestation is about
+        # exactly the verified wheel digest. PyPI fills the publisher from the
+        # Trusted Publisher it stores, so one naming no environment fails: the
+        # environment's reviewers did not gate that upload. A 404 is the one
+        # answer waited out, for the same five minutes and with the same
+        # backoff as `finalize`'s index read, because PyPI can serve one for a
+        # file it has only just accepted. Anything else, a redirect included,
+        # fails on the read that sees it.
+        env:
+          WHEEL_FILENAME: ${{ needs.candidate.outputs.wheel_filename }}
+          WHEEL_SHA256: ${{ needs.candidate.outputs.wheel_sha256 }}
+        run: |
+          set -euo pipefail
+          python tools/release_publication.py pypi-provenance \
+            --wheel-filename "${WHEEL_FILENAME}" \
+            --wheel-sha256 "${WHEEL_SHA256}" \
+            --repository "${GITHUB_REPOSITORY}" \
+            --workflow release.yml \
+            --environment pypi \
+            --absent-retry-seconds 300
