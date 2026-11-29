@@ -661,10 +661,12 @@ _DIFF_NAMES_NO_CURSOR_KEY = ("cursor_cli_unknown_key",)
 _NOT_COMPARED = "keys this entry does not compare: "
 
 
-def _diff(tmp_path: Path, *extra: str):
+def _diff(tmp_path: Path, range_args: list[str], *extra: str):
+    """`diff` over the change `check` read: the committed range, or the working tree."""
+
     invoked = runner.invoke(
         app,
-        ["diff", "--workspace", str(tmp_path), "--base", "main", *extra],
+        ["diff", "--workspace", str(tmp_path), *(range_args or ["--base", "main"]), *extra],
         env={"NO_COLOR": "1"},
     )
     assert invoked.exit_code == 0, invoked.output
@@ -713,7 +715,7 @@ def test_diff_names_the_unmodelled_keys_check_names(
         for item in boundary["violations"]
         if item["evidence"].get("kind") == "unknown_host_config_key"
     )
-    payload = json.loads(_diff(tmp_path, "--json"))
+    payload = json.loads(_diff(tmp_path, range_args, "--json"))
     named = [
         sorted(item["detail"].removeprefix(_NOT_COMPARED).split(", "))
         for item in payload["coverage"]["items"]
@@ -721,7 +723,7 @@ def test_diff_names_the_unmodelled_keys_check_names(
     ]
 
     assert named == [checked] == [[key]]
-    assert f"({_NOT_COMPARED}{key})" in _diff(tmp_path)
+    assert f"({_NOT_COMPARED}{key})" in _diff(tmp_path, range_args)
 
 
 @pytest.mark.parametrize("variant", _DIFF_COMPARES_THE_KEY)
@@ -735,7 +737,7 @@ def test_diff_shows_a_key_it_compares_as_a_row(tmp_path: Path, variant: str) -> 
     assert {"kind": "unknown_host_config_key", "key": key} in [
         item["evidence"] for item in boundary["violations"]
     ]
-    payload = json.loads(_diff(tmp_path, "--json"))
+    payload = json.loads(_diff(tmp_path, range_args, "--json"))
     assert [row["subject"] for row in payload["rows"]] == [f"claude-code {path}"]
     assert [
         (item["status"], item["rows"], item["detail"])
