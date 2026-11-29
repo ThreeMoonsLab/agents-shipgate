@@ -844,6 +844,38 @@ already says.
 
 ---
 
+<a id="config-error-routing-328"></a>
+
+## Migration Note: Unreleased — committed tree content verify refuses is routed as Agents Shipgate's, not as a manifest edit (#328)
+
+No schema, error kind, message, exit code or contract version moves. What
+changes is the agent-mode `config_error` line from `verify` and
+`verification prepare` for refusals of committed tree content that Git
+accepts:
+
+- **`next_actions[0].kind` moves from `edit` to `review`.** The action no
+  longer names `shipgate.yaml` as its `path`, and `next_action` reads
+  `Review: …` instead of `Edit …/shipgate.yaml`.
+- **The line gains `details`**, which no `config_error` line carried before:
+  `origin: "agents_shipgate"`, a `failure` of `unsupported_git_tree_entry`,
+  `uncontained_git_tree_link` or `git_tree_listing_unreadable`, and `path` when
+  one entry is refused. Every other `config_error` line is unchanged and
+  carries no `details`.
+- **A commit holding two spellings of the configured manifest** that a
+  filesystem merges gets a `review` that names both, in place of the `edit`.
+  It carries no `details`.
+
+`verify` without `--head` no longer refuses a commit for a path name that is
+not portable. It reads the checkout as it is, and the `--head` snapshot still
+refuses such a name. A name holding a backslash is the exception: no route can
+record it, so every `verify` refuses it as `git_tree_listing_unreadable`.
+The committed names these routes echo in `why` and `details.path` are shown on
+one line, with control characters escaped. A consumer that treated every `config_error` from these
+commands as "edit the manifest" should route on `details.origin` and
+`next_actions[0].kind`. See [`docs/errors.json`](docs/errors.json).
+
+---
+
 <a id="lock-family-redaction-1079"></a>
 
 ## Migration Note: Unreleased — the capability lock family is redacted, and the digests it computes are taken over the redacted text (#1079)
@@ -1863,6 +1895,50 @@ workflow declares the time and moves the ledger.
 
 ---
 
+<a id="control-evidence"></a>
+
+## Migration Note: Unreleased — `registry report --control-map` writes an audit-window evidence extract (control map `0.1`, control evidence `0.1`, #1121)
+
+**What was wrong.** A team preparing an assessment turned the registry ledger
+into evidence by hand: picking the window's rows, deciding which bear on which
+control activity, and explaining the gaps. A hand-made summary cannot be
+checked against the ledger it came from.
+
+**What changes.**
+
+- `registry report` takes exactly one of `--bypass`, `--drift` or
+  `--control-map <file>`. `--control-map` needs `--since` and `--until` (UTC
+  days, inclusive) and takes `--repo`, `--expected-interval-days`, `--out
+  <dir>` and `--json`; `--fail-on-bypass` and `--fail-on-drift` do not apply,
+  and `--out` applies only here (exit `2` otherwise). A map it cannot read
+  exits `2`. It exits `0` whatever it finds.
+- A control map (`control_map_schema_version: "0.1"`,
+  `docs/control-map-schema.v0.1.json`) lists evidence items with the row kinds
+  and gap rules that apply; `docs/control-maps/aiuc-1.yaml` is the first, for
+  AIUC-1 B006 and E004 as the April 2026 evidence list numbers them.
+- `--out` writes `control-evidence.json` (`control_evidence_schema_version:
+  "0.1"`, `docs/control-evidence-schema.v0.1.json`), `control-evidence.md`,
+  `ledger-extract.jsonl`, the cited ledger lines byte for byte, and
+  `control-map.yaml`, the map's bytes unchanged; the view's `recompute`
+  command, run from that directory, reads those two and gives the same
+  `controls` block. Every file is written as exact UTF-8 bytes with `\n` line
+  ends on every platform, so the extract and the map hash to the
+  `extract.sha256` and `map.sha256` the view names.
+- Gap rules, a closed set: `no_rows_in_window`, `observation_interval`,
+  `observation_incomparable`, `inventory_issues`,
+  `capability_comparison_absent`, `definition_digests_absent`,
+  `approval_not_supplied`, `approval_not_approved`. Each is printed as
+  `found`, `none` or `not_checked`.
+- `registry report` with neither mode now says "pass --bypass, --drift or
+  --control-map".
+
+**Who must act.** Nobody: the view is new and opt-in.
+
+**What does not change.** The ledger, every other report, and
+`release_decision.decision`. The output judges no control.
+
+---
+
 <a id="trust-config-1030"></a>
 
 ## Migration Note: 1.3.0 — each baseline verifies against its own audit rows, the override tier gate reads emitted severity, and an optional pack's pin is fatal (#1030)
@@ -2376,6 +2452,42 @@ behave as before.
 passes `--base` (in the Action, `diff_base: target` with `fetch-depth: 0`, or
 `base_ref`), or `--no-base` to verify without a base. A manifest removal now
 needs a human to approve it.
+
+---
+
+<a id="legacy-verifier-shape-1069"></a>
+
+## Migration Note: Unreleased — a legacy verifier label is honoured only on that version's shape (#1069)
+
+**What changes.** `requires_verification_receipt`, the one predicate `attest`,
+`org bundle` and the Action's output step share, owes no receipt for a verifier
+labelled `0.1`–`0.4` only when the payload has the legacy shape for its labelled
+version, read from that version's published schema
+(`docs/verifier-schema.v0.1.json` to `v0.4.json`): every object the schema
+closes holds only keys the schema names, and every value has a JSON type the
+schema allows where it sits. Any other payload with one of those labels is
+read as receipt-era: it owes a receipt whenever it states an outcome, as every
+newer version does. This narrows the legacy rule of the
+[1.3.0 receipt predicate note](#receipt-predicate-1022). The wheel does not
+carry `docs/`, so the shapes are frozen in
+`agents_shipgate.schemas.legacy_verifier_shapes`; a test derives each one
+again from its published, sha256-pinned schema and requires the frozen shape
+to equal it.
+
+**What does not change.** `verifier.json` as the `0.1`–`0.4` builds wrote it
+still owes no receipt. Verifier `0.1` was written by releases `0.11.0` through
+`0.15.0`; `0.2`–`0.4` only by unreleased `main` between 2026-07-10 and
+2026-07-14. Output from every commit that changed one of those four published
+schemas, and from each of those releases, has its version's shape, and
+`tests/fixtures/legacy_verifier/` keeps one such `verifier.json` per version.
+A run that states no outcome still owes none. No schema version, check ID, exit
+code or runtime contract version changes.
+
+**Who must act.** Nobody using `verifier.json` as `verify` wrote it. A pipeline
+that edits a `0.1`–`0.4` `verifier.json` after `verify`, or builds one by hand,
+so that it no longer has that version's published shape, now gets exit `3`
+from `attest` and `org bundle` and a failed Action output step when no receipt
+sits beside it: keep the verify output as written.
 
 ---
 
@@ -6421,14 +6533,20 @@ file, and follows the deprecation cycle above.
 
 ### Provisional CLI command surface
 
-The org/fleet governance commands are preview surfaces in the current
-`0.14.x` line. They are documented, deterministic, local-only, and included in
-`agents-shipgate contract --json` / `.well-known/agents-shipgate.json` for
-design-partner discovery, but their flags and schemas are not stable
-command-contract commitments yet. They remain consumers of `verify` artifacts;
-`report.json.release_decision.decision` is still the only release gate.
+[The report 1.0 contract](docs/report-1-0-contract.md#cli-exit-codes-and-control)
+classifies org governance, the org evidence bundle, and `registry query` as
+provisional. Their flags and payload schemas may change within `1.x`.
 
-| Command | Preview flags |
+The table also lists `attest`, `shipgate audit --host`, and the other `registry`
+commands. Their `1.x` classification awaits the owner's ruling in
+[#1045](https://github.com/ThreeMoonsLab/agents-shipgate/issues/1045).
+
+`agents-shipgate contract --json` and `.well-known/agents-shipgate.json` publish
+the current schema versions for discovery. Each published schema file retains
+its bytes. Changes to a published schema use a new version.
+`report.json.release_decision.decision` remains the only release gate.
+
+| Command | Current flags |
 |---|---|
 | `agents-shipgate attest` | `--from`, `--out`, `--redact`/`--no-redact`, `--config`, `--org-id`, `--repo`, `--service`, `--tier`, `--pr-number`, `--workflow-run-id`, `--actor`, `--merge-sha`, `--verify-run`, `--event-time`, `--source-url`, `--branch`, `--base-sha`, `--head-sha`, `--ci-context`, `--reviews`, `--json` |
 | `agents-shipgate org status` | `--config`/`-c`, `--workspace`, `--baseline`, `--host-baseline`, `--as-of`, `--json` |
@@ -6436,7 +6554,7 @@ command-contract commitments yet. They remain consumers of `verify` artifacts;
 | `agents-shipgate org bundle` | `--config`/`-c`, `--workspace`, `--from`, `--out`, `--attestation`, `--registry`, `--as-of`, `--json` |
 | `agents-shipgate registry ingest` | `--attestation`, `--observation`, `--capability-diff`, `--event-time`, `--workflow-run-id`, `--head-sha`, `--ci-context`, `--registry`, `--repo`, `--json` |
 | `agents-shipgate registry query` | `--registry`, `--repo`, `--org-id`, `--service`, `--tier`, `--actor`, `--verdict`, `--capability-id`, `--trust-root-touched`, `--policy-weakened`, `--human-ack-required`/`--human-ack-not-required`, `--human-ack-satisfied`/`--human-ack-not-satisfied`, `--json` |
-| `agents-shipgate registry report` | `--registry`, `--bypass`, `--drift`, `--repo`, `--since`, `--until`, `--expected-interval-days`, `--json`, `--fail-on-bypass`, `--fail-on-drift` |
+| `agents-shipgate registry report` | `--registry`, `--bypass`, `--drift`, `--control-map`, `--repo`, `--since`, `--until`, `--expected-interval-days`, `--out`, `--json`, `--fail-on-bypass`, `--fail-on-drift` |
 | `agents-shipgate registry summary` | `--registry`, `--json` |
 | `agents-shipgate registry verify` | `--registry`, `--json`, `--fail-on-issue` |
 | `shipgate audit --host` | `--workspace`, `--host`, `--json`, `--out`, `--save-baseline`, `--baseline-file`, `--drift`, `--fail-on-drift` |
@@ -6499,14 +6617,53 @@ Stable JSON fields:
   emitted by `agents-shipgate capability export`.
 - `capability_lock_diff_schema_version` — current stable semantic diff schema
   emitted by `agents-shipgate capability diff`.
+- `capability_payload_schema_version` / `capability_payload_schema_path` —
+  version and checked-in JSON Schema path of the frozen
+  `shipgate.capability_payload/v1`, the payload whose `delta` view the `v1`
+  capability delta attestation carries as `predicate.delta`.
+- `capability_delta_attestation_schema_version` /
+  `capability_delta_attestation_schema_path` /
+  `capability_delta_predicate_type` / `capability_delta_attestation_artifact` —
+  predicate body version, checked-in JSON Schema path, in-toto `predicateType`,
+  and default artifact path of the capability delta attestation `verify`
+  writes for a committed-tree subject. It gates nothing; see
+  [the attestation specification](docs/capability-delta-attestation.md).
+- `capability_payload_v2_schema_version` / `capability_payload_v2_schema_path` /
+  `capability_delta_attestation_v2_schema_version` /
+  `capability_delta_attestation_v2_schema_path` /
+  `capability_delta_predicate_type_v2` / `capability_delta_attestation_v2_artifact`
+  — the same six facts for `v2`, whose payload records also publish each tool's
+  definition digests. `verify` writes the `v2` attestation beside the unchanged
+  `v1` file.
 - `preflight_schema_version` — current proactive preflight routing schema.
 - `capability_standard_version` — current capability standard version.
 - `governance_benchmark_catalog_schema_version` — current benchmark catalog
   schema version.
 - `governance_benchmark_result_schema_version` — current benchmark result
   schema version.
-- `external_integration_surfaces[]` — stable non-gating integration and
-  research surfaces exposed by the contract.
+- `attestation_schema_version` — schema version of the attestation
+  `agents-shipgate attest` derives from `verifier.json`. The key is stable.
+  The command's classification is [pending](#provisional-cli-command-surface).
+- `registry_schema_version` — schema version of the rows in the local registry
+  (`.agents-shipgate/registry.jsonl`) that `registry ingest` writes. Registry
+  command results with a `registry_schema_version` field use the same version.
+  The key is stable. `registry query` is provisional, and the other registry
+  commands await classification. See
+  [Provisional CLI command surface](#provisional-cli-command-surface).
+- `org_evidence_bundle_schema_version` — schema version of the org evidence
+  bundle `agents-shipgate org bundle` writes. The key is stable; the bundle it
+  names is [provisional](#provisional-cli-command-surface).
+- `host_grants_inventory_schema_version`, `host_grants_baseline_schema_version`,
+  and `host_grants_drift_schema_version` — schema versions of the
+  `shipgate audit --host` inventory, of the acknowledged baseline that
+  `--save-baseline` writes (default `.agents-shipgate/host-grants.json`), and of
+  the drift comparison that `--drift` prints and that `preflight` and
+  `org status` embed as `host_grant_drift`. The keys are stable. The
+  classification of `audit --host` is pending as described under
+  [Provisional CLI command surface](#provisional-cli-command-surface).
+- `external_integration_surfaces[]` — non-gating integration and research
+  surfaces exposed by the contract. The list field is stable. Each surface it
+  names keeps its own stability classification.
 - `gating_signal` — always `release_decision.decision` in this contract.
 - `agent_result_schema_version` — legacy local-agent protocol schema retained
   for compatibility with existing in-repo protocol and MCP surfaces. It is not
@@ -6525,6 +6682,16 @@ Stable JSON fields:
   evaluator emits.
 - `verify_run_schema_version` — schema version for
   `agents-shipgate-reports/verify-run.json`.
+- `verification_plan_schema_version`, `verification_unit_result_schema_version`,
+  `verification_artifact_manifest_schema_version`, and
+  `verification_receipt_schema_version` — schema versions of the
+  content-addressed artifacts from a full `verify` run:
+  `verification-plan.json` (the request), `verification-unit-result.json`
+  (decision-free worker output), `verification-artifacts.json` (the manifest of
+  emitted artifacts), and
+  `verification-receipt.json` (the terminal receipt, written after the
+  manifest). See
+  [verification identity](docs/verification-reproducibility.md).
 - `human_authorization_request_schema_version`,
   `human_authorization_schema_version`,
   `human_authorization_evaluation_schema_version`, and
@@ -6536,13 +6703,36 @@ Stable JSON fields:
   redirect it.
 - `human_authorization_schema_path` — checked-in schema family path for those
   four authorization objects.
+- `human_review_request_schema_version` / `human_review_request_schema_path` /
+  `human_review_request_artifact` — schema version, checked-in JSON Schema path,
+  and default artifact path for
+  `agents-shipgate-reports/human-review-request.json`, the optional unsigned
+  review question `verify` can publish. It grants no permission; see
+  [the request contract](docs/human-review-request.md).
+- `human_review_decision_schema_version`,
+  `human_review_evaluation_schema_version`, and
+  `human_review_decision_schema_path` — schema versions for an externally signed
+  review decision and its read-only applicability evaluation, and the
+  checked-in schema family path for both. They are integration surfaces, not
+  CLI outputs; see [the decision contract](docs/human-review-decision.md).
 - `agent_handoff_schema_version` — schema version for
   `agents-shipgate-reports/agent-handoff.json`.
 - `agent_handoff_schema_path` — checked-in JSON Schema path for the handoff
   artifact.
 - `agent_handoff_artifact` — default emitted handoff artifact path.
 - `codex_boundary_result_schema_version` — schema version emitted by
-  `shipgate check --format codex-boundary-json`.
+  `shipgate check --format codex-boundary-json`, a deprecated format (see
+  `deprecated_surfaces{}`).
+- `agent_boundary_result_schema_version` / `agent_boundary_result_schema_path`
+  — schema version and checked-in JSON Schema path for `shipgate check --format
+  agent-boundary-json`, the local-boundary result for Codex, Claude Code, and
+  Cursor.
+- `deprecated_surfaces{}` — deprecated output formats the contract names, each
+  mapped to a one-line deprecation note. It names `codex-boundary-json`, a
+  compatibility projection kept through `1.x`; use `agent-boundary-json`. It is
+  not a full deprecation registry: deprecated check IDs, for example, are
+  published by `list-checks`. A listed format still works, but it is
+  deprecated, not informational: do not build a new consumer on it.
 - `current_control_schema_version` / `current_control_schema_path` /
   `current_control_artifact` — schema version, checked-in JSON Schema path, and
   default artifact path for `agents-shipgate-reports/current-control.json`, the
@@ -6991,6 +7181,31 @@ New check IDs may be added in any minor release. If your CI pins severities by c
 display/triage only. Current values are `core`, `adapter`, `evidence`,
 `lifecycle`, and `hygiene`. This field does not affect check execution,
 severity, fingerprints, baselines, `release_decision`, or CI exit behavior.
+
+The same surfaces expose `lifecycle`, `deprecated_in` and `replaced_by`
+(#1047): additive fields with defaults (`active`, `null`, `[]`), so no schema
+or contract version moves (`docs/checks.json` has no versioned schema).
+`active` checks emit findings. A `deprecated` ID stays published and
+configurable (§ Check IDs), new runs emit no findings for it, `deprecated_in`
+names the release whose notes deprecated it, `replaced_by` the active checks
+that carry its meaning, and a baseline entry naming it is reported as
+`SHIP-BASELINE-ENTRY-STALE` (`deprecated_check_id`):
+`SHIP-API-OPERATIONAL-READINESS` (`0.4.0`, its seven atomic `SHIP-API-*`
+checks), `SHIP-CODEX-BOUNDARY-AGENTS-SHIPGATE-REQUIREMENT-REMOVED`,
+`SHIP-CODEX-BOUNDARY-SKILL-COMMAND-CHANGED` and
+`SHIP-VERIFY-AGENT-INSTRUCTIONS-WEAKENED` (`1.1.0`, no replacement). A
+`projection` ID is never a finding: it labels a PR annotation
+(`SHIP-CAPABILITY-CHANGE`, `SHIP-ACTION-DECLARATION-UNVERIFIED`,
+`SHIP-ACTION-EFFECT-OVERRIDE-ACKNOWLEDGED`) or a SARIF semantic-gap result
+(`SHIP-SEMANTIC-<KIND>`) and is catalogued so `explain` answers for it.
+`checks.severity_overrides` naming one is a configuration error (exit `2`), a
+`checks.ignore` entry naming one is reported like an unknown ID. Registered
+plugin checks use `active` because they can emit findings. Tools that generate
+configuration or count checks from the catalog should skip projection entries.
+A projection ID whose emitter is
+retired (a semantic gap kind removed, say) is never removed either: it stays
+catalogued as `projection`, so it stays non-configurable and `explain` still
+answers for reports that printed it.
 
 ### Static Python extraction
 
@@ -7959,10 +8174,12 @@ both serialize one structure instead of two. The schema is
 and the spec is
 [`docs/capability-payload.md`](docs/capability-payload.md).
 
-**Nothing emits it yet.** No command writes it, no artifact carries it, and
-`contract_version`, `report_schema_version`, the runtime contract JSON, and
-`.well-known/agents-shipgate.json` are all unchanged by its publication. The
-capability lock and lock diff above are unchanged. It is non-gating;
+**`verify` emits the delta view, and the state view is still unemitted.** The
+delta view is the `predicate.delta` of the capability delta attestation that
+`verify` writes (see
+[the attestation specification](docs/capability-delta-attestation.md)). Its
+version and schema path are in the runtime contract JSON. The capability lock
+and lock diff above are unchanged. It is non-gating;
 `release_decision.decision` remains the only gate.
 
 **Validation is two stages, and the schema file is stage one.** Pydantic

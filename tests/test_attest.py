@@ -23,8 +23,9 @@ SCHEMA = json.loads(
 
 def _verifier_payload() -> dict:
     # A verifier written before receipts, since no receipt sits beside it
-    # (#1022). attest on real verify output, receipt included, is in
-    # tests/test_verification_receipt_consumers.py.
+    # (#1022), so it keeps the verifier 0.4 shape: 0.4 wrote `human_review`
+    # inside `control` (#1069). attest on real verify output, receipt
+    # included, is in tests/test_verification_receipt_consumers.py.
     return {
         "verifier_schema_version": "0.4",
         "base_ref": "origin/main",
@@ -37,7 +38,9 @@ def _verifier_payload() -> dict:
         "can_merge_without_human": False,
         "decision": "blocked",
         "release_decision": {"decision": "blocked"},
-        "human_review": {"required": True, "why": "Approval evidence is missing."},
+        "control": {
+            "human_review": {"required": True, "why": "Approval evidence is missing."},
+        },
         "capability_review": {
             "added": 1,
             "modified": 0,
@@ -215,7 +218,7 @@ def test_no_report_degrades_gracefully() -> None:
         redacted=True,
         report=None,
     )
-    # required falls back to verifier.human_review.required; satisfied unknown.
+    # required falls back to verifier.control.human_review.required; satisfied unknown.
     assert att["human_ack"]["required"] is True
     assert att["human_ack"]["satisfied"] is None
     assert att["human_ack"]["outstanding"] == []

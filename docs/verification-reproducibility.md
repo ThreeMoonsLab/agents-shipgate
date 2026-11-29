@@ -129,9 +129,12 @@ is a captured refusal even when the plugin source is optional. Skills retain
 their directory and direct `SKILL.md` forms. A selected path named `SKILL.md`
 is always the direct-file form; a directory at that name is a captured refusal,
 including when `.` selects a plugin root with that name.
-Committed archives already reject tracked symlinks before component loading;
-their failure record grants no permissions. Standalone loading retains its
-existing in-root resolution behavior.
+A committed archive holds a tracked link that opens inside the repository as
+the link a checkout holds, so a committed component alias is captured as the
+same refusal a worktree run captures; one that leaves the repository still
+refuses the archive before component loading, and that failure record grants
+no permissions. Standalone loading retains its existing in-root resolution
+behavior.
 
 Implicit Codex plugin defaults (`skills`, `.app.json`, `.mcp.json`) bind named
 absence or presence before selection (#635). A missing exact directory entry
@@ -577,12 +580,16 @@ Action also publishes `report.json`'s decision, so it owes a receipt whenever
 `artifacts.report_json`), which `verify` does only for a run whose head scan
 ran. A `report.json` the verifier does not name is another run's (the
 manifest-backed preview can leave an earlier run's in place). The Action
-publishes nothing from it and owes nothing for it. A `0.1`–`0.4` label on a
-payload that carries an identity field verifier `0.5` introduced
-(`request_id`, `decision_id` and the like) is read as receipt-era. A receipt
-that is present is validated either way, and every identity a consumer
-publishes is copied from a receipt that validated. A missing,
-tampered or mismatched receipt fails `attest` and `org bundle` with exit `3`
+publishes nothing from it and owes nothing for it. A `0.1`–`0.4` label is
+honoured as legacy only on a payload that has the legacy shape for that
+version (#1069): every object the version's published schema
+(`docs/verifier-schema.v0.1.json` to `v0.4.json`) closes holds only keys that
+schema names, and every value has a type it allows. Any other payload with
+one of those labels, such as one carrying an identity field verifier `0.5`
+introduced (`request_id`, `decision_id` and the like), is read as
+receipt-era. A receipt that is present is validated either way, and every
+identity a consumer publishes is copied from a receipt that validated. A
+missing, tampered or mismatched receipt fails `attest` and `org bundle` with exit `3`
 and a line naming the receipt, and fails the Action's output step.
 
 ## Boundaries

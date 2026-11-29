@@ -65,8 +65,18 @@ neither there), one inside a `.claude`, `.codex`, `.github`, `.shipgate` or
 that through the link would be one a host reads, all decided by the boundary
 registry's own patterns. Any change to the link or to what it names, and a
 dangling, external, escaping, looping or chained link, still refuses. A
-configured `verify --head`, as the Action runs it, still refuses any committed
-link before it compares anything (#688).
+configured `verify` scans a committed tree — the base, and the head under
+`--head` as the Action runs it — with the links a checkout of that commit
+holds: a link that opens a file or directory inside the repository, such as
+`CLAUDE.md -> AGENTS.md` or `.claude/skills -> ../.agents/skills`, is recreated
+as that link instead of failing the tree. A reader that refuses links refuses
+it there too, and a read that follows it reaches only that commit's own files.
+A committed link that is absolute, leaves the repository, dangles, loops or
+passes more than eight links, a link this system cannot create, a link whose
+name collides with a directory's name or that sits in a directory whose name
+collides with a file or link name, as a case- or normalization-insensitive
+filesystem would fold them (on every platform), and on Windows any committed
+link, still refuse that tree before anything is compared (#688).
 Path classification is case-insensitive so protected files cannot evade review
 on macOS or Windows. A case variant is also read as its lower-case spelling:
 `.github/workflows/CI.YML` is parsed and evaluated as a workflow, and
@@ -1680,6 +1690,15 @@ its recommendation names the input to restore before rerunning. Read failures,
 directory inventory failures and final snapshot-validation failures remain
 distinct. A final validation failure means the read could not be confirmed as
 coherent; it does not by itself establish concurrent modification as the cause.
+When the reader typed that failure, the recovery also carries `entry`, the
+repository-relative entry it was checking, as a bounded, redacted label of the
+spelling the reader already held, and `observation`: `identity_mismatch`,
+`entries_changed`, `kind_changed` or `root_changed` when the reader saw that
+entry differ from what was read (an entry reported no longer there is
+`identity_mismatch`), or `inspection_unavailable` when it could not inspect the
+entry, which claims no change. `source` stays the read root, because
+the failure discards every read under it. Without a typed failure, neither field
+is present.
 Existing inventory issue kinds and control permissions are unchanged. Older
 snapshots without these private reader facts keep their generic recovery route.
 

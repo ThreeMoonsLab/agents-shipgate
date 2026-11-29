@@ -33,6 +33,7 @@ from tests.test_action_comment_fallback import NODE
 from tests.test_host_only_advisory_recipe import _bin_dir, _clean_env, _git
 
 ROOT = Path(__file__).resolve().parents[1]
+LEGACY_VERIFIERS = ROOT / "tests" / "fixtures" / "legacy_verifier"
 ACTION = yaml.safe_load((ROOT / "action.yml").read_text(encoding="utf-8"))
 STEPS: list[dict[str, Any]] = ACTION["runs"]["steps"]
 VALIDATE = "Validate Agents Shipgate check-run policy"
@@ -705,13 +706,10 @@ def test_an_outcome_no_receipt_binds_is_not_this_runs_after_an_early_failure(
     run = completed(PASSED).copy_to(tmp_path)
     _rerun(run, tmp_path / "rerun", **REFUSED_INPUT)
     (run.reports / "verification-receipt.json").unlink()
-    verifier = _json(run.reports / "verifier.json")
-    for field_name in ("request_id", "subject_id", "input_set_id", "engine_requirement_id",
-                       "executor_id", "decision_id", "head_report_json"):
-        verifier.pop(field_name, None)
+    verifier = _json(LEGACY_VERIFIERS / "verifier.v0.4.json")
+    verifier.pop("head_report_json", None)
     verifier["artifacts"].pop("report_json", None)
-    verifier.update(verifier_schema_version="0.4", merge_verdict="mergeable",
-                    can_merge_without_human=True)
+    assert verifier["merge_verdict"] == "mergeable"
     _write_json(run.reports / "verifier.json", verifier)
 
     _assert_no_verdict_under_each_policy(
@@ -988,37 +986,30 @@ NO_AUTHORITY = {
 
 
 def _as_receiptless(run: ActionRun, variant: str) -> None:
-    """Rewrite the earlier passing set as one with no receipt and no stated verdict.
+    """Use historical verifier shapes with no receipt, no verdict and a completing control.
 
-    Each keeps a control that authorizes completion, and each passes the
-    validation a run that did not complete gets: the current `control` block
-    under a pre-receipt label; a legacy `agent_controller` block under that
-    label; and a legacy block with no version label and no execution at all.
+    The published 0.4 fixture contains `control`; the 0.1 fixture contains
+    `agent_controller`. The unlabelled case also drops the recorded execution
+    status. None of these can supply evidence for a CLI that did not complete.
     """
 
     for name in ("verification-receipt.json", "report.json"):
         (run.reports / name).unlink(missing_ok=True)
-    verifier = _json(run.reports / "verifier.json")
-    for name in ("request_id", "subject_id", "input_set_id", "engine_requirement_id",
-                 "executor_id", "decision_id", "head_report_json", "decision",
-                 "release_decision", "can_merge_without_human", "applicability"):
+    fixture_version = "0.4" if variant == "control" else "0.1"
+    verifier = _json(LEGACY_VERIFIERS / f"verifier.v{fixture_version}.json")
+    for name in ("head_report_json", "decision", "release_decision",
+                 "can_merge_without_human", "applicability"):
         verifier.pop(name, None)
     verifier["artifacts"].pop("report_json", None)
-    verifier.update(merge_verdict="unknown", execution="skipped", head_status="skipped")
-    control = verifier["control"]
-    assert control["state"] == "complete"
-    legacy = {"state": "complete", "reason": control["reason"], "must_stop": False,
-              "completion_allowed": True, "stop_reason": None}
+    verifier.update(merge_verdict="unknown", head_status="skipped")
     if variant == "control":
-        verifier["verifier_schema_version"] = "0.4"
-    elif variant == "agent-controller":
-        verifier["verifier_schema_version"] = "0.4"
-        verifier.pop("control")
-        verifier["agent_controller"] = legacy
-    else:
-        for name in ("verifier_schema_version", "execution", "head_status", "control"):
+        verifier["execution"] = "skipped"
+        assert verifier["control"]["completion_allowed"]
+    elif variant == "unlabelled":
+        for name in ("verifier_schema_version", "head_status"):
             verifier.pop(name)
-        verifier["agent_controller"] = legacy
+    if variant != "control":
+        assert verifier["agent_controller"]["completion_allowed"]
     _write_json(run.reports / "verifier.json", verifier)
 
 
