@@ -528,14 +528,35 @@ def test_a_file_ruff_cannot_read_is_refused(root: Path, content: bytes) -> None:
         # A file the root's include selects; `**/` also matches no directory.
         ("tool.pyw", ".ignore", "tool.pyw"),
         ("launcher", ".ignore", "launcher"),
+        ("other/one.foo", ".gitignore", "other/one.foo"),
+        ("other/two.bar", ".ignore", "other/two.bar"),
+        ("pkg/start.runner", ".ignore", "pkg/start.runner"),
+        ("absolute/start.abs", ".ignore", "absolute/start.abs"),
+        ("pkg/工具🐍.ext", ".ignore", "pkg/工具🐍.ext"),
+        ("pkg/cafe\u0301.ext", ".ignore", "pkg/cafe\u0301.ext"),
+        (".venv/hidden.foo", ".ignore", "unrelated"),
         # Ruff lints notebooks by default too.
         ("pkg/notes.ipynb", ".ignore", "pkg/notes.ipynb"),
     ],
 )
 def test_a_tracked_file_an_ignore_file_hides_is_refused(
-    root: Path, hidden: str, ignore_file: str, pattern: str
+    root: Path, hidden: str, ignore_file: str, pattern: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    ruff_extra = 'extend-include = ["**/*.pyw", "launcher"]\n'
+    if hidden.endswith(".abs"):
+        scratch = root / "temp[mirror]"
+        scratch.mkdir()
+        monkeypatch.setattr(ratchet.tempfile, "tempdir", str(scratch))
+    includes = [
+        "**/*.pyw",
+        "launcher",
+        "*.{foo,bar}",
+        "pkg/**/start.runner",
+        str(root.resolve() / "absolute/**/start.abs"),
+        "pkg/工具🐍.ext",
+        "pkg/cafe\u0301.ext",
+    ]
+    _git(root, "config", "core.precomposeunicode", "true")
+    ruff_extra = f"extend-include = {json.dumps(includes, ensure_ascii=False)}\n"
     (root / "pyproject.toml").write_text(_pyproject(LIMITS, ruff=ruff_extra))
     _plant(root, {"pkg/a.py": BRANCHY, "pkg/b.py": BRANCHY})
     _update(root)
@@ -543,7 +564,7 @@ def test_a_tracked_file_an_ignore_file_hides_is_refused(
     _plant(root, {hidden: BRANCHY.replace("def branchy", "def other"), ignore_file: pattern + "\n"})
     _stage(root)
     _git(root, "add", "-f", hidden)
-    message = f"ruff did not lint {hidden}, which git tracks"
+    message = re.escape(f"ruff did not lint {hidden}, which git tracks")
     with pytest.raises(ratchet.RatchetError, match=message):
         ratchet.compare_tree(root, root / ratchet.BASELINE_NAME, RUFF)
     with pytest.raises(ratchet.RatchetError, match=message):
@@ -563,7 +584,7 @@ def test_an_inherited_git_dir_does_not_redirect_the_listing(
     elsewhere = tmp_path_factory.mktemp("elsewhere")
     _git(elsewhere, "init", "-q")
     monkeypatch.setenv("GIT_DIR", str(elsewhere / ".git"))
-    assert ratchet.tracked_sources(root) == {"pkg/a.py"}
+    assert "pkg/a.py" in ratchet._tracked_files(root)
     assert ratchet.compare_tree(root, root / ratchet.BASELINE_NAME, RUFF).ok
 
 
@@ -670,6 +691,69 @@ def test_the_root_include_patterns_widen_the_files_checked(
     assert _entries(root) == {(path, "branchy", "C901"): 4}
     _plant(root, {path: BRANCHY.replace("return 1", "if a:\n                    return 1")})
     assert _differences(root) == [("grew", "branchy", "C901", 4, 5)]
+
+
+def test_a_failed_ruff_probe_cannot_vouch_for_tracked_files(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _plant(root, {"pkg/a.py": BRANCHY})
+    _update(root)
+    before = (root / ratchet.BASELINE_NAME).read_bytes()
+    run = ratchet._run
+
+    def fail_probe(argv, cwd, env=None):
+        if "--no-respect-gitignore" in argv:
+            return subprocess.CompletedProcess(argv, 2, "", "failed filename probe")
+        return run(argv, cwd, env)
+
+    monkeypatch.setattr(ratchet, "_run", fail_probe)
+    with pytest.raises(ratchet.RatchetError, match="ruff --show-files exited 2: failed filename probe"):
+        ratchet.update_tree(root, root / ratchet.BASELINE_NAME, RUFF)
+    assert (root / ratchet.BASELINE_NAME).read_bytes() == before
+
+
+@pytest.mark.parametrize("filename", ["pkg/part\u2028two.py", "pkg/cafe\u0301.py"])
+def test_ruff_file_list_keeps_the_filesystem_spelling(root: Path, filename: str) -> None:
+    _git(root, "config", "core.precomposeunicode", "true")
+    _plant(root, {filename: BRANCHY})
+    _update(root)
+    assert _entries(root) == {(filename, "branchy", "C901"): 4}
+    assert _compare(root).ok
+
+
+def test_a_hardlink_does_not_vouch_for_a_different_tracked_name(root: Path) -> None:
+    _plant(root, {"pkg/visible.py": BRANCHY, ".ignore": "pkg/hidden.py\n"})
+    (root / "pkg" / "hidden.py").hardlink_to(root / "pkg" / "visible.py")
+    _stage(root)
+    _git(root, "add", "-f", "pkg/hidden.py")
+    with pytest.raises(ratchet.RatchetError, match=r"did not lint pkg/hidden\.py"):
+        ratchet.update_tree(root, root / ratchet.BASELINE_NAME, RUFF)
+
+
+def test_an_unreadable_parent_is_not_a_deleted_tracked_file(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _plant(root, {"pkg/hidden.py": BRANCHY, ".ignore": "pkg/hidden.py\n"})
+    _stage(root)
+    _git(root, "add", "-f", "pkg/hidden.py")
+    hidden = root.resolve() / "pkg" / "hidden.py"
+    lstat = Path.lstat
+
+    def guarded_lstat(path, *args, **kwargs):
+        if path == hidden:
+            raise PermissionError("unreadable parent")
+        return lstat(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "lstat", guarded_lstat)
+    with pytest.raises(ratchet.RatchetError, match="unreadable parent"):
+        ratchet.update_tree(root, root / ratchet.BASELINE_NAME, RUFF)
+    assert not (root / ratchet.BASELINE_NAME).exists()
+
+
+@pytest.mark.parametrize("name", ["pkg/one\ntwo.py", "pkg/one\rtwo.py", "pkg/bad\udcff.py"])
+def test_ambiguous_git_file_spellings_are_refused(name: str) -> None:
+    with pytest.raises(ratchet.RatchetError, match="cannot compare Ruff's file listing"):
+        ratchet._literal_git_path(name)
 
 
 def test_a_root_extend_is_refused(root: Path) -> None:

@@ -79,16 +79,17 @@ from __future__ import annotations
 
 import argparse
 import ast
-import fnmatch
 import io
 import json
 import os
 import re
+import stat
 import subprocess
 import sys
 import tempfile
 import tokenize
 import tomllib
+import unicodedata
 from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -268,8 +269,8 @@ def _table(document: object, name: str) -> dict:
     return value if isinstance(value, dict) else {}
 
 
-#: Ruff's default ``include`` for linting, less ``pyproject.toml``, which holds no
-#: function.
+#: Ruff's default Python file types. Its default documentation and configuration
+#: files do not contain Python functions.
 DEFAULT_INCLUDE = ("*.py", "*.pyi", "*.ipynb")
 
 
@@ -297,7 +298,9 @@ def include_patterns(root: Path) -> list[str]:
     return patterns
 
 
-def ruff_check_args(root: Path, limits: Limits) -> list[str]:
+def ruff_check_args(
+    root: Path, limits: Limits, *, mirror_prefix: Path | None = None
+) -> list[str]:
     """``ruff check`` reading no configuration file, given what the root records.
 
     ``--isolated`` keeps every ruff configuration out, nested ones included, so
@@ -325,9 +328,21 @@ def ruff_check_args(root: Path, limits: Limits) -> list[str]:
             )
         args += ["--target-version", target]
     include = include_patterns(root)
+    if mirror_prefix is not None:
+        include = [_mirrored_pattern(pattern, mirror_prefix) for pattern in include]
     if include:
-        args += ["--config", f"extend-include = {json.dumps(include)}"]
+        args += ["--config", f"extend-include = {json.dumps(include, ensure_ascii=False)}"]
     return args
+
+
+def _mirrored_pattern(pattern: str, prefix: Path) -> str:
+    """Move an absolute include glob into the filename-only mirror."""
+    path = Path(pattern)
+    if not path.is_absolute():
+        return pattern
+    # The temporary directory can itself contain characters with glob meaning.
+    literal_prefix = re.sub(r"[*?\[\]{}]", r"[\g<0>]", prefix.as_posix())
+    return f"{literal_prefix}/{path.relative_to(path.anchor).as_posix()}"
 
 
 def locked_ruff_version(root: Path) -> str:
@@ -358,7 +373,7 @@ def _run(
             capture_output=True,
             text=True,
             encoding="utf-8",
-            errors="replace",
+            errors="surrogateescape",
             timeout=_TIMEOUT_SECONDS,
             check=False,
         )
@@ -416,13 +431,15 @@ def run_ruff(ruff: Sequence[str], root: Path, limits: Limits) -> list[dict]:
 def linted_files(ruff: Sequence[str], root: Path, limits: Limits) -> set[str]:
     """The files under ``root`` that the same ``ruff check`` lints, relative and POSIX."""
 
-    proc = _run([*ruff, *ruff_check_args(root, limits), "--show-files", "."], root)
+    return _ruff_file_list([*ruff, *ruff_check_args(root, limits)], root)
+
+
+def _ruff_file_list(argv: Sequence[str], root: Path) -> set[str]:
+    proc = _run([*argv, "--show-files", "."], root)
     if proc.returncode != 0:
         raise RatchetError(f"ruff --show-files exited {proc.returncode}: {_tail(proc.stderr)}")
     resolved_root = root.resolve()
-    return {
-        _relative(line.strip(), resolved_root) for line in proc.stdout.splitlines() if line.strip()
-    }
+    return {_relative(name, resolved_root) for name in proc.stdout.split("\n") if name}
 
 
 def _relative(filename: str, resolved_root: Path) -> str:
@@ -441,21 +458,8 @@ def _relative(filename: str, resolved_root: Path) -> str:
     raise RatchetError(f"ruff reported a file outside {resolved_root}: {filename}")
 
 
-def tracked_sources(root: Path) -> set[str]:
-    """The files git tracks under ``root`` that ruff would select, relative and POSIX.
-
-    A pattern is matched against the whole root-relative path, as ruff anchors
-    it at the project root, where ``*`` also crosses ``/``; a leading ``**/``
-    matches no directory too.
-
-    Each of these is a refusal, because then the listing would say nothing
-    about which files the check must see:
-    - the root is not the top of a git work tree (an untracked copy inside
-      another repository would list nothing);
-    - ``git ls-files`` fails, for example on a corrupt index;
-    - git tracks nothing under the root.
-    """
-
+def _tracked_files(root: Path) -> set[str]:
+    """List Git index paths, refusing a listing that cannot vouch for the tree."""
     # An inherited GIT_DIR (from a hook or an alias) would point git elsewhere.
     env = {name: value for name, value in os.environ.items() if not name.startswith("GIT_")}
     workaround = "For a copy made with `git archive`, run `git init -q && git add -A` in it first."
@@ -466,7 +470,7 @@ def tracked_sources(root: Path) -> set[str]:
             "`git ls-files` to know that ruff linted every tracked source file, so it "
             f"runs only in a checkout. {workaround}"
         )
-    toplevel = Path(probe.stdout.strip()).resolve()
+    toplevel = Path(probe.stdout.rstrip("\n")).resolve()
     if toplevel != root.resolve():
         raise RatchetError(
             f"{root} is not the top of its git work tree, {toplevel}, so `git ls-files` "
@@ -475,19 +479,96 @@ def tracked_sources(root: Path) -> set[str]:
     listing = _run(["git", "ls-files", "-z"], root, env)
     if listing.returncode != 0:
         raise RatchetError(f"git ls-files exited {listing.returncode}: {_tail(listing.stderr)}")
-    tracked = [path for path in listing.stdout.split("\0") if path]
+    tracked = {_literal_git_path(path) for path in listing.stdout.split("\0") if path}
     if not tracked:
         raise RatchetError(f"git tracks no file under {root}. {workaround}")
-    patterns = [*DEFAULT_INCLUDE, *include_patterns(root)]
-    return {path for path in tracked if _selected(path, patterns)}
+    return tracked
 
 
-def _selected(path: str, patterns: Sequence[str]) -> bool:
-    for pattern in patterns:
-        spellings = (pattern, pattern[3:]) if pattern.startswith("**/") else (pattern,)
-        if any(fnmatch.fnmatchcase(path, spelling) for spelling in spellings):
-            return True
-    return False
+def _literal_git_path(name: str) -> str:
+    """Require a path that Ruff can report unambiguously on one UTF-8 line."""
+    if (
+        Path(name).anchor
+        or ".." in Path(name).parts
+        or "\n" in name
+        or "\r" in name
+        or any("\udc80" <= char <= "\udcff" for char in name)
+    ):
+        raise RatchetError(f"cannot compare Ruff's file listing with Git path {name!r}")
+    return name
+
+
+def _existing_source(path: Path) -> bool:
+    try:
+        mode = path.lstat().st_mode
+    except FileNotFoundError:
+        return False
+    return stat.S_ISREG(mode) or stat.S_ISLNK(mode)
+
+
+def _entry_spelling(parent: Path, name: str, names_by_dir: dict[Path, set[str]]) -> str:
+    """Read the spelling Ruff sees when Git and the filesystem disagree."""
+    if parent not in names_by_dir:
+        names_by_dir[parent] = set(os.listdir(parent))
+    names = names_by_dir[parent]
+    if name in names:
+        return name
+    expected = (parent / name).lstat()
+    # Normalization-equivalent names can be distinct files. Confirm that
+    # the observed spelling identifies the same entry.
+    key = unicodedata.normalize("NFC", name)
+    matches = [
+        actual for actual in names
+        if unicodedata.normalize("NFC", actual) == key
+        and os.path.samestat(expected, (parent / actual).lstat())
+    ]
+    if len(matches) != 1:
+        raise RatchetError(f"cannot establish the filesystem spelling of {str(parent / name)!r}")
+    return matches[0]
+
+
+def _source_spelling(root: Path, relative: str, names_by_dir: dict[Path, set[str]]) -> Path:
+    path = root
+    for name in Path(relative).parts:
+        path /= _entry_spelling(path, name, names_by_dir)
+    return path.relative_to(root)
+
+
+def _selected_missing_files(
+    ruff: Sequence[str], root: Path, limits: Limits, tracked: set[str], linted: set[str]
+) -> set[str]:
+    """Let Ruff select names missed in the checkout, with exclusions disabled."""
+    try:
+        with tempfile.TemporaryDirectory(prefix="shipgate-lint-") as directory:
+            prefix = Path(directory).resolve()
+            # Keep the checkout's absolute path under the temporary prefix so
+            # both absolute and project-relative include globs still apply.
+            mirror = prefix / root.relative_to(root.anchor)
+            mirror.mkdir(parents=True)
+            names_by_dir: dict[Path, set[str]] = {}
+            for relative in sorted(tracked - linted):
+                if not _existing_source(root / relative):
+                    continue
+                spelling = _source_spelling(root, relative, names_by_dir)
+                if spelling.as_posix() in linted:
+                    continue
+                placeholder = mirror / spelling
+                placeholder.parent.mkdir(parents=True, exist_ok=True)
+                placeholder.touch(exist_ok=False)
+            return _ruff_file_list(
+                [
+                    *ruff,
+                    *ruff_check_args(root, limits, mirror_prefix=prefix),
+                    "--no-respect-gitignore",
+                    "--config",
+                    "exclude = []",
+                    "--config",
+                    f"include = {json.dumps(DEFAULT_INCLUDE)}",
+                ],
+                mirror,
+            )
+    except OSError as exc:
+        raise RatchetError(f"cannot enumerate tracked filenames with Ruff: {exc}") from exc
 
 
 # --- attributing a diagnostic to a function ---------------------------------------
@@ -783,8 +864,9 @@ def _refuse_unlinted_files(ruff: Sequence[str], root: Path, limits: Limits) -> N
     a listed file that is no longer tracked is gone in CI too, and is read so.
     """
 
-    expected = {path for path in tracked_sources(root) if (root / path).is_file()}
-    missing = sorted(expected - linted_files(ruff, root, limits))
+    tracked = _tracked_files(root)
+    linted = linted_files(ruff, root, limits)
+    missing = sorted(_selected_missing_files(ruff, root, limits, tracked, linted))
     if missing:
         shown = ", ".join(missing[:10]) + (f" and {len(missing) - 10} more" if missing[10:] else "")
         raise RatchetError(
