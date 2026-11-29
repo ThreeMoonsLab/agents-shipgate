@@ -428,13 +428,25 @@ def test_coverage_waits_for_mcp_extra_and_runs_whatever_it_returned() -> None:
     assert set(jobs["mcp-extra"]["strategy"]["matrix"]["sdk"]) == {"floor", "newest"}
     assert "mcp-extra" in coverage["needs"]
     # Without this, a failed dependency would skip `coverage`, and a skipped
-    # required check counts as passing. `!cancelled()` is about the workflow
-    # run, not the job it needs: a timed-out mcp-extra job still lets it run.
-    assert coverage["if"] == "${{ !cancelled() }}"
+    # required check counts as passing. `always()` is about the workflow run as
+    # well as the jobs it needs: a cancelled run starts it too, so it fails by
+    # name instead of being skipped (#1050). The tests below hold the steps
+    # that fail it.
+    assert coverage["if"] == "${{ always() }}"
     assert _mcp_gate()["env"] == {"MCP_EXTRA_RESULT": "${{ needs.mcp-extra.result }}"}
     steps = [step.get("name") for step in coverage["steps"]]
     # Before anything that could fail for another reason, so it fails by name.
     assert steps.index(MCP_GATE) < steps.index("Checkout")
+
+
+def _run_gate(script: str, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["bash", "-c", script],
+        env={"PATH": os.environ.get("PATH", ""), **env},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
 
 
 @pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
@@ -443,12 +455,40 @@ def test_coverage_waits_for_mcp_extra_and_runs_whatever_it_returned() -> None:
     [("success", True), ("failure", False), ("cancelled", False), ("skipped", False), ("", False)],
 )
 def test_the_mcp_gate_passes_only_a_successful_mcp_extra(result: str, passes: bool) -> None:
-    completed = subprocess.run(
-        ["bash", "-c", _mcp_gate()["run"]],
-        env={"PATH": os.environ.get("PATH", ""), "MCP_EXTRA_RESULT": result},
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    completed = _run_gate(_mcp_gate()["run"], {"MCP_EXTRA_RESULT": result})
 
     assert (completed.returncode == 0) is passes, completed.stdout + completed.stderr
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
+@pytest.mark.parametrize("result", ["failure", "cancelled", "skipped", ""])
+def test_coverage_fails_unless_every_job_it_needs_succeeded(result: str) -> None:
+    """A run cancelled while shards 4 to 6 or mcp-extra were unfinished fails
+    `coverage`, whichever of the jobs it needs did not succeed.
+
+    `coverage` starts under `always()` and runs its steps in order, each with
+    the default `success()`: the first that exits non-zero fails the job and
+    skips the rest. So each job it needs has a step of its own, before
+    `Checkout`, that reads only that job's result and refuses anything but
+    `success`. The jobs are read from `needs`, so one added later is held to it.
+    """
+
+    coverage = _jobs(CI)["coverage"]
+    needs = coverage["needs"] if isinstance(coverage["needs"], list) else [coverage["needs"]]
+    steps = coverage["steps"]
+    checkout = [step.get("name") for step in steps].index("Checkout")
+    gates: dict[str, dict[str, Any]] = {}
+    for step in steps[:checkout]:
+        assert "if" not in step and "continue-on-error" not in step, step.get("name")
+        [(variable, value)] = (step.get("env") or {}).items()
+        match = re.fullmatch(r"\$\{\{ needs\.([\w-]+)\.result \}\}", str(value))
+        assert match, (step.get("name"), value)
+        gates[match[1]] = {"variable": variable, "run": step["run"]}
+
+    assert sorted(gates) == sorted(needs)
+    for job, gate in gates.items():
+        succeeded = {other["variable"]: "success" for other in gates.values()}
+        assert _run_gate(gate["run"], succeeded).returncode == 0, job
+        completed = _run_gate(gate["run"], {**succeeded, gate["variable"]: result})
+        assert completed.returncode != 0, (job, result)
+        assert "::error::" in completed.stdout, (job, result)
