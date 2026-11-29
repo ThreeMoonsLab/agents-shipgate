@@ -50,7 +50,7 @@ baseline summary and do not fail CI.
 | `SHIP-AUTH-TOOL-BROAD-SCOPE` | high | A tool declares broad scopes such as `*`, `admin`, or `service:*`. |
 | `SHIP-AUTH-SCOPE-COVERAGE-MISSING` | high | A tool requires scopes that are not covered by `permissions.scopes`. |
 | `SHIP-SCOPE-TOOL-OUTSIDE-PURPOSE` | high | A write-capable tool contradicts a read-only declared purpose. |
-| `SHIP-SCOPE-PROHIBITED-TOOL-PRESENT` | high | A tool appears to overlap with a manifest `prohibited_actions` entry. |
+| `SHIP-SCOPE-PROHIBITED-TOOL-PRESENT` | medium | A tool shares a verb and another word with a manifest `prohibited_actions` entry; advisory, never moves the verdict. |
 | `SHIP-POLICY-APPROVAL-MISSING` | critical | A high-risk tool lacks a manifest approval policy. |
 | `SHIP-POLICY-CONFIRMATION-MISSING` | high | A destructive, external-write, or customer-communication tool lacks a confirmation policy. |
 | `SHIP-ACTION-UNDECLARED` | high | A loaded tool lacks explicit action-surface metadata when explicit actions are required. |
@@ -59,11 +59,11 @@ baseline summary and do not fail CI.
 | `SHIP-ACTION-DESTRUCTIVE-ROLLBACK-MISSING` | critical | A newly added destructive action lacks approval or rollback controls. |
 | `SHIP-ACTION-EXTERNAL-COMMUNICATION-AUDIT-MISSING` | high | A newly added external communication action lacks audit evidence. |
 | `SHIP-ACTION-WILDCARD-SCOPE` | critical | An action declares or expands into a wildcard/admin-like scope. |
-| `SHIP-ACTION-EFFECT-ESCALATED` | critical | An action effect escalated compared with the base surface. |
+| `SHIP-ACTION-EFFECT-ESCALATED` | critical | An action effect escalated compared with the base surface; an escalation only wording supports is a medium advisory. |
 | `SHIP-ACTION-EFFECT-DOWNGRADE-DECLARED` | high | An action declaration weakens the effect inferred from the loaded tool surface. |
 | `SHIP-ACTION-CONTROL-DOWNGRADE` | high | An action declaration weakens an inherited approval or safeguard control. |
 | `SHIP-ACTION-APPROVAL-REMOVED` | critical | An existing action approval policy was removed. |
-| `SHIP-ACTION-SAFEGUARD-REMOVED` | high | An existing action safeguard was removed. |
+| `SHIP-ACTION-SAFEGUARD-REMOVED` | high | An existing action safeguard was removed; on an action whose effect is unestablished it is a medium advisory. |
 | `SHIP-EVIDENCE-APPROVAL-TRACE-MISSING` | high | Local HITL approval trace evidence is missing or incomplete for an approval-required tool. |
 | `SHIP-EVIDENCE-OVERRIDE-REASON-MISSING` | high | Local HITL override reason evidence is missing or incomplete. |
 | `SHIP-EVIDENCE-HIGH-RISK-EXCLUSION-MISSING` | high | Local high-risk auto-approval exclusion evidence is missing or incomplete. |
@@ -153,7 +153,7 @@ baseline summary and do not fail CI.
 | `SHIP-N8N-SECRET-IN-WORKFLOW-PARAMETER` | high | n8n workflow JSON contains a secret-like value; evidence is redacted. |
 | `SHIP-CONDUCTOR-DYNAMIC-TOOL-SURFACE-NOT-ENUMERABLE` | high | A Conductor OSS workflow uses a dynamic or unresolved tool-capability surface. |
 | `SHIP-MANIFEST-STALE-SUPPRESSION` | medium | A suppression references a missing check ID or missing tool. |
-| `SHIP-MANIFEST-STALE-POLICY` | medium | An approval, confirmation, or idempotency policy references a missing tool. |
+| `SHIP-MANIFEST-STALE-POLICY` | medium | An approval, confirmation, or idempotency policy references a missing tool, or a catalog tool whose binding is not established (never a removal patch). |
 | `SHIP-MANIFEST-STALE-RISK-OVERRIDE` | medium | A risk override references a missing tool. |
 | `SHIP-MANIFEST-HIGH-RISK-OWNER-MISSING` | high | A high-risk production or production-like tool lacks owner metadata. |
 | `SHIP-MANIFEST-UNUSED-SCOPE` | medium/high | `permissions.scopes` contains a scope unused by any loaded tool; broad unused scopes are high. |
@@ -259,6 +259,60 @@ A write-capable tool contradicts a read-only declared purpose. Remove the tool o
 
 A tool appears to overlap with a manifest `prohibited_actions` entry. Remove or narrow the tool, or revise policy/scope text.
 
+The match compares whole words, never substrings (#1035). The tool's name
+(split on punctuation and camelCase) and description must share at least two
+words with the prohibited action, and one of them must be the action's
+**verb**. "buy stock" matches `broker.buy_stock`, "delete customer data"
+matches `crm.cleanup` ("Permanently delete customer records."), and a shared
+subject alone — "customer", "data" — is not the prohibited action.
+
+- **The action's verb** is every listed action verb it contains (`delete`,
+  `export`, `send`, `refund`, …), adjacent or not: "delete, export or share
+  customer data". A noun that names one counts as that verb ("Prevent
+  deletion of customer data"). Only when there is none does its leading word
+  count, so "Customer data must never be exported" needs `export`.
+- **Spelling.** Inflections meet (`deletes`, `refunds`, `cancelled`), "shut
+  down" meets `shutdown`, and "e-mail" meets `email`.
+- **Synonyms.** An explicit table, applied to every word on both sides, joins
+  spellings of one action: delete/purge/remove/erase/wipe/destroy,
+  update/modify/edit/change, buy/purchase, execute/run, terminate/close,
+  create/issue/make, share/disclose. It also maps nouns that name an action to
+  their verb: deletion, approval, payment, and others. Nothing else is fuzzy.
+- **Connectives** such as `or`, `in`, `of`, `on`, `by`, `never` and `don't`
+  are ignored, so "priority", "order" or "for a customer" no longer match
+  "delete or export customer data".
+- **Qualifier clauses.** Words after `without`, `unless`, `except` or
+  `outside` qualify the action and are not part of it. When a tool's name
+  contains *every* word of a `without` clause, the tool is that safeguard and
+  the word comparison is skipped: `send_email_preview` for "send external
+  email without preview". `send_customer_email` is still compared against
+  "send email without customer consent".
+- **Risk tags** still match `email`/`external`, `refund` and `cancel` actions
+  as before, for every tool.
+- **Known false positives.** The rule prefers recall, because a miss leaves
+  the check with no output at all. Some tools that share the verb and an
+  unrelated word still match:
+  - homographs: "issue refunds" against `github.create_issue` ("Create a
+    GitHub issue about refunds");
+  - a generic shared noun: "close customer accounts" against `close_ticket`
+    ("Close a customer's support ticket"), or "remove users" against
+    `remove_label`.
+
+  Each is a non-blocking advisory. Silence one with a `checks.ignore` entry
+  that gives the reason.
+
+The match is lexical, so it is a **medium, non-blocking advisory** that never
+moves the release verdict (#1055, Option A): it is published in `report.json`,
+`report.md` and SARIF with `support.policy_eligible: false`, raises no evidence
+gap, and can be suppressed with a `checks.ignore` reason or filtered by
+`--no-heuristics`. Review surfaces label it rather than count it: its
+`misalignments[]` entry says "Advisory (lexical evidence, does not gate)" and
+is listed last, it suggests no scenario and changes no
+`capability_facts[].control_status`, and the packet's evidence matrix lists it
+as a note instead of a missing control. Before 1.3.1 it raised a non-waivable
+evidence gap instead, which moved `passed` to `insufficient_evidence` on
+wording alone.
+
 ### SHIP-SCOPE-TOOLKIT-UNBOUNDED
 
 A recognized agent-toolkit constructor (e.g. `stripe_agent_toolkit`) is mounted with no `configuration` allowlist, so the full toolkit surface — which static extraction cannot enumerate — is granted. Routes to human review instead of passing silently. Pass an explicit `configuration` allowlist (resource:verb actions) to bound the mounted tools.
@@ -320,6 +374,22 @@ scopes.
 An action changed to a higher-risk effect, such as read to write or write to
 destructive. Add reviewer approval for the escalation or reduce the effect.
 
+It is a critical blocker only when the higher effect is established: the
+action's effect can drive hard controls (the same guard the current-surface
+control checks use) and a reviewed or structural claim places it above the
+base effect. The diff compares the *conservative* effect, which also counts
+keyword risk hints, so a reviewed `write` tool whose description gains "the
+customer gets an email" escalates to `external_communication` on wording
+alone. That escalation is published as a **medium, non-blocking advisory**
+(`provenance_kind: keyword_heuristic`, `support.policy_eligible: false`, with
+the escalating claims' real bases such as `inferred_keyword` rather than
+`protocol_structure`). It raises no evidence gap and does not move the verdict
+(#1035, #1055 Option A), and `--no-heuristics` filters it. An escalation that
+rests on other non-authoritative evidence, such as a protocol default, still
+becomes an evidence gap. Declaring the higher effect under
+`action_surface.actions[].effect` makes the escalation reviewed, and then it
+blocks.
+
 ### SHIP-ACTION-EFFECT-DOWNGRADE-DECLARED
 
 An `action_surface.actions[]` declaration sets a lower-risk effect than
@@ -342,6 +412,14 @@ Restore `approval.required` or document a reviewed override.
 An existing action lost a safeguard such as audit logging, idempotency,
 rollback, or dry-run support. Restore the safeguard or document a reviewed
 override.
+
+It blocks when the action's effect can drive hard controls, the same guard
+the current-surface control checks use. On an action whose effect nothing
+reviewed or structural establishes, the removal is still published, as a
+medium non-blocking advisory whose support says why; when that effect rests
+only on wording it raises no evidence gap (#1035, #1055 Option A). A removed
+`rollback` is critical only when `destructive` is established, not when a
+keyword put it in the conservative effect.
 
 ### SHIP-EVIDENCE-APPROVAL-TRACE-MISSING
 
@@ -571,6 +649,8 @@ skill a unique routing name and clear description.
 
 A changed repo-local `.codex/config.toml` or `.codex/hooks.json` cannot be
 parsed. Fix the malformed config or have a human review the boundary change.
+Under `verify`, the unread file also holds the release decision at
+`insufficient_evidence` (#1154), as for `SHIP-HOST-BOUNDARY-CONFIG-PARSE-FAILED`.
 
 ### SHIP-CODEX-BOUNDARY-UNKNOWN-PERMISSION-KEY
 
@@ -668,13 +748,32 @@ host trust root for approvals, sandboxing, and network constraints.
 
 A relevant diff or file was truncated, malformed, unsafe to read, traversing,
 binary, oversized, or otherwise unresolved. Supply coherent input and rerun.
+Under `verify`, a row for a file the change edits that the reader did not read
+(it could not read or parse it, cannot interpret its structure, does not open
+it, or refuses it) also holds the release decision through a policy evidence
+gap, as below (#1154). A row for a file the reader read, such as an
+instruction file whose structure is not modelled, keeps its review route.
 
 ### SHIP-HOST-BOUNDARY-CONFIG-PARSE-FAILED
 
 A changed `.mcp.json`, `.cursor/mcp.json`, `.vscode/mcp.json`,
 `.claude/settings(.local).json`, or `.github/workflows` file cannot be parsed,
 or its content cannot be resolved from the diff. Fix the malformed host config
-or have a human review the change.
+or have a human review the change. A file nested more than 64 levels deep is
+refused, with evidence `parser: NestingLimitExceeded` and `max_depth: 64`, and
+a JSON file whose top level, or whose MCP server map (`member`), is not an
+object with `parser: NotAnObject`.
+
+Under `verify`, a file the change edits that was not read is also a policy
+evidence gap (`source_type: agent_boundary_input`, naming the unread side).
+Strict mode exits `20` and the control is `human_review_required` (#1154);
+the decision is `insufficient_evidence`, or `blocked` beside a blocker, or
+`review_required` when an active high or critical review item outranks the
+gap. The gap is not a finding, so `checks.ignore`, a baseline or a severity
+override cannot clear it. A row that says only that the diff could not be
+turned back into text (`host_config_content_unresolved`) adds no gap when the
+file itself was read, and a file the change does not touch keeps only its
+review row.
 
 A settings file that parses but changes a top-level key outside the
 host-boundary rule allow-list, such as `outputStyle`, also raises this check,
@@ -1046,7 +1145,9 @@ step from adoption rung 2 to rung 3.
 
 A suppression references an unknown check ID or a tool that is not loaded in the
 current scan. Remove stale suppressions so reviewers can trust the suppression
-list as current release intent.
+list as current release intent. A tool that is in the catalog without an
+established binding is handled as described under `SHIP-MANIFEST-STALE-POLICY`;
+a suppression whose check ID is unknown is stale whatever its tool.
 
 ### SHIP-MANIFEST-STALE-POLICY
 
@@ -1054,10 +1155,28 @@ A policy entry references a tool that is not loaded. Remove or update stale
 approval, confirmation, or idempotency policies so release policy matches the
 actual tool surface.
 
+This check and the two beside it (`SHIP-MANIFEST-STALE-SUPPRESSION`,
+`SHIP-MANIFEST-STALE-RISK-OVERRIDE`) compare an entry's tool with the whole tool
+catalog, not only with the tools proven reachable (#1035). A tool that is in
+`tool_catalog[]` but whose binding to the agent is not established is not
+missing: the finding says so ("…references `create_refund`, whose binding to
+the agent is not established"), carries `evidence.issues:
+["binding_not_established"]`, and asks you to keep the entry and establish the
+binding. It never carries a `remove_pointer` patch, and its
+`suggested_patch_kind` is `manual`, so `apply-patches` cannot delete an
+approval, confirmation or idempotency policy for a real tool. Before 1.3.1 a
+sample with 63 catalog tools and none proven reachable got high-confidence
+patches that a default `apply-patches --apply` would have used to delete the
+approval policies of `create_refund`, `terminate_account` and
+`crm.delete_customer_data`. An entry naming a tool absent from the catalog is
+reported and patched exactly as before.
+
 ### SHIP-MANIFEST-STALE-RISK-OVERRIDE
 
 `risk_overrides.tools` references a tool that is not loaded. Remove stale
-overrides or update them to the current tool names.
+overrides or update them to the current tool names. A tool that is in the
+catalog without an established binding is handled as described under
+`SHIP-MANIFEST-STALE-POLICY`.
 
 ### SHIP-MANIFEST-HIGH-RISK-OWNER-MISSING
 
@@ -1098,9 +1217,10 @@ and either remove it, fix the underlying finding, or extend
 A baseline entry no longer corresponds to an active finding or check ID.
 Two sub-kinds, both `low` severity:
 
-- `deprecated_check_id` — entry references an alias in `LEGACY_CHECK_ID_ALIASES`.
-  Update the entry to the canonical replacement check IDs (re-running
-  `baseline save` does not rewrite check IDs).
+- `deprecated_check_id` — entry references an alias in `LEGACY_CHECK_ID_ALIASES`
+  or a catalog entry with `lifecycle: deprecated`. Update the entry to the
+  canonical replacement check IDs, or remove it when the deprecated ID has none
+  (re-running `baseline save` does not rewrite check IDs).
 - `resolved_not_pruned` — entry matched no active scan finding. Re-run
   `agents-shipgate baseline save` to drop the entry from the baseline.
 
@@ -1397,6 +1517,153 @@ Common tags:
 
 Manual `risk_overrides` in `shipgate.yaml` are treated as high-confidence evidence. Use `remove_tags` to subtract heuristic tags that are known to be wrong for a specific tool.
 
+## Projection IDs
+
+Some IDs that review surfaces print are not findings. They label a row a
+projection prints: a PR annotation or check-run annotation for a declaration
+review row or a verifier capability change, or a SARIF result for a semantic
+evidence gap. Each is in the catalog with `lifecycle: projection` so
+`agents-shipgate explain` answers for every ID the tool prints, and each is
+excluded wherever a catalog ID is treated as a check: a
+`checks.severity_overrides` entry naming one is a configuration error (exit
+`2`), a `checks.ignore` entry naming one is reported by
+`SHIP-MANIFEST-STALE-SUPPRESSION` like an unknown ID, and a plugin may not
+declare the lifecycle.
+
+### SHIP-ACTION-DECLARATION-UNVERIFIED
+
+PR annotation for an action declaration this change added, changed or removed
+that the head's evidence does not corroborate: a row in the declaration
+review's `unverified` bucket, which holds every removed declaration. Review the
+declaration at the annotated `shipgate.yaml` path.
+
+### SHIP-ACTION-EFFECT-OVERRIDE-ACKNOWLEDGED
+
+PR annotation for a reviewed exception: an action declares an effect weaker
+than the one inferred for it, and `action_surface.actions[].override` records
+the evidence and reason. One annotation per override keeps each exception
+visible. Confirm the recorded evidence and reason, or raise the declared effect.
+
+### SHIP-CAPABILITY-CHANGE
+
+PR annotation for a source-backed change in `verifier.json`
+`capability_review.top_changes` that no annotation for one of its related
+findings already covers. Its severity follows the change's impact:
+`blocks_release` is `critical`, `insufficient_evidence` and `review_required`
+are `high`, `informational` is `low`, and `none` is `info`.
+
+### Semantic evidence gaps
+
+The SARIF report prints one `error` rule, `SHIP-SEMANTIC-<KIND>`, for each
+semantic gap kind in `release_decision.evidence_coverage.evidence_gaps[]`. A gap
+is not a finding: it holds the decision at `insufficient_evidence` until the
+static evidence is complete and conflict-free, and only the input or
+declaration its `next_action` names closes it.
+
+### SHIP-SEMANTIC-AMBIGUOUS-LEGACY-TOOL-IDENTITY
+
+Gap kind `ambiguous_legacy_tool_identity`: a legacy tool identity is ambiguous.
+
+### SHIP-SEMANTIC-AMBIGUOUS-ROOT-AGENT
+
+Gap kind `ambiguous_root_agent`: the root agent is ambiguous.
+
+### SHIP-SEMANTIC-AMBIGUOUS-TOOL-SELECTOR
+
+Gap kind `ambiguous_tool_selector`: a manifest tool selector resolves to several tools.
+
+### SHIP-SEMANTIC-CONFLICTING-AUTHORITY-EVIDENCE
+
+Gap kind `conflicting_authority_evidence`: an action carries conflicting authority evidence.
+
+### SHIP-SEMANTIC-CONFLICTING-BINDING-EVIDENCE
+
+Gap kind `conflicting_binding_evidence`: declared and structural binding evidence disagree.
+
+### SHIP-SEMANTIC-CONFLICTING-EFFECT-EVIDENCE
+
+Gap kind `conflicting_effect_evidence`: an action carries conflicting effect evidence.
+
+### SHIP-SEMANTIC-CONFLICTING-TOOL-IDENTITY
+
+Gap kind `conflicting_tool_identity`: tools joined as one capability disagree about it.
+
+### SHIP-SEMANTIC-DECLARATION-BELOW-INFERRED-EVIDENCE
+
+Gap kind `declaration_below_inferred_evidence`: a declared effect does not account for the evidence inferred for it.
+
+### SHIP-SEMANTIC-DECLARATION-DRIFT
+
+Gap kind `declaration_drift`: a confirmed declaration no longer matches the evidence behind it.
+
+### SHIP-SEMANTIC-INCOMPLETE-HANDOFF-GRAPH
+
+Gap kind `incomplete_handoff_graph`: the agent handoff graph is incomplete.
+
+### SHIP-SEMANTIC-INCOMPLETE-SURFACE
+
+Gap kind `incomplete_surface`: the tool surface could not be fully enumerated.
+
+### SHIP-SEMANTIC-INCOMPLETE-TOOL-IDENTITY
+
+Gap kind `incomplete_tool_identity`: a tool identity is incomplete.
+
+### SHIP-SEMANTIC-INFERRED-EFFECT-ONLY
+
+Gap kind `inferred_effect_only`: an action's effect is inferred, not declared.
+
+### SHIP-SEMANTIC-INVALID-BINDING-ANNOTATION
+
+Gap kind `invalid_binding_annotation`: a binding annotation is invalid.
+
+### SHIP-SEMANTIC-INVALID-EVIDENCE-PROVENANCE
+
+Gap kind `invalid_evidence_provenance`: an evidence provenance claim is invalid.
+
+### SHIP-SEMANTIC-INVALID-SEMANTIC-ANNOTATION
+
+Gap kind `invalid_semantic_annotation`: a semantic annotation is invalid.
+
+### SHIP-SEMANTIC-INVALID-TOOL-BINDING
+
+Gap kind `invalid_tool_binding`: a tool_identity binding does not apply.
+
+### SHIP-SEMANTIC-MISSING-AUTHORITY-EVIDENCE
+
+Gap kind `missing_authority_evidence`: an action has no declared authority.
+
+### SHIP-SEMANTIC-MISSING-BINDING-EVIDENCE
+
+Gap kind `missing_binding_evidence`: the agent's tool bindings are unproven.
+
+### SHIP-SEMANTIC-MISSING-EFFECT-EVIDENCE
+
+Gap kind `missing_effect_evidence`: an action has no declared effect.
+
+### SHIP-SEMANTIC-PARTIAL-AUTHORITY-EVIDENCE
+
+Gap kind `partial_authority_evidence`: an action's authority is only partly declared.
+
+### SHIP-SEMANTIC-PARTIAL-BINDING-EVIDENCE
+
+Gap kind `partial_binding_evidence`: some tools cannot be traced to an agent that can call them.
+
+### SHIP-SEMANTIC-UNATTESTED-SURFACE
+
+Gap kind `unattested_surface`: no reviewed tool inventory attests this surface.
+
+### SHIP-SEMANTIC-UNRESOLVED-AGENT-BINDING
+
+Gap kind `unresolved_agent_binding`: an agent binding target does not resolve.
+
+### SHIP-SEMANTIC-UNRESOLVED-BOUND-TOOL
+
+Gap kind `unresolved_bound_tool`: a bound tool does not resolve.
+
+### SHIP-SEMANTIC-UNRESOLVED-TOOL-SELECTOR
+
+Gap kind `unresolved_tool_selector`: a manifest tool selector resolves to nothing.
+
 ## Listing Checks
 
 Use the CLI to inspect the built-in catalog:
@@ -1419,6 +1686,16 @@ The JSON catalog includes `mvp_tier` for display and triage:
 
 `mvp_tier` never changes check execution, severity, fingerprints, baselines,
 `release_decision`, or CI exit behavior.
+
+Each entry also carries `lifecycle`, so a tool generating configuration or a
+coverage dashboard from the catalog can tell which IDs can fire. `list-checks`
+prints it as the last column and `explain` as a `Lifecycle:` line:
+
+| `lifecycle` | Meaning |
+|---|---|
+| `active` | The check emits findings. |
+| `deprecated` | Still published and accepted in configuration, but new runs emit no findings for the ID. `deprecated_in` names the release whose notes deprecated it, and `replaced_by` lists the checks that now carry its meaning (empty when none does). A baseline entry naming one is reported by `SHIP-BASELINE-ENTRY-STALE`. |
+| `projection` | Never a finding: the ID labels a projection row. See [Projection IDs](#projection-ids). |
 
 Third-party packages can register checks through the `agents_shipgate.checks` Python entry-point group. Plugins are disabled by default because loading them imports third-party Python modules. Set `AGENTS_SHIPGATE_ENABLE_PLUGINS=1` to opt in, or pass `--no-plugins` to force them off for a scan or catalog command. Reports include `loaded_plugins` provenance for every third-party check entry point Shipgate discovered — including ones that failed validation. A plugin check should expose a callable with the same `ScanContext -> list[Finding]` shape as built-ins and attach `AGENTS_SHIPGATE_METADATA` as either a `CheckMetadata` instance or a compatible dictionary. Adapter artifacts are available through `context.framework_artifacts` or `context.artifact("openai_api", OpenAIApiArtifacts)`. Legacy `context.*_artifacts` read-only properties remain available for v0.11 plugin compatibility, raise `TypeError` on artifact type mismatch, and are scheduled for removal in v0.12.
 

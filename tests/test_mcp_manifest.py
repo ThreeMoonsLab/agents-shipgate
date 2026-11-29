@@ -10,6 +10,10 @@ from agents_shipgate.cli.scan.orchestrator import run_scan
 from agents_shipgate.core.capability_lock import build_capability_lock
 from agents_shipgate.core.domain import Agent
 from agents_shipgate.core.errors import InputParseError
+from agents_shipgate.core.source_warnings import (
+    unread_host_mcp_config_path,
+    unread_host_mcp_config_warning,
+)
 from agents_shipgate.inputs.mcp_manifest import (
     _RISK_MONOTONE_ANNOTATIONS,
     _RISK_UNION_ANNOTATIONS,
@@ -47,6 +51,36 @@ enabled_tools = ["open_page"]
     assert names == {"read_docs", "open_page"}
     docs = next(tool for source in loaded for tool in source.tools if tool.name == "read_docs")
     assert docs.annotations["mcp_local_documentation"] is True
+
+
+@pytest.mark.parametrize("args", ["5", "[5]"])
+def test_scan_reports_invalid_codex_mcp_server_args(tmp_path: Path, args: str) -> None:
+    from typer.testing import CliRunner
+
+    from agents_shipgate.cli.main import app
+
+    codex = tmp_path / ".codex"
+    codex.mkdir()
+    (codex / "config.toml").write_text(
+        f'[mcp_servers.docs]\ncommand = "docs-mcp"\nargs = {args}\n',
+        encoding="utf-8",
+    )
+    config = tmp_path / "shipgate.yaml"
+    config.write_text(
+        """version: "0.1"
+project: {name: mcp-args-test}
+agent: {name: root}
+environment: {target: local}
+tool_sources:
+  - {id: codex, type: codex_config, path: .}
+""",
+        encoding="utf-8",
+    )
+
+    result = CliRunner().invoke(app, ["scan", "-c", str(config)])
+
+    assert result.exit_code == 3, result.output
+    assert ".codex/config.toml#mcp_servers.docs.args must be an array of strings" in result.output
 
 
 def test_codex_config_mcp_sources_strip_reserved_binding_annotations(
@@ -1349,6 +1383,12 @@ def test_the_walk_matches_exactly_the_files_the_coverage_names(tmp_path: Path) -
     )
 
 
+@pytest.mark.parametrize(("path", "host"), UNREAD_HOST_MCP_CONFIG_FILES)
+def test_unread_host_warning_round_trips(path: str, host: str) -> None:
+    warning = unread_host_mcp_config_warning(path, host, READ_MCP_CONFIG_FILES)
+    assert unread_host_mcp_config_path(warning) == path
+
+
 def test_a_workspace_whose_servers_live_in_another_hosts_file_does_not_pass(
     tmp_path: Path,
 ) -> None:
@@ -1390,6 +1430,17 @@ def test_a_workspace_whose_servers_live_in_another_hosts_file_does_not_pass(
         "VS Code MCP config '.vscode/mcp.json'",
     ]
     assert report.release_decision.decision != "passed"
+    actions = [
+        gap.next_action
+        for gap in report.release_decision.evidence_coverage.evidence_gaps
+        if gap.kind == "source_warning" and gap.subject in unread
+    ]
+    assert [action.path for action in actions] == [".cursor/mcp.json", ".vscode/mcp.json"]
+    for action in actions:
+        assert action.kind == "review_warning"
+        assert "https://github.com/ThreeMoonsLab/agents-shipgate/issues/663" in action.why
+        assert "shipgate audit --host" in action.expects
+        assert "If the files share a root, this warning remains a review item" in action.expects
 
     # The same workspace without the other hosts' files is the one that passed,
     # so the warnings are what moved the decision.

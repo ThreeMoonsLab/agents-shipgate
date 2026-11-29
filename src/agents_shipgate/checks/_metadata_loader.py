@@ -18,11 +18,11 @@ is required to add or modify a check. After edits, regenerate
 
     python scripts/generate_schemas.py
 
-The check **callable** (``checks/<category>.py:run``) still needs a
-matching Python implementation and an entry in
-``BUILTIN_CHECKS``/``project.scripts`` of ``pyproject.toml`` for
-plugin checks. The YAML covers only metadata (id, severity,
-description, narrative, remediation policy) — not behavior.
+Register each built-in check callable in ``BUILTIN_CHECKS``.
+Third-party packages register plugin checks in the
+``agents_shipgate.checks`` entry-point group. The YAML supplies metadata for
+each built-in check, including its ID, severity, description and remediation
+policy.
 """
 from __future__ import annotations
 
@@ -187,5 +187,25 @@ def load_check_metadata() -> list[CheckMetadata]:
                     f"for {check_id!r}: {exc}"
                 ) from exc
 
+    _validate_replacements(out, seen_ids)
     out.sort(key=lambda check: check.id)
     return out
+
+
+def _validate_replacements(
+    catalog: list[CheckMetadata], defined_in: dict[str, str]
+) -> None:
+    """A deprecated ID's ``replaced_by`` must name active catalog checks.
+
+    The baseline integrity check tells a reader to move an entry to these IDs,
+    so a replacement that is itself retired, a projection or absent would send
+    them somewhere that emits nothing (#1047).
+    """
+    lifecycle = {check.id: check.lifecycle for check in catalog}
+    for check in catalog:
+        for replacement in check.replaced_by:
+            if lifecycle.get(replacement) != "active":
+                raise ValueError(
+                    f"{defined_in[check.id]}: entry {check.id!r} is replaced_by "
+                    f"{replacement!r}, which is not an active check in the catalog."
+                )

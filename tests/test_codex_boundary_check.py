@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import difflib
 import json
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -71,8 +72,9 @@ CASES = {
         ["CODEX-CI-GATE-REMOVED"],
         "human_review_required",
     ),
-    "docs_only": ("allow", [], "human_review_required"),
-    "python_refactor": ("allow", [], "human_review_required"),
+    # A standalone diff establishes no checkout state: never a pass (#1154).
+    "docs_only": ("require_review", [], "human_review_required"),
+    "python_refactor": ("require_review", [], "human_review_required"),
     "unknown_permission_key": (
         "require_review",
         ["CODEX-UNKNOWN-PERMISSION-KEY"],
@@ -147,6 +149,30 @@ def test_codex_check_audit_id_is_stable(tmp_path: Path) -> None:
     second = json.loads(runner.invoke(app, args).output)
 
     assert first["audit_id"] == second["audit_id"]
+
+
+def test_malformed_toml_audit_id_is_independent_of_parser_positions(tmp_path, monkeypatch):
+    args = [
+        "check", "--workspace", str(tmp_path), "--diff", str(CORPUS / "malformed_toml.diff"),
+        "--format", "codex-boundary-json",
+    ]
+    loads = tomllib.loads
+
+    def read_with_position(positions):
+        def injected(text, *args, **kwargs):
+            try:
+                return loads(text, *args, **kwargs)
+            except tomllib.TOMLDecodeError as exc:
+                exc.lineno, exc.colno = positions
+                raise
+        monkeypatch.setattr(tomllib, "loads", injected)
+        result = runner.invoke(app, args)
+        assert result.exit_code == 0, result.output
+        payload = json.loads(result.output)
+        assert payload["violated_rules"][0]["id"] == "CODEX-CONFIG-PARSE-FAILED"
+        return payload["audit_id"]
+
+    assert read_with_position((None, None)) == read_with_position((1, 27))
 
 
 def test_codex_audit_id_distinguishes_detached_control_from_replayable(
@@ -1149,7 +1175,7 @@ def test_codex_check_reads_diff_from_stdin(tmp_path: Path) -> None:
 
     assert result.exit_code == 0
     assert result.stderr == ""
-    assert json.loads(result.output)["decision"] == "allow"
+    assert json.loads(result.output)["decision"] == "require_review"
 
 
 def test_codex_check_accepts_a_one_sided_git_ref(tmp_path: Path) -> None:
@@ -1370,6 +1396,9 @@ index 1111111..2222222 100644
 
     assert result.decision == "require_review"
     assert [item.id for item in result.violated_rules] == ["CODEX-HOOK-COMMAND-CHANGED"]
+    assert [item.check_id for item in result.violated_rules] == [
+        "SHIP-CODEX-BOUNDARY-HOOK-COMMAND-CHANGED"
+    ]
 
 
 def test_codex_mcp_auto_approve_tokenizes_risky_tool_names(tmp_path: Path) -> None:
@@ -1388,6 +1417,9 @@ index 0000000..1111111
 
     assert result.decision == "require_review"
     assert [item.id for item in result.violated_rules] == ["CODEX-MCP-AUTO-APPROVE-UNKNOWN"]
+    assert [item.check_id for item in result.violated_rules] == [
+        "SHIP-CODEX-BOUNDARY-MCP-AUTO-APPROVE-UNKNOWN"
+    ]
 
 
 def test_codex_mcp_auto_approve_blocks_inflected_destructive_tools(
@@ -1408,6 +1440,63 @@ index 0000000..1111111
 
     assert result.decision == "block"
     assert [item.id for item in result.violated_rules] == ["CODEX-MCP-AUTO-APPROVE-WRITE"]
+
+
+@pytest.mark.parametrize(
+    ("tool", "decision", "check_id"),
+    [
+        ("list_events", "require_review", "SHIP-CODEX-BOUNDARY-APP-AUTO-APPROVE"),
+        # A risky app tool name is the write rule, not the app rule.
+        ("delete_event", "block", "SHIP-CODEX-BOUNDARY-MCP-AUTO-APPROVE-WRITE"),
+    ],
+)
+def test_codex_app_tool_auto_approval_is_a_boundary_violation(
+    tmp_path: Path, tool: str, decision: str, check_id: str
+) -> None:
+    diff_text = f"""diff --git a/.codex/config.toml b/.codex/config.toml
+new file mode 100644
+index 0000000..1111111
+--- /dev/null
++++ b/.codex/config.toml
+@@ -0,0 +1,2 @@
++[apps.calendar.tools.{tool}]
++approval_mode = "approve"
+"""
+
+    result = evaluate_codex_boundary_result(workspace=tmp_path, diff_text=diff_text)
+
+    assert result.decision == decision
+    assert [item.check_id for item in result.violated_rules] == [check_id]
+    assert result.violated_rules[0].evidence == {
+        "kind": "app_tool_auto_approve",
+        "app": "calendar",
+        "tool": tool,
+    }
+
+
+def test_codex_app_tool_already_auto_approved_is_not_a_new_approval(
+    tmp_path: Path,
+) -> None:
+    config = tmp_path / ".codex" / "config.toml"
+    config.parent.mkdir()
+    config.write_text(
+        '[apps.calendar.tools.list_events]\napproval_mode = "approve"\n',
+        encoding="utf-8",
+    )
+    diff_text = """diff --git a/.codex/config.toml b/.codex/config.toml
+index 1111111..2222222 100644
+--- a/.codex/config.toml
++++ b/.codex/config.toml
+@@ -1,2 +1,3 @@
++# Calendar reads stay auto-approved.
+ [apps.calendar.tools.list_events]
+ approval_mode = "approve"
+"""
+
+    result = evaluate_codex_boundary_result(workspace=tmp_path, diff_text=diff_text)
+
+    assert result.decision == "allow"
+    assert result.violated_rules == []
 
 
 def test_codex_agents_softening_without_captured_file_is_incomplete(
@@ -1657,6 +1746,9 @@ index 1111111..2222222 100644
     assert result.decision == "require_review"
     assert "workspace_already_contains_diff_head" in result.diagnostics[0].message
     assert [item.id for item in result.violated_rules] == ["CODEX-NETWORK-EXPANDED"]
+    assert [item.check_id for item in result.violated_rules] == [
+        "SHIP-CODEX-BOUNDARY-NETWORK-EXPANDED"
+    ]
 
 
 def test_codex_boundary_result_never_contradicts_release_decision(tmp_path: Path) -> None:

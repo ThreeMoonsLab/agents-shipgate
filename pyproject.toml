@@ -121,6 +121,7 @@ agents-shipgate = "agents_shipgate.cli.main:app"
 shipgate = "agents_shipgate.cli.main:app"
 agents-shipgate-mcp = "agents_shipgate.mcp_server.server:main"
 
+# Built-ins are registered in BUILTIN_CHECKS. The registry skips its own distribution's entry points.
 [project.entry-points."agents_shipgate.checks"]
 inventory = "agents_shipgate.checks.inventory:run"
 documentation = "agents_shipgate.checks.documentation:run"
@@ -158,6 +159,7 @@ path = "hatch_build.py"
 "AGENTS.md" = "agents_shipgate/_meta/AGENTS.md"
 "STABILITY.md" = "agents_shipgate/_meta/STABILITY.md"
 "docs/triggers.json" = "agents_shipgate/_meta/triggers.json"
+"examples/github-actions/14-host-only-advisory-pr.yml" = "agents_shipgate/_meta/host-only-advisory.yml"
 ".claude/commands/shipgate.md" = "agents_shipgate/_meta/claude-command/shipgate.md"
 # Per-category check metadata YAMLs. Loaded at import time by
 # agents_shipgate.checks._metadata_loader to build CHECK_METADATA.
@@ -211,3 +213,24 @@ select = ["E4", "E7", "E9", "F", "I", "B", "UP"]
 ignore = [
   "B008", # Typer commands intentionally use Option() defaults.
 ]
+
+# The complexity ratchet (#495). This repository's recurring defect is two
+# branches of one long function disagreeing about the same fact (#424, #436,
+# #460), and nothing stopped a function from growing that long. C901 (McCabe
+# complexity) and PLR0915 (statements per function) measure it at the limits
+# below. They are not in `select`: ruff could exempt the functions over a limit
+# today only with a `# noqa` on each one's line. `scripts/check_lint_baseline.py`
+# runs them instead, against the per-function baseline it writes to
+# `scripts/lint_baseline.json`, and `tests/test_lint_baseline.py` runs that in
+# CI: a new function over a limit fails, and so does a listed one that grows.
+# Moving a limit means rewriting that baseline. See CONTRIBUTING.md,
+# "Complexity ratchet".
+[tool.ruff.lint.mccabe]
+# Ruff's default, McCabe's own recommendation, and just above the body of the
+# code: 90% of the functions in src/ measured 9 or less on 2026-11-29.
+max-complexity = 10
+
+[tool.ruff.lint.pylint]
+# Pylint's default; 98% of the functions in src/ had 50 statements or fewer
+# on 2026-11-29.
+max-statements = 50

@@ -1,5 +1,9 @@
 import hashlib
 import json
+import os
+import subprocess
+import sys
+from pathlib import Path
 
 import pytest
 
@@ -433,14 +437,14 @@ _MCP_CLIENT_EXPORTS = {
 }
 
 
-def _scan_mcp_client_export(tmp_path, parameters):
+def _scan_mcp_client_export(tmp_path, parameters, *, node_type="@n8n/n8n-nodes-langchain.mcpClientTool"):
     project = tmp_path / "project"
     project.mkdir()
     workflow = _minimal_agent_workflow(
         {
             "id": "mcp-client",
             "name": "GitHub MCP",
-            "type": "@n8n/n8n-nodes-langchain.mcpClientTool",
+            "type": node_type,
             "typeVersion": 1.1,
             "parameters": parameters,
         }
@@ -468,6 +472,60 @@ n8n:
         ci_mode="advisory",
     )
     return report
+
+
+def test_n8n_mcp_client_action_is_not_an_mcp_tool_selection(tmp_path):
+    report = _scan_mcp_client_export(
+        tmp_path,
+        {**_MCP_CLIENT_ENDPOINT, "tool": "list_issues"},
+        node_type="@n8n/n8n-nodes-langchain.mcpClient",
+    )
+
+    assert [(tool["name"], tool["source_type"]) for tool in report.tool_catalog] == [("GitHub MCP", "n8n_ai_tool")]
+    assert not any(finding.check_id == "SHIP-N8N-MCP-CLIENT-TOOLSET-UNFILTERED" for finding in report.findings)
+
+
+def test_n8n_reader_output_is_stable_across_hash_seeds(tmp_path):
+    workflow = _minimal_agent_workflow({
+        "id": "fetch",
+        "name": "Fetch records",
+        "type": "n8n-nodes-base.httpRequest",
+        "parameters": {
+            "method": "GET",
+            "url": "https://example.invalid/records",
+            "path": "/events",
+            "endpoint": "/notes",
+        },
+    })
+    (tmp_path / "workflow.json").write_text(json.dumps(workflow), encoding="utf-8")
+    (tmp_path / "shipgate.yaml").write_text(
+        'version: "0.1"\n'
+        'project: {name: n8n-determinism}\n'
+        'agent: {name: n8n-agent}\n'
+        'environment: {target: local}\n'
+        'n8n: {workflows: [{path: workflow.json}]}\n',
+        encoding="utf-8",
+    )
+    script = """\
+from pathlib import Path
+from agents_shipgate.config.loader import load_manifest
+from agents_shipgate.inputs.n8n import load_n8n_artifacts
+
+sources, _ = load_n8n_artifacts(load_manifest(Path("shipgate.yaml")), Path.cwd())
+for source in sources:
+    print(source.model_dump_json())
+"""
+    source_tree = Path(__file__).resolve().parents[1] / "src"
+    outputs = [
+        subprocess.check_output(
+            [sys.executable, "-c", script],
+            cwd=tmp_path,
+            env={**os.environ, "PYTHONHASHSEED": seed, "PYTHONPATH": str(source_tree)},
+        )
+        for seed in ("1", "2", "3", "4")
+    ]
+    assert b'"path":"records"' in outputs[0]
+    assert all(output == outputs[0] for output in outputs[1:])
 
 
 @pytest.mark.parametrize(
@@ -1438,6 +1496,77 @@ n8n:
         location = result["locations"][0]["physicalLocation"]
         assert location["artifactLocation"]["uri"] == "workflow.json"
         assert location.get("region", {}).get("startLine") is None
+
+
+def test_n8n_path_hint_redacts_a_credential_straddling_its_200th_character(tmp_path):
+    # The hint keeps the first 200 characters of the URL path. Cut first, a
+    # token straddling the cut kept its head, too short for any rule to
+    # recognise, and that head was published (#1079).
+    token = "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"
+    prefix = "v1/" + "a" * 182 + "/"
+    assert len(prefix) + 14 == 200  # the cut lands 10 characters into the token
+    project = tmp_path / "project"
+    project.mkdir()
+    workflow = _minimal_agent_workflow(
+        {
+            "id": "http-tool",
+            "name": "Fetch Report",
+            "type": "n8n-nodes-langchain.toolHttpRequest",
+            "parameters": {
+                "description": "Fetch a report.",
+                "method": "GET",
+                "url": f"https://api.example.com/{prefix}{token}/report",
+            },
+        }
+    )
+    (project / "workflow.json").write_text(json.dumps(workflow), encoding="utf-8")
+    (project / "shipgate.yaml").write_text(
+        """
+version: "0.1"
+project:
+  name: n8n-path-hint
+agent:
+  name: n8n-agent
+environment:
+  target: local
+n8n:
+  workflows:
+    - path: workflow.json
+""",
+        encoding="utf-8",
+    )
+    manifest = load_manifest(project / "shipgate.yaml")
+
+    loaded_sources, _ = load_n8n_artifacts(manifest, project)
+
+    [tool] = [item for source in loaded_sources for item in source.tools]
+    hint = tool.annotations["path"]
+    assert len(hint) <= 200
+    assert token[:6] not in hint
+    # The marker the cut would split is dropped whole, not published in part.
+    assert hint == prefix
+    # A token wholly inside the bound is shown redacted.
+    workflow["nodes"][0]["parameters"]["url"] = f"https://api.example.com/v1/{token}/report"
+    (project / "workflow.json").write_text(json.dumps(workflow), encoding="utf-8")
+    loaded_sources, _ = load_n8n_artifacts(manifest, project)
+    [tool] = [item for source in loaded_sources for item in source.tools]
+    assert tool.annotations["path"] == "v1/[REDACTED:github_token]/report"
+
+    for url, expected in (
+        (
+            "https://sample-user:tiny-pass@api.example.com",
+            "[REDACTED:sensitive_field]@api.example.com",
+        ),
+        (
+            "https://api.example.com/v1/report?api%5Fkey=abc&page=2",
+            "v1/report?api%5Fkey=[REDACTED:sensitive_field]&page=2",
+        ),
+    ):
+        workflow["nodes"][0]["parameters"]["url"] = url
+        (project / "workflow.json").write_text(json.dumps(workflow), encoding="utf-8")
+        loaded_sources, _ = load_n8n_artifacts(manifest, project)
+        [tool] = [item for source in loaded_sources for item in source.tools]
+        assert tool.annotations["path"] == expected
 
 
 def test_n8n_artifacts_redact_names_and_record_ingress_method(tmp_path):

@@ -2,17 +2,24 @@ from __future__ import annotations
 
 import json
 import logging
+import sys
 from pathlib import Path
 
 import typer
 
 from agents_shipgate.cli._artifact_lifecycle import ArtifactLifecycleError
 from agents_shipgate.cli._helpers import (
-    _diagnose_config_error,
+    _config_error_details,
+    _config_error_message,
+    _config_error_next_actions,
     _echo_next_action_hint,
     _parse_fail_on,
 )
-from agents_shipgate.cli.agent_mode import emit_agent_mode_error, is_agent_mode
+from agents_shipgate.cli.agent_mode import (
+    emit_agent_mode_error,
+    is_agent_mode,
+    mark_cli_routing_reported,
+)
 from agents_shipgate.cli.current_workspace import (
     OutputDirectoryHoldsRepositoryContent,
     caller_path_spelling,
@@ -20,7 +27,7 @@ from agents_shipgate.cli.current_workspace import (
     output_directory_remedy,
     relative_output_notice,
 )
-from agents_shipgate.cli.diagnostics import input_parse_recovery, top_next_actions
+from agents_shipgate.cli.diagnostics import input_parse_recovery
 from agents_shipgate.cli.discovery.gitignore_block import REPORTS_DIR_NAME
 from agents_shipgate.cli.workspace_guard import require_workspace
 from agents_shipgate.core.agent_control_envelope import (
@@ -347,9 +354,11 @@ def verify(
                 pr_comment_style=parsed_pr_comment_style,
                 verbose=verbose,
                 auto_base=base is None and not no_base,
+                progress=_terminal_progress if stdout_format == "text" else None,
             )
     except ConfigError as exc:
-        typer.echo(f"Config error: {exc}", err=True)
+        message = _config_error_message(exc)
+        typer.echo(f"Config error: {message}", err=True)
         if isinstance(exc, OutputDirectoryHoldsRepositoryContent):
             # Nothing about the manifest is wrong, so the manifest diagnostics
             # would route this to an edit that cannot clear it (#804). The way
@@ -391,20 +400,20 @@ def verify(
                 )
             ]
         else:
-            diagnostics = _diagnose_config_error(
+            flattened = _config_error_next_actions(
                 config=str(config or Path("shipgate.yaml")),
                 workspace=workspace,
                 exc=exc,
                 plugins_enabled=False if no_plugins else None,
             )
-            flattened = top_next_actions(diagnostics)
         _echo_next_action_hint(flattened)
         emit_agent_mode_error(
             "config_error",
-            message=str(exc),
+            message=message,
             exit_code=2,
             next_action=flattened[0].to_legacy_string(),
             next_actions=[a.model_dump(mode="json") for a in flattened],
+            details=_config_error_details(exc),
         )
         raise typer.Exit(2) from exc
     except InputParseError as exc:
@@ -534,6 +543,7 @@ def verify(
             next_actions=[NextAction(kind="review", why=guidance).model_dump(mode="json")],
         )
         raise typer.Exit(4) from exc
+    mark_cli_routing_reported()
     raise typer.Exit(exit_code)
 
 
@@ -728,6 +738,11 @@ def _warn_if_reports_staged(workspace: Path, out: Path | None) -> None:
         f"directory).",
         err=True,
     )
+
+
+def _terminal_progress(message: str) -> None:
+    if sys.stderr.isatty():
+        typer.echo(message, err=True)
 
 
 def _resolve_verify_format(value: str | None, *, json_output: bool, preview: bool) -> str:

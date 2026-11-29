@@ -37,7 +37,10 @@ rates them by the same table (``tests/test_prompt_disabling_settings.py``).
 from __future__ import annotations
 
 import json
+import os
+import shlex
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -161,7 +164,10 @@ _ADAPTER_FOR_PATH = {
 
 
 def _git(repo: Path, *args: str) -> None:
-    subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True)
+    # The root conftest drops inherited GIT_DIR and its kind, which would
+    # otherwise outrank `-C` and point this at the repository the suite was
+    # started from (tests/test_git_fixture_isolation.py).
+    subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True)
 
 
 def _repo(
@@ -219,6 +225,44 @@ def _check(tmp_path: Path, range_args: list[str], format_: str, agent: str = "cl
 def _no_merge_authority(permissions: dict[str, bool]) -> None:
     assert permissions["merge"] is False
     assert permissions["report_complete"] is False
+
+
+@pytest.mark.parametrize("config_source", ["global", "command"])
+def test_check_fixtures_ignore_external_excludes(tmp_path: Path, config_source: str) -> None:
+    """Run both local-settings variants under a conflicting Git config."""
+    excludes = tmp_path / "ignore"
+    excludes.write_text("**/.claude/settings.local.json\n", encoding="utf-8")
+    child_env = os.environ.copy()
+    for key in (
+        "GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS", "PYTEST_ADDOPTS",
+        "SHIPGATE_TEST_SHARD", "SHIPGATE_TEST_SHARDS",
+    ):
+        child_env.pop(key, None)
+    command = [sys.executable, "-m", "pytest", "-q"]
+    node = f"{Path(__file__).resolve()}::test_check_answers_an_unmodelled_settings_key_in_every_format"
+    command.extend(f"{node}[local_settings_enabled_plugins-{mode}]" for mode in ("worktree", "git_range"))
+    if config_source == "global":
+        config = tmp_path / "gitconfig"
+        subprocess.run(
+            ["git", "config", "--file", str(config), "core.excludesFile", str(excludes)],
+            check=True,
+        )
+        child_env["GIT_CONFIG_GLOBAL"] = str(config)
+    else:
+        # Git exports its command-line overrides to the alias subprocess.
+        command = [
+            "git", "-c", f"core.excludesFile={excludes}",
+            "-c", f"alias.shipgate-fixture=!{shlex.join(command)}", "shipgate-fixture",
+        ]
+    result = subprocess.run(
+        command,
+        cwd=Path(__file__).resolve().parents[1],
+        env=child_env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
 
 
 @pytest.mark.parametrize("mode", ["worktree", "git_range"])
@@ -506,7 +550,7 @@ def test_provided_diff_beside_an_input_issue_names_it(
         extra_base_files=_UNREADABLE_LEGACY_HOST_POLICY,
     )
     diff_text = subprocess.run(
-        ["git", "diff"], cwd=tmp_path, check=True, capture_output=True, text=True
+        ["git", "-C", str(tmp_path), "diff"], check=True, capture_output=True, text=True
     ).stdout
     diff_path = tmp_path.parent / f"{tmp_path.name}.diff"
     diff_path.write_text(diff_text, encoding="utf-8")
@@ -561,7 +605,7 @@ def test_provided_diff_with_an_unmodelled_key_is_comparable(
 
     _repo(tmp_path, ".claude/settings.json", _settings(), head, mode="worktree")
     diff_text = subprocess.run(
-        ["git", "diff"], cwd=tmp_path, check=True, capture_output=True, text=True
+        ["git", "-C", str(tmp_path), "diff"], check=True, capture_output=True, text=True
     ).stdout
     diff_path = tmp_path.parent / f"{tmp_path.name}.diff"
     diff_path.write_text(diff_text, encoding="utf-8")
@@ -573,7 +617,9 @@ def test_provided_diff_with_an_unmodelled_key_is_comparable(
 
     for payload in (cli, mcp):
         assert payload["input_mode"] == "provided_diff"
-        assert payload["input_coverage"] == "complete"
+        # A detached diff may not be the whole change (#1154); every file
+        # it names was read, so its rows still compare.
+        assert payload["input_coverage"] == "unknown"
         assert payload["comparison_status"] == "comparable"
         assert payload["incomparable_reasons"] == []
         assert len(payload["rows"]) == row_count

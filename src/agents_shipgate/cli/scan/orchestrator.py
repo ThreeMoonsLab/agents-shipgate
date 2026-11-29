@@ -9,6 +9,7 @@ from agents_shipgate.cli.discovery.placeholders import manifest_placeholder_fiel
 from agents_shipgate.core.capability_lock import build_capability_lock
 from agents_shipgate.core.errors import AgentsShipgateError, ConfigError
 from agents_shipgate.core.operation_attribution import ReconstructedOperationBase
+from agents_shipgate.inputs.protocol import _adapter_plugins_enabled
 from agents_shipgate.report.human_order import HumanArtifactContext
 from agents_shipgate.schemas.capabilities import CapabilityLockFileV1
 from agents_shipgate.schemas.common import parse_severity
@@ -124,7 +125,7 @@ def _manifest_placeholders(
     if text is None:
         try:
             text = config_path.read_text(encoding="utf-8")
-        except OSError:
+        except (OSError, UnicodeDecodeError):
             return None
     return manifest_placeholder_fields(text)
 
@@ -200,7 +201,7 @@ def _run_scan(
                 source_count=len(inputs.loaded_sources),
                 source_warning_count=len(tools_and_agent.warnings),
                 toolkit_bound_count=len(tools_and_agent.toolkit_bounds),
-                plugins_enabled=plugins_enabled is not False,
+                plugins_enabled=_adapter_plugins_enabled(plugins_enabled),
             )
         )
     with _perf.phase("load_diff_references"):
@@ -228,6 +229,7 @@ def _run_scan(
         plan = _plan_outputs(
             manifest=resolved.manifest,
             base_dir=resolved.base_dir,
+            operator_out=bool(output_dir),
         )
     with _perf.phase("sanitize_for_output"):
         sanitized = _sanitize_for_output(
@@ -266,6 +268,11 @@ def _run_scan(
             plan=plan,
             manifest=resolved.manifest,
             config_path=config_path,
+            configured_manifest_path=(
+                verification_context.configured_manifest_path
+                if verification_context is not None
+                else None
+            ),
             packet_generated_at=packet_generated_at,
             human_context=human_context,
         )

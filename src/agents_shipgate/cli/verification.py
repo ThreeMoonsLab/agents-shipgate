@@ -10,16 +10,20 @@ from pathlib import Path
 from typing import Any
 
 import typer
+from pydantic import ValidationError
 
 from agents_shipgate.cli._helpers import (
-    _diagnose_config_error,
+    _config_error_details,
+    _config_error_message,
+    _config_error_next_actions,
     _echo_next_action_hint,
 )
 from agents_shipgate.cli.agent_mode import (
     emit_agent_mode_error,
     emit_agent_mode_error_action,
+    mark_cli_routing_reported,
 )
-from agents_shipgate.cli.diagnostics import input_parse_recovery, top_next_actions
+from agents_shipgate.cli.diagnostics import input_parse_recovery
 from agents_shipgate.cli.verify.git import (
     archive_verification_tree,
     commit_date,
@@ -28,6 +32,7 @@ from agents_shipgate.cli.verify.git import (
     ensure_git_workspace,
     merge_base_sha,
     ref_exists,
+    regular_file_at_ref,
     repository_identity,
     require_merge_base_sha,
     resolve_source_head_identity,
@@ -45,7 +50,7 @@ from agents_shipgate.core.current_control import (
     publish_current_control,
     workspace_identity_from_plan,
 )
-from agents_shipgate.core.errors import ConfigError, InputParseError
+from agents_shipgate.core.errors import ConfigError, InputParseError, format_validation_error
 from agents_shipgate.core.static_inputs import (
     StaticInputSnapshot,
     activate_static_input_snapshot,
@@ -64,12 +69,14 @@ from agents_shipgate.core.verification_identity import (
     worktree_overlay,
 )
 from agents_shipgate.core.verification_input_currency import (
+    MAX_CURRENCY_INPUT_BYTES,
     auxiliary_input_origin,
     write_portable_input,
 )
 from agents_shipgate.packet.json_packet import load_packet_json, write_packet_json
 from agents_shipgate.report.json_report import report_json_payload
 from agents_shipgate.schemas.current_control import RECEIPT_ARTIFACT_KEY
+from agents_shipgate.schemas.diagnostics import NextAction
 from agents_shipgate.schemas.report import ReadinessReport
 from agents_shipgate.schemas.verification_identity import (
     VerificationPlan,
@@ -84,7 +91,13 @@ from agents_shipgate.schemas.verify_run import (
     build_verify_run_artifact,
 )
 
-verification_app = typer.Typer(no_args_is_help=True)
+verification_app = typer.Typer(
+    help=(
+        "Prepare a portable verification plan, emit decision-free worker "
+        "results, and assemble or reproduce its receipt."
+    ),
+    no_args_is_help=True,
+)
 
 #: Matches the verifier's worktree changed-file ceiling.
 _MAX_CHANGED_FILE_BYTES = 64 * 1024 * 1024
@@ -150,35 +163,62 @@ def prepare(
         )
         changed, diff_text = worktree_overlay_paths, overlay_diff
     resolved_date = evaluation_date or commit_date(root, head_ref)
-    config_relative = _under(root, config).relative_to(root)
-    policy_paths = [_under(root, path) for path in policy_packs or []]
-    baseline_path = _under(root, baseline) if baseline is not None else None
-    diff_from_path = _under(root, diff_from) if diff_from is not None else None
+    config_relative = Path("shipgate.yaml")
     git_identity = _git_identity(root, base, head_ref)
 
     # A manifest whose inputs cannot be read, or that declares one the plan
     # cannot bind, is the caller's to fix — route it like every other input
     # failure instead of surfacing a traceback out of the identity builder.
     try:
-        plan = _build_plan(
-            root=root,
-            head=head,
-            head_ref=head_ref,
-            base=base,
-            config_relative=config_relative,
-            baseline_path=baseline_path,
-            diff_from_path=diff_from_path,
-            policy_paths=policy_paths,
-            changed=changed,
-            diff_text=diff_text,
-            resolved_date=resolved_date,
-            git_identity=git_identity,
-            ci_mode=ci_mode,
-            no_plugins=no_plugins,
-            no_heuristics=no_heuristics,
-            worktree_overlay_paths=worktree_overlay_paths,
-            artifacts_root=out.parent,
+        from agents_shipgate.cli.verify.orchestrator import _resolve_static_input_path
+
+        config_relative = _under(root, config).relative_to(root)
+        policy_paths = [_under(root, path) for path in policy_packs or []]
+        baseline_path = _under(root, baseline) if baseline is not None else None
+        diff_from_path = (
+            _resolve_static_input_path(root, diff_from, label="--diff-from") if diff_from is not None else None
         )
+        with contextlib.ExitStack() as stack:
+            diff_from_base: dict[str, str] | None = None
+            if base is not None and diff_from_path is not None and diff_from_path.is_relative_to(root):
+                relative = diff_from_path.relative_to(root)
+                base_commit = git_identity["base_commit_sha"]
+                reference = regular_file_at_ref(
+                    root, base_commit or base, relative, max_bytes=MAX_CURRENCY_INPUT_BYTES,
+                )
+                if reference.data is None or base_commit is None:
+                    detail = reference.reason or "no regular file at the base ref"
+                    raise InputParseError(
+                        f"Cannot read --diff-from {relative.as_posix()!r} at {base!r}: {detail}",
+                        details={"base_diff_from": relative.as_posix()},
+                    )
+                directory = stack.enter_context(
+                    tempfile.TemporaryDirectory(prefix="agents-shipgate-plan-base-reference-")
+                )
+                diff_from_path = Path(directory).resolve() / relative.name
+                diff_from_path.write_bytes(reference.data)
+                diff_from_base = {"path": relative.as_posix(), "commit_sha": base_commit}
+
+            plan = _build_plan(
+                root=root,
+                head=head,
+                head_ref=head_ref,
+                base=base,
+                config_relative=config_relative,
+                baseline_path=baseline_path,
+                diff_from_path=diff_from_path,
+                diff_from_base=diff_from_base,
+                policy_paths=policy_paths,
+                changed=changed,
+                diff_text=diff_text,
+                resolved_date=resolved_date,
+                git_identity=git_identity,
+                ci_mode=ci_mode,
+                no_plugins=no_plugins,
+                no_heuristics=no_heuristics,
+                worktree_overlay_paths=worktree_overlay_paths,
+                artifacts_root=out.parent,
+            )
     except InputParseError as exc:
         typer.echo(f"Input parsing error: {exc}", err=True)
         # One resolver across scan, verify, and the assembly path, so a
@@ -193,16 +233,27 @@ def prepare(
             "input_parse_error",
             message=exc,
             exit_code=3,
-            action=input_parse_recovery(exc, manifest_path=root / config_relative)[0],
+            action=(
+                NextAction(
+                    kind="review",
+                    why="Use a regular report committed at the base ref, supply a report outside the repository, or omit --diff-from.",
+                    expects="A readable comparison report at the base ref or a frozen external report.",
+                )
+                if "base_diff_from" in exc.details
+                else input_parse_recovery(exc, manifest_path=root / config_relative)[0]
+            ),
             details=exc.details or None,
         )
         raise typer.Exit(3) from exc
     except ConfigError as exc:
-        typer.echo(f"Config error: {exc}", err=True)
+        message = _config_error_message(exc)
+        typer.echo(f"Config error: {message}", err=True)
         # Route through the shared diagnostic catalog rather than a local
         # guess, so a missing manifest gets the setup route, an unparseable one
         # gets the edit route, and an unresolved adapter gets its own — exactly
-        # as `scan` and `doctor` already answer.
+        # as `scan` and `doctor` already answer. A committed tree entry the
+        # snapshot does not support is Agents Shipgate's limitation and is
+        # answered as one, with no manifest edit (#328).
         #
         # Diagnose the exact manifest this invocation asked for. Passing a
         # workspace instead makes the catalog discover every `shipgate.yaml`
@@ -210,21 +261,20 @@ def prepare(
         # monorepo — or any `--config` naming a file that is not there — would
         # be told to edit an unrelated, perfectly valid manifest. `prepare`
         # always resolves one exact path, so there is nothing to discover.
-        actions = top_next_actions(
-            _diagnose_config_error(
-                config=str(root / config_relative),
-                workspace=None,
-                exc=exc,
-                plugins_enabled=False if no_plugins else None,
-            )
+        actions = _config_error_next_actions(
+            config=str(root / config_relative),
+            workspace=None,
+            exc=exc,
+            plugins_enabled=False if no_plugins else None,
         )
         _echo_next_action_hint(actions)
         emit_agent_mode_error(
             "config_error",
-            message=str(exc),
+            message=message,
             exit_code=2,
             next_action=actions[0].to_legacy_string(),
             next_actions=[action.model_dump(mode="json") for action in actions],
+            details=_config_error_details(exc),
         )
         raise typer.Exit(2) from exc
     diff_path = out.with_name("verification-input.diff")
@@ -261,6 +311,7 @@ def _build_plan(
     no_heuristics: bool,
     worktree_overlay_paths: list[str] | None = None,
     artifacts_root: Path | None = None,
+    diff_from_base: dict[str, str] | None = None,
 ) -> VerificationPlan:
     """Build the worktree or committed-tree plan for ``prepare``."""
 
@@ -269,6 +320,8 @@ def _build_plan(
         "no_heuristics": no_heuristics,
         "plugins_enabled": not no_plugins,
     }
+    if diff_from_base is not None:
+        options["diff_from_base"] = diff_from_base
     if head is None:
         with _captured_inputs(
             config_path=root / config_relative,
@@ -784,18 +837,24 @@ def reproduce(
 ) -> None:
     """Validate a terminal receipt and every artifact hash without execution."""
 
-    receipt = VerificationReceipt.model_validate(_load_json(receipt_path))
     try:
+        receipt = VerificationReceipt.model_validate(_load_json(receipt_path))
         validate_receipt_artifacts(receipt, root=artifacts_root.resolve())
-    except ValueError as exc:
-        raise InputParseError(str(exc)) from exc
+    except (InputParseError, OSError, ValueError) as exc:
+        message = (
+            format_validation_error(exc, label="Invalid verification receipt")
+            if isinstance(exc, ValidationError) else str(exc)
+        )
+        typer.echo(json.dumps({"valid": False, "mismatch": message}))
+        mark_cli_routing_reported()
+        raise typer.Exit(3) from exc
     typer.echo(json.dumps({"valid": True, "receipt_id": receipt.receipt_id}))
 
 
 def _load_json(path: Path) -> dict[str, Any]:
     try:
         value = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
+    except (OSError, ValueError, RecursionError) as exc:
         raise InputParseError(f"Could not read {path}: {exc}") from exc
     if not isinstance(value, dict):
         raise InputParseError(f"Expected one JSON object in {path}")
@@ -811,7 +870,7 @@ def _write_model(path: Path, value: Any) -> None:
 
 
 def _under(root: Path, path: Path) -> Path:
-    candidate = path.resolve() if path.is_absolute() else (root / path).resolve()
+    candidate = (root / path).resolve()
     if candidate != root and root not in candidate.parents:
         raise ConfigError(f"Path escapes workspace: {path}")
     return candidate
