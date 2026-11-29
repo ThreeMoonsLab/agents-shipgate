@@ -11,6 +11,7 @@ script cannot read is a refusal rather than a pass.
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 import sys
 import textwrap
@@ -527,6 +528,8 @@ def test_a_file_ruff_cannot_read_is_refused(root: Path, content: bytes) -> None:
         # A file the root's include selects; `**/` also matches no directory.
         ("tool.pyw", ".ignore", "tool.pyw"),
         ("launcher", ".ignore", "launcher"),
+        # Ruff lints notebooks by default too.
+        ("pkg/notes.ipynb", ".ignore", "pkg/notes.ipynb"),
     ],
 )
 def test_a_tracked_file_an_ignore_file_hides_is_refused(
@@ -589,7 +592,7 @@ def test_a_deleted_listed_file_is_gone(root: Path) -> None:
 def test_a_tree_outside_a_git_work_tree_is_refused(tmp_path: Path, ruff_version: str) -> None:
     root = _tree(tmp_path, ruff_version)
     _plant(root, {"pkg/a.py": BRANCHY})
-    with pytest.raises(ratchet.RatchetError, match="not in a git work tree"):
+    with pytest.raises(ratchet.RatchetError, match=f"not in a git work tree.*{WORKAROUND}"):
         _update(root)
     assert not (root / ratchet.BASELINE_NAME).exists()
     assert _main(root, "--update") == 2
@@ -600,6 +603,51 @@ def test_a_tree_outside_a_git_work_tree_is_refused(tmp_path: Path, ruff_version:
     with pytest.raises(ratchet.RatchetError, match="not in a git work tree"):
         _compare(root)
     assert _main(root) == 2
+
+
+WORKAROUND = re.escape("run `git init -q && git add -A` in it first")
+
+
+def test_a_copy_inside_another_repository_is_refused(tmp_path: Path, ruff_version: str) -> None:
+    """There, git sees the outer work tree and lists nothing under the copy."""
+
+    _git(tmp_path, "init", "-q")
+    (tmp_path / "copy").mkdir()
+    root = _tree(tmp_path / "copy", ruff_version)
+    _plant(root, {"pkg/a.py": BRANCHY, ".ignore": "pkg/new.py\n", "pkg/new.py": BRANCHY})
+    with pytest.raises(
+        ratchet.RatchetError, match=f"not the top of its git work tree.*{WORKAROUND}"
+    ):
+        _update(root)
+    assert not (root / ratchet.BASELINE_NAME).exists()
+    # Tracked by the outer repository, it is still not the root of one.
+    _git(tmp_path, "add", "-A")
+    _git(tmp_path, "add", "-f", "copy/pkg/new.py")
+    with pytest.raises(ratchet.RatchetError, match="not the top of its git work tree"):
+        _update(root)
+    assert _main(root, "--update") == 2
+
+
+def test_a_tree_git_tracks_nothing_in_is_refused(root: Path) -> None:
+    _plant(root, {".ignore": "pkg/new.py\n", "pkg/new.py": BRANCHY})
+    with pytest.raises(ratchet.RatchetError, match=f"git tracks no file under .*{WORKAROUND}"):
+        ratchet.update_tree(root, root / ratchet.BASELINE_NAME, RUFF)
+    assert not (root / ratchet.BASELINE_NAME).exists()
+
+
+def test_a_listing_git_cannot_read_is_refused(root: Path) -> None:
+    """With a corrupt index, an empty listing would make the cross-check vacuous."""
+
+    _plant(root, {"pkg/a.py": BRANCHY})
+    _update(root)
+    _plant(root, {".ignore": "pkg/new.py\n", "pkg/new.py": BRANCHY})
+    _stage(root)
+    _git(root, "add", "-f", "pkg/new.py")
+    (root / ".git" / "index").write_bytes(b"DIRC garbage")
+    with pytest.raises(ratchet.RatchetError, match="git ls-files exited"):
+        ratchet.compare_tree(root, root / ratchet.BASELINE_NAME, RUFF)
+    with pytest.raises(ratchet.RatchetError, match="git ls-files exited"):
+        ratchet.update_tree(root, root / ratchet.BASELINE_NAME, RUFF)
 
 
 @pytest.mark.parametrize(

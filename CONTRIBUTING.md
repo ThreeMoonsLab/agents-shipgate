@@ -246,7 +246,9 @@ It refuses an `extend`. For every tracked file ruff would select, nothing else
 exempts a function: not a `# noqa`, not `per-file-ignores`, not an `exclude`
 and not a nested `ruff.toml`. The check reads `git ls-files` and refuses when
 ruff did not lint a tracked source file, as happens when an ignore file or one
-of ruff's default exclusions hides it. So it runs only in a git checkout.
+of ruff's default exclusions hides it. So it runs only at the top of a git
+checkout. For a copy made with `git archive`, run `git init -q && git add -A`
+in it first.
 
 When it fails, prefer splitting the function. Otherwise run
 

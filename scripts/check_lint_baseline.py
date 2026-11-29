@@ -55,8 +55,10 @@ exemption. Those are ``*.py``, ``*.pyi`` and ``*.ipynb`` files, plus the root's
 - Ruff still skips files that an ignore file hides (a ``.gitignore``
   entry for a file added anyway, or a ``.ignore``) and files in its default
   exclusions. So the check reads ``git ls-files`` and refuses when ruff did not
-  lint a tracked file it would select. It refuses outside a git work tree,
-  where it cannot tell.
+  lint a tracked file it would select. It refuses where the listing cannot
+  vouch for the tree: when the root is not the top of a git work tree, when
+  ``git ls-files`` fails, and when git tracks nothing there. For a copy made
+  with ``git archive``, ``git init -q && git add -A`` makes one.
 - Untracked files are not held to this: CI checks a commit, and an untracked
   file is not in one. For the same reason a listed file that is no longer
   tracked reads as ``gone``.
@@ -68,7 +70,7 @@ Exit ``2`` means no comparison was made, and is never a pass:
   change between ruff versions);
 - ruff reported something this script cannot attribute to one function
   definition;
-- ruff left a tracked file unlinted, or the root is not a git work tree.
+- ruff left a tracked file unlinted, or git cannot list the tracked files.
 
 ``tests/test_lint_baseline.py`` runs the comparison in the test suite.
 """
@@ -444,24 +446,40 @@ def tracked_sources(root: Path) -> set[str]:
 
     A pattern is matched against the whole root-relative path, as ruff anchors
     it at the project root, where ``*`` also crosses ``/``; a leading ``**/``
-    matches no directory too. Outside a git work tree this is a refusal: then
-    nothing says which files the check must see.
+    matches no directory too.
+
+    Each of these is a refusal, because then the listing would say nothing
+    about which files the check must see:
+    - the root is not the top of a git work tree (an untracked copy inside
+      another repository would list nothing);
+    - ``git ls-files`` fails, for example on a corrupt index;
+    - git tracks nothing under the root.
     """
 
     # An inherited GIT_DIR (from a hook or an alias) would point git elsewhere.
     env = {name: value for name, value in os.environ.items() if not name.startswith("GIT_")}
-    probe = _run(["git", "rev-parse", "--is-inside-work-tree"], root, env)
-    if probe.returncode != 0 or probe.stdout.strip() != "true":
+    workaround = "For a copy made with `git archive`, run `git init -q && git add -A` in it first."
+    probe = _run(["git", "rev-parse", "--show-toplevel"], root, env)
+    if probe.returncode != 0:
         raise RatchetError(
             f"{root} is not in a git work tree ({_tail(probe.stderr)}). The check reads "
             "`git ls-files` to know that ruff linted every tracked source file, so it "
-            "runs only in a checkout."
+            f"runs only in a checkout. {workaround}"
+        )
+    toplevel = Path(probe.stdout.strip()).resolve()
+    if toplevel != root.resolve():
+        raise RatchetError(
+            f"{root} is not the top of its git work tree, {toplevel}, so `git ls-files` "
+            f"would not list the files the check must see. {workaround}"
         )
     listing = _run(["git", "ls-files", "-z"], root, env)
     if listing.returncode != 0:
         raise RatchetError(f"git ls-files exited {listing.returncode}: {_tail(listing.stderr)}")
+    tracked = [path for path in listing.stdout.split("\0") if path]
+    if not tracked:
+        raise RatchetError(f"git tracks no file under {root}. {workaround}")
     patterns = [*DEFAULT_INCLUDE, *include_patterns(root)]
-    return {path for path in listing.stdout.split("\0") if path and _selected(path, patterns)}
+    return {path for path in tracked if _selected(path, patterns)}
 
 
 def _selected(path: str, patterns: Sequence[str]) -> bool:
