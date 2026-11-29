@@ -203,7 +203,8 @@ merged as-is. To act on it, move any exact toolchain pin it changes in a
 `constraints/release-publish.in` pinned before the PR. A recompile refreshes
 that lock's whole closure, not only the bumped pin, so check its diff for
 unrelated movement, dropped environment markers and extras-qualified pins
-before pushing.
+before pushing. One that moves ruff in `constraints/dev.txt` also needs the
+[complexity baseline](#complexity-ratchet) rewritten with the new ruff installed.
 
 ## Changing the CHANGELOG
 
@@ -211,6 +212,45 @@ Entries go under `## Unreleased`. Cutting a release renames that heading to
 `## <version> - <date>`, and **that section becomes the GitHub Release body** —
 release verification refuses a tag with no matching section, so the changelog is
 part of the release, not documentation about it.
+
+## Complexity ratchet
+
+Two ruff rules limit how large a function may grow, and the reason is a defect
+class, not style. The defect this repository keeps producing is **two branches
+of one long function disagreeing about the same fact**: in #424 two branches of
+the 613-line `_assess_effect` disagreed about what a reviewed risk tag is; in
+#436 `_verifier_headline` reached the function that names the blocking cause
+from only two of its branches; in #460 one route into a dimension excluded
+declaration sources and its sibling did not. People found each by reading
+carefully, and no test that did not already suspect the bug could have.
+
+- **`C901`**, McCabe cyclomatic complexity: at most 10
+  (`[tool.ruff.lint.mccabe] max-complexity` in `pyproject.toml`).
+- **`PLR0915`**, statements in one function, as ruff counts them: at most 50
+  (`[tool.ruff.lint.pylint] max-statements`).
+
+The functions over a limit when the rules arrived are listed in
+`scripts/lint_baseline.json` with what they measured, keyed by file, qualified
+name and rule, never by line. `tests/test_lint_baseline.py` runs
+`scripts/check_lint_baseline.py`, which fails on a new function over a limit
+and on a listed function that grows, and on a listed one that shrinks or is
+gone until the file records it. Plain `ruff check .` does not select the two
+rules: the baseline stands in for the `# noqa` comment each listed function
+would otherwise need, and neither a `# noqa` nor `per-file-ignores` exempts a
+function from the check.
+
+When it fails, prefer splitting the function. Otherwise run
+
+```bash
+python scripts/check_lint_baseline.py --update
+```
+
+and commit the file. A removed or lowered entry needs nothing more. An added or
+raised entry needs a sentence in the pull request saying why the function could
+not be split; the diff is what shows it to the reviewer. The check runs only
+the ruff `constraints/dev.txt` pins, because `C901` counts can change between
+ruff versions, so a ruff bump in that lock comes with a rewritten baseline.
+Moving a limit does too.
 
 ## Useful Commands
 

@@ -259,6 +259,7 @@
   "tests/test_langchain.py": 0.2,
   "tests/test_large_sample.py": 1.2,
   "tests/test_linked_unchanged_limits.py": 181.4,
+  "tests/test_lint_baseline.py": 8.9,
   "tests/test_list_expressions.py": 30.8,
   "tests/test_live_workspace_cause.py": 64.2,
   "tests/test_local_contract.py": 0.0,
@@ -969,6 +970,17 @@
    },
    "case_count": 28,
    "command": "python -m pytest tests/test_config_error_attribution.py -o junit_duration_report=total --junitxml=shard-weight.xml",
+   "time_basis": "JUnit testcase time; original full-suite measurements retained"
+  },
+  {
+   "source": "junit",
+   "measured_at": "bed9be355f with issue #495 complexity ratchet increment (load average ~3, -n 0)",
+   "report_sha256": "b6533b19e565384edb1e449aeffe178f39aeb7ac25cd92cfacd9c00c4d1fa13e",
+   "files": {
+    "tests/test_lint_baseline.py": 8.9
+   },
+   "case_count": 45,
+   "command": "python -m pytest tests/test_lint_baseline.py -n 0 -o junit_duration_report=total --junitxml=lint-baseline.xml",
    "time_basis": "JUnit testcase time; original full-suite measurements retained"
   }
  ]
