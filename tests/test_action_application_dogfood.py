@@ -160,9 +160,13 @@ def test_the_dogfood_runs_when_a_sample_or_the_actions_own_files_change() -> Non
         if step.get("id") in {"install", "scan"}
     ]
     for step in application_steps:
+        body = step["run"]
+        if step["id"] == "scan":
+            body, separator, _ = body.partition('elif [ "${APPLICATION}" != "false" ]; then')
+            assert separator
         expected |= {
             f"scripts/{name}"
-            for name in re.findall(r"GITHUB_ACTION_PATH\}/scripts/([\w.]+\.py)", step["run"])
+            for name in re.findall(r"GITHUB_ACTION_PATH\}/scripts/([\w.]+\.py)", body)
         }
     assert expected <= set(paths), sorted(expected - set(paths))
     for path in paths:

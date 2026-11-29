@@ -2,13 +2,15 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 import sys
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from agents_shipgate.ci.exit_policy import GATE_FAILURE_EXIT_CODE
+from agents_shipgate.core.errors import ConfigError
 from agents_shipgate.core.verification_identity import validate_receipt_artifacts
 from agents_shipgate.schemas.agent_control import validate_agent_control
 from agents_shipgate.schemas.verification_identity import VerificationPlan, VerificationReceipt
@@ -938,10 +940,130 @@ def check_evidence(output_dir: Path, invocation: ActionInvocation) -> str | None
     return None
 
 
+def _action_output_location(output_dir: Path, *, scan_only: bool) -> tuple[Path, Path | None, Path]:
+    """Find the checkout and refuse output paths that could reach another location."""
+    from agents_shipgate.cli.verify.git import ensure_git_workspace
+
+    workspace = Path.cwd().resolve()
+    lexical = output_dir.absolute()
+    directory = lexical.resolve()
+    try:
+        root = ensure_git_workspace(workspace)
+    except ConfigError:
+        if not scan_only or any((parent / ".git").exists() for parent in (workspace, *workspace.parents)):
+            raise
+        root = None
+    checkout = root or workspace
+    if checkout.is_relative_to(directory):
+        raise ConfigError("the directory is the workspace root or an ancestor of it")
+    if directory.exists() and not directory.is_dir():
+        raise ConfigError("the output path is not a directory")
+    for path in (lexical, *lexical.parents):
+        if (path.is_symlink() or path.is_junction()) and path.parent.resolve().is_relative_to(checkout):
+            raise ConfigError("the output directory traverses a link in the checkout")
+    return workspace, root, directory
+
+
+def check_action_output_directory(
+    output_dir: Path,
+    env: Mapping[str, str],
+    *,
+    base_ref: str,
+    head_ref: str,
+    policy_packs: Sequence[str],
+) -> None:
+    """Apply the verifier's output protections before the Action touches its artifacts."""
+    from agents_shipgate.cli import current_workspace
+    from agents_shipgate.cli.verify import orchestrator
+
+    scan_only = env.get("VERIFY_MODE") == "scan"
+    workspace, root, directory = _action_output_location(output_dir, scan_only=scan_only)
+    checkout = root or workspace
+    inputs = [
+        (label, Path(value))
+        for variable, label in (
+            ("CONFIG", "manifest"), ("BASELINE", "baseline"),
+            ("DIFF_FROM", "comparison report"), ("REGISTRY_PATH", "registry"),
+        )
+        if (value := env.get(variable))
+    ]
+    inputs.extend(("policy pack", Path(path)) for path in policy_packs)
+    input_root = workspace if scan_only else checkout
+    orchestrator._reject_output_input_overlap(
+        git_root=checkout,
+        out_dir=directory,
+        inputs=[(label, input_root / path) for label, path in inputs],
+    )
+    if root is None or not directory.is_relative_to(root):
+        return
+    relative = directory.relative_to(root)
+    if ".git" in (part.casefold() for part in relative.parts):
+        raise ConfigError("the directory is inside Git metadata")
+    if not scan_only and (guard := getattr(orchestrator, "_reject_output_directory_content", None)):
+        config_path = checkout / env.get("CONFIG", "shipgate.yaml")
+        guard(
+            git_root=root, workspace=workspace, out_dir=directory, explicit=True,
+            base=base_ref or None, head=head_ref or "HEAD", archive_head=bool(head_ref),
+            auto_base=not base_ref, manifest_free=not config_path.is_file(),
+        )
+    elif scan_only and (guard := getattr(current_workspace, "output_directory_refusal", None)):
+        if reason := guard(root, directory):
+            raise ConfigError(reason)
+    else:
+        _check_legacy_output_directory(
+            root, relative, base_ref=base_ref, head_ref=head_ref, scan_only=scan_only,
+        )
+
+
+def _check_legacy_output_directory(
+    root: Path, relative: Path, *, base_ref: str, head_ref: str, scan_only: bool,
+) -> None:
+    # Engine 1.0 predates the verifier's shared directory guard. Read the
+    # index and any evaluated tree before the Action writes into the checkout.
+    from agents_shipgate.cli.verify.git import (
+        _run_git,
+        commit_sha,
+        detect_default_base,
+        merge_base_sha,
+    )
+    from agents_shipgate.core.trust_roots import trust_root_class_for
+
+    relative_text = relative.as_posix()
+    if trust_root_class_for(f"{relative_text}/report.json"):
+        raise ConfigError("the directory is inside a release trust root")
+    git = ["--literal-pathspecs"]
+    if _run_git(root, [*git, "ls-files", "--cached", "-z", "--", relative_text], text=False).stdout:
+        raise ConfigError("the directory holds tracked repository files")
+    commits = [commit_sha(root, "HEAD")]
+    if head_ref:
+        commits.append(commit_sha(root, head_ref))
+    elif not scan_only and (base := base_ref or detect_default_base(root, "HEAD")):
+        commits.append(merge_base_sha(root, base, "HEAD"))
+    for commit in dict.fromkeys(filter(None, commits)):
+        if _run_git(
+            root, [*git, "ls-tree", "-r", "--name-only", "-z", commit, "--", relative_text],
+            text=False,
+        ).stdout:
+            raise ConfigError("the directory holds tracked repository files")
+
+
 def main(argv: list[str] | None = None) -> int:
     args = sys.argv[1:] if argv is None else argv
     output_dir = Path(os.environ.get("OUTPUT_DIR") or "agents-shipgate-reports")
     invocation = ActionInvocation.from_env()
+    if args[:1] == ["--check-output-directory"]:
+        try:
+            if not os.environ.get("OUTPUT_DIR"):
+                raise ConfigError("output_dir must name a directory")
+            base_ref, head_ref, *policy_packs = args[1:]
+            check_action_output_directory(
+                output_dir, os.environ, base_ref=base_ref, head_ref=head_ref,
+                policy_packs=policy_packs,
+            )
+        except (ConfigError, OSError, RuntimeError, subprocess.SubprocessError, ValueError) as exc:
+            print(f"Agents Shipgate refused output_dir: {str(exc)!r}", file=sys.stderr)
+            return 2
+        return 0
     if args == ["--check-evidence"]:
         reason = check_evidence(output_dir, invocation)
         if reason is not None:

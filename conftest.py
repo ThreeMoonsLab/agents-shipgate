@@ -31,6 +31,19 @@ os.environ["PYTHONPATH"] = os.pathsep.join(parts)
 for _runner_file_var in ("GITHUB_STEP_SUMMARY", "GITHUB_OUTPUT"):
     os.environ.pop(_runner_file_var, None)
 
+# Git hands every program it starts (a shell alias, a hook, `git rebase
+# --exec`) GIT_DIR and its kind; from a linked worktree GIT_DIR points into the
+# shared repository and outranks `-C`. A suite started that way ran each
+# fixture's `git init` and `git config` against the developer's repository:
+# `core.bare = true` and a `Test` identity in its shared config. Every
+# inherited GIT_* variable is dropped here, before any fixture of any scope
+# runs, as `agents_shipgate.core.git_env` drops them for Shipgate's own Git;
+# `_isolate_git_configuration` below sets the ones the suite runs with, and a
+# test that needs another sets it with `monkeypatch`
+# (tests/test_git_fixture_isolation.py).
+for _git_var in [name for name in os.environ if name.startswith("GIT_")]:
+    del os.environ[_git_var]
+
 import pytest  # noqa: E402
 
 from ci_sharding import load_seconds, shard_assignment  # noqa: E402
@@ -61,6 +74,19 @@ def _scrub_agent_environment(monkeypatch: pytest.MonkeyPatch) -> None:
     """
     for var in ("CLAUDECODE", "CURSOR_TRACE_ID", "AGENTS_SHIPGATE_AGENT_MODE"):
         monkeypatch.delenv(var, raising=False)
+
+
+@pytest.fixture(autouse=True)
+def _isolate_git_configuration(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep temporary Git repositories independent of host Git settings."""
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    # Inherited `git -c` settings take precedence over GIT_CONFIG_COUNT.
+    monkeypatch.delenv("GIT_CONFIG_PARAMETERS", raising=False)
+    # Git has a default per-user ignore file even without global config.
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
+    monkeypatch.setenv("GIT_CONFIG_KEY_0", "core.excludesFile")
+    monkeypatch.setenv("GIT_CONFIG_VALUE_0", os.devnull)
 
 
 #: How the suite is split across parallel CI jobs. ``SHIPGATE_TEST_SHARDS`` is

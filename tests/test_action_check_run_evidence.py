@@ -21,6 +21,7 @@ import os
 import re
 import shutil
 import subprocess
+from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -32,6 +33,7 @@ from tests.test_action_comment_fallback import NODE
 from tests.test_host_only_advisory_recipe import _bin_dir, _clean_env, _git
 
 ROOT = Path(__file__).resolve().parents[1]
+LEGACY_VERIFIERS = ROOT / "tests" / "fixtures" / "legacy_verifier"
 ACTION = yaml.safe_load((ROOT / "action.yml").read_text(encoding="utf-8"))
 STEPS: list[dict[str, Any]] = ACTION["runs"]["steps"]
 VALIDATE = "Validate Agents Shipgate check-run policy"
@@ -45,6 +47,7 @@ ANNOTATE = "Emit Agents Shipgate annotations"
 COMMENT = "Comment on pull request"
 PAYLOAD = "Build Agents Shipgate check-run payload"
 CREATE = "Create Agents Shipgate check run"
+UPLOAD = "Upload Agents Shipgate report"
 #: The publication sequence, in the order action.yml runs it.
 PUBLICATION = (EXTRACT, PAYLOAD, CREATE)
 #: Every step that publishes what the output directory holds, in that order.
@@ -165,35 +168,29 @@ class ActionRun:
             return self.outcomes.get(step_id, "")
         raise AssertionError(f"unsupported context {name!r}")
 
+    def _expression_operand(self, token: str, *, failed: bool) -> object:
+        if token in _STATUS:
+            return {"always()": True, "success()": not failed,
+                    "failure()": failed, "cancelled()": False}[token]
+        if token.startswith("'"):
+            return token[1:-1]
+        return self.lookup(token)
+
     def value(self, expression: str, *, failed: bool = False) -> object:
-        tokens = _tokens(expression)
-        position = 0
-
-        def peek() -> str | None:
-            return tokens[position] if position < len(tokens) else None
-
-        def take() -> str:
-            nonlocal position
-            position += 1
-            return tokens[position - 1]
+        tokens = deque(_tokens(expression))
 
         def primary() -> object:
-            token = take()
+            token = tokens.popleft()
             if token == "(":
                 inner = disjunction()
-                assert take() == ")"
+                assert tokens.popleft() == ")"
                 return inner
-            if token in _STATUS:
-                return {"always()": True, "success()": not failed,
-                        "failure()": failed, "cancelled()": False}[token]
-            if token.startswith("'"):
-                return token[1:-1]
-            return self.lookup(token)
+            return self._expression_operand(token, failed=failed)
 
         def comparison() -> object:
             left = primary()
-            while peek() in {"==", "!="}:
-                operator, right = take(), primary()
+            while tokens and tokens[0] in {"==", "!="}:
+                operator, right = tokens.popleft(), primary()
                 # The runner compares strings ignoring case.
                 equal = str(left).lower() == str(right).lower()
                 left = equal if operator == "==" else not equal
@@ -201,22 +198,22 @@ class ActionRun:
 
         def conjunction() -> object:
             left = comparison()
-            while peek() == "&&":
-                take()
+            while tokens and tokens[0] == "&&":
+                tokens.popleft()
                 right = comparison()
                 left = right if _truthy(left) else left
             return left
 
         def disjunction() -> object:
             left = conjunction()
-            while peek() == "||":
-                take()
+            while tokens and tokens[0] == "||":
+                tokens.popleft()
                 right = conjunction()
                 left = left if _truthy(left) else right
             return left
 
         result = disjunction()
-        assert position == len(tokens), expression
+        assert not tokens, expression
         return result
 
     def condition(self, step: dict[str, Any]) -> bool:
@@ -709,13 +706,10 @@ def test_an_outcome_no_receipt_binds_is_not_this_runs_after_an_early_failure(
     run = completed(PASSED).copy_to(tmp_path)
     _rerun(run, tmp_path / "rerun", **REFUSED_INPUT)
     (run.reports / "verification-receipt.json").unlink()
-    verifier = _json(run.reports / "verifier.json")
-    for field_name in ("request_id", "subject_id", "input_set_id", "engine_requirement_id",
-                       "executor_id", "decision_id", "head_report_json"):
-        verifier.pop(field_name, None)
+    verifier = _json(LEGACY_VERIFIERS / "verifier.v0.4.json")
+    verifier.pop("head_report_json", None)
     verifier["artifacts"].pop("report_json", None)
-    verifier.update(verifier_schema_version="0.4", merge_verdict="mergeable",
-                    can_merge_without_human=True)
+    assert verifier["merge_verdict"] == "mergeable"
     _write_json(run.reports / "verifier.json", verifier)
 
     _assert_no_verdict_under_each_policy(
@@ -820,6 +814,102 @@ def test_a_second_use_publishes_only_its_own_files(completed, tmp_path: Path) ->
     }
 
 
+@pytest.mark.parametrize("verify_mode", ["verify", "scan"])
+def test_a_refused_directory_is_untouched_by_every_action_step(
+    completed, tmp_path: Path, verify_mode: str,
+) -> None:
+    run = completed(PASSED).copy_to(tmp_path)
+    directory = run.workspace / "repository-content"
+    directory.mkdir()
+    owned = {
+        directory / "attestation.json": "Repository input, despite the file name.\n",
+        directory / "host-grants.json": "Repository documentation.\n",
+        directory / "check-run-payload.json": "Repository test fixture.\n",
+    }
+    for path, text in owned.items():
+        path.write_text(text, encoding="utf-8")
+    _git(run.workspace, "add", directory.name)
+    _git(run.workspace, "commit", "-qm", "add repository-owned files")
+    _enable_every_publisher(run)
+    _rerun(
+        run, tmp_path / "rerun", output_dir=directory.name, verify_mode=verify_mode,
+        check_run_policy="advisory", host_audit="true", org_status="true",
+        check_annotations="true",
+    )
+
+    assert run.outputs["scan"] == {"execution_mode": "manifest", "exit_code": "2"}
+    assert "holds tracked repository files" in run.logs[RUN]
+    for name in (ATTEST, HOST_AUDIT, ORG_STATUS, BUNDLE, EXTRACT, ANNOTATE, UPLOAD, PAYLOAD, CREATE):
+        assert not run.condition(_step(name)), name
+    _publish(run, tmp_path / "publish", (HOST_AUDIT, ORG_STATUS, *EVERY_PUBLISHER))
+    assert {path: path.read_text(encoding="utf-8") for path in directory.iterdir()} == owned
+    assert run.check_runs == []
+    assert NO_RESULT_NOTE in run.pr_comments[0]["body"]
+
+
+def test_the_output_guard_checks_each_policy_pack_line(completed, tmp_path: Path) -> None:
+    run = completed(PASSED).copy_to(tmp_path)
+    report_inputs = run.workspace / "policy-inputs"
+    report_inputs.mkdir()
+    policy_pack = report_inputs / "attestation.json"
+    text = "This input is not an attestation.\n"
+    policy_pack.write_text(text, encoding="utf-8")
+
+    _rerun(
+        run, tmp_path / "rerun", output_dir=report_inputs.name,
+        policy_packs=f"base-policy.yml\n{policy_pack.relative_to(run.workspace).as_posix()}",
+    )
+
+    assert run.outputs["scan"] == {"execution_mode": "manifest", "exit_code": "2"}
+    assert "overlaps the policy pack input" in run.logs[RUN]
+    assert policy_pack.read_text(encoding="utf-8") == text
+
+
+@pytest.mark.parametrize("archive_head", [False, True], ids=["worktree", "archived-head"])
+def test_only_worktree_verify_guards_content_held_by_its_merge_base(
+    completed, tmp_path: Path, archive_head: bool,
+) -> None:
+    from agents_shipgate.core.errors import ConfigError
+    from scripts.github_action_outputs import _check_legacy_output_directory
+
+    run = completed(PASSED).copy_to(tmp_path)
+    report_inputs = run.workspace / "previous-reports"
+    report_inputs.mkdir()
+    file = report_inputs / "attestation.json"
+    text = "Previously tracked report.\n"
+    file.write_text(text, encoding="utf-8")
+    _git(run.workspace, "add", report_inputs.name)
+    _git(run.workspace, "commit", "-qm", "add old report")
+    base = _git(run.workspace, "rev-parse", "HEAD").strip()
+    _git(run.workspace, "rm", "-q", file.relative_to(run.workspace).as_posix())
+    _git(run.workspace, "commit", "-qm", "stop tracking report")
+    head = _git(run.workspace, "rev-parse", "HEAD").strip()
+    report_inputs.mkdir(exist_ok=True)
+    file.write_text(text, encoding="utf-8")
+    run.github["sha"] = head if archive_head else ""
+    run.github["event"]["pull_request"]["head"]["sha"] = head
+
+    if archive_head:
+        _check_legacy_output_directory(
+            run.workspace, Path(report_inputs.name), base_ref=base, head_ref=head, scan_only=False,
+        )
+    else:
+        with pytest.raises(ConfigError, match="holds tracked repository files"):
+            _check_legacy_output_directory(
+                run.workspace, Path(report_inputs.name), base_ref=base, head_ref="", scan_only=False,
+            )
+    _rerun(run, tmp_path / "rerun", output_dir=report_inputs.name, base_ref=base)
+
+    if archive_head:
+        assert run.outputs["scan"]["report_directory_ready"] == "true", run.logs[RUN]
+        assert run.outputs["scan"]["exit_code"] == "0", run.logs[RUN]
+        assert not file.exists()
+    else:
+        assert run.outputs["scan"] == {"execution_mode": "manifest", "exit_code": "2"}
+        assert "held committed repository files" in run.logs[RUN]
+        assert file.read_text(encoding="utf-8") == text
+
+
 def _malform_the_head(run: ActionRun) -> None:
     """A new head whose tool source does not parse, so the head scan exits 3."""
 
@@ -896,37 +986,30 @@ NO_AUTHORITY = {
 
 
 def _as_receiptless(run: ActionRun, variant: str) -> None:
-    """Rewrite the earlier passing set as one with no receipt and no stated verdict.
+    """Use historical verifier shapes with no receipt, no verdict and a completing control.
 
-    Each keeps a control that authorizes completion, and each passes the
-    validation a run that did not complete gets: the current `control` block
-    under a pre-receipt label; a legacy `agent_controller` block under that
-    label; and a legacy block with no version label and no execution at all.
+    The published 0.4 fixture contains `control`; the 0.1 fixture contains
+    `agent_controller`. The unlabelled case also drops the recorded execution
+    status. None of these can supply evidence for a CLI that did not complete.
     """
 
     for name in ("verification-receipt.json", "report.json"):
         (run.reports / name).unlink(missing_ok=True)
-    verifier = _json(run.reports / "verifier.json")
-    for name in ("request_id", "subject_id", "input_set_id", "engine_requirement_id",
-                 "executor_id", "decision_id", "head_report_json", "decision",
-                 "release_decision", "can_merge_without_human", "applicability"):
+    fixture_version = "0.4" if variant == "control" else "0.1"
+    verifier = _json(LEGACY_VERIFIERS / f"verifier.v{fixture_version}.json")
+    for name in ("head_report_json", "decision", "release_decision",
+                 "can_merge_without_human", "applicability"):
         verifier.pop(name, None)
     verifier["artifacts"].pop("report_json", None)
-    verifier.update(merge_verdict="unknown", execution="skipped", head_status="skipped")
-    control = verifier["control"]
-    assert control["state"] == "complete"
-    legacy = {"state": "complete", "reason": control["reason"], "must_stop": False,
-              "completion_allowed": True, "stop_reason": None}
+    verifier.update(merge_verdict="unknown", head_status="skipped")
     if variant == "control":
-        verifier["verifier_schema_version"] = "0.4"
-    elif variant == "agent-controller":
-        verifier["verifier_schema_version"] = "0.4"
-        verifier.pop("control")
-        verifier["agent_controller"] = legacy
-    else:
-        for name in ("verifier_schema_version", "execution", "head_status", "control"):
+        verifier["execution"] = "skipped"
+        assert verifier["control"]["completion_allowed"]
+    elif variant == "unlabelled":
+        for name in ("verifier_schema_version", "head_status"):
             verifier.pop(name)
-        verifier["agent_controller"] = legacy
+    if variant != "control":
+        assert verifier["agent_controller"]["completion_allowed"]
     _write_json(run.reports / "verifier.json", verifier)
 
 
@@ -963,12 +1046,16 @@ def test_the_evidence_binding_reads_the_head_the_run_step_passed(tmp_path: Path)
 
     from scripts.github_action_outputs import ActionInvocation
 
+    _git(tmp_path, "init", "-q")
+    _git(tmp_path, "commit", "--allow-empty", "-qm", "base")
     recorder = _stub_cli(tmp_path, f'printf "%s\\n" "$@" > "{tmp_path / "argv"}"')
     step = _step(RUN)
     cases = [("", "a" * 40), ("feature", "a" * 40), (" padded ", "b" * 40), ("feature", "")]
     for head_ref, sha in cases:
         env = {**_clean_env(), **dict.fromkeys(step["env"], "")}
         env.update({
+            "SHIPGATE_PYTHON": str(_bin_dir(tmp_path) / "python"), "GITHUB_ACTION_PATH": str(ROOT),
+            "PYTHONPATH": str(ROOT / "src"),
             "SHIPGATE_BIN": str(recorder), "VERIFY_MODE": "verify", "APPLICATION": "false",
             "CONFIG": "shipgate.yaml", "CI_MODE": "advisory", "OUTPUT_DIR": "reports",
             "PR_COMMENT_STYLE": "capability-review", "INPUT_HEAD_REF": head_ref,
@@ -1000,6 +1087,7 @@ def test_every_reader_of_the_evidence_sees_what_the_run_step_did() -> None:
     assert "nothing in it is validated" in ACTION["inputs"]["upload_artifact"]["description"]
     # Every file the Action's own steps write is removed before the CLI runs.
     before_cli = run["run"].split('"${SHIPGATE_BIN}/agents-shipgate" "${args[@]}"')[0]
+    assert before_cli.index("--check-output-directory") < before_cli.index("rm -f --")
     for artifact in ("attestation.json", "org-evidence-bundle.json", "host-grants.json",
                      "org-status.json", "check-annotations.json", "check-run-payload.json"):
         assert f'"${{OUTPUT_DIR}}/{artifact}"' in before_cli.split("rm -f --", 1)[1], artifact

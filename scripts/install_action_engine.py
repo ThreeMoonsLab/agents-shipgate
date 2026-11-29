@@ -253,6 +253,26 @@ def install_source(python: str) -> None:
          str(ACTION_ROOT))
 
 
+def _check_wheel_metadata(snapshot: Path, version: str) -> None:
+    """The captured wheel holds exactly one METADATA, naming this distribution and ``version``."""
+
+    with zipfile.ZipFile(snapshot) as archive:
+        names = archive.namelist()
+        expected = f"agents_shipgate-{version}.dist-info/METADATA"
+        metadata_names = [name for name in names if name.endswith(".dist-info/METADATA")]
+        if metadata_names != [expected] or len(names) != len(set(names)):
+            raise ValueError("Candidate wheel must have one matching distribution METADATA")
+        if archive.getinfo(expected).file_size > 1024 * 1024:
+            raise ValueError("Candidate wheel METADATA exceeds 1 MiB")
+        with archive.open(expected) as member:
+            raw_metadata = member.read(1024 * 1024 + 1)
+        if len(raw_metadata) > 1024 * 1024:
+            raise ValueError("Candidate wheel METADATA exceeds 1 MiB")
+        metadata = BytesParser().parsebytes(raw_metadata)
+        if metadata.get_all("Name") != ["agents-shipgate"] or metadata.get_all("Version") != [version]:
+            raise ValueError("Candidate wheel METADATA disagrees with its filename")
+
+
 def install_wheel(
     *,
     workspace: Path,
@@ -325,23 +345,7 @@ def install_wheel(
                 raise ValueError("The candidate wheel size changed during capture")
         if hashlib.sha256(snapshot.read_bytes()).hexdigest() != sha256:
             raise ValueError("Candidate wheel SHA-256 mismatch; nothing was installed")
-        with zipfile.ZipFile(snapshot) as archive:
-            names = archive.namelist()
-            expected = f"agents_shipgate-{match[1]}.dist-info/METADATA"
-            metadata_names = [name for name in names if name.endswith(".dist-info/METADATA")]
-            if metadata_names != [expected] or len(names) != len(set(names)):
-                raise ValueError("Candidate wheel must have one matching distribution METADATA")
-            if archive.getinfo(expected).file_size > 1024 * 1024:
-                raise ValueError("Candidate wheel METADATA exceeds 1 MiB")
-            with archive.open(expected) as member:
-                raw_metadata = member.read(1024 * 1024 + 1)
-            if len(raw_metadata) > 1024 * 1024:
-                raise ValueError("Candidate wheel METADATA exceeds 1 MiB")
-            metadata = BytesParser().parsebytes(raw_metadata)
-            if metadata.get_all("Name") != ["agents-shipgate"] or metadata.get_all("Version") != [
-                match[1]
-            ]:
-                raise ValueError("Candidate wheel METADATA disagrees with its filename")
+        _check_wheel_metadata(snapshot, match[1])
         python = prepare_environment() if prepare_environment is not None else sys.executable
         # Reinstall even when the runner already has the same version: its
         # bytes may be a different development build of that version.
