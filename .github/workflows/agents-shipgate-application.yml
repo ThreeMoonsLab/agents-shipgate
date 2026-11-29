@@ -6,9 +6,10 @@ name: Agents Shipgate Application Dogfood
 # working tree's application comparison together.
 #
 # Advisory: no comparison status fails the job (`application_fail_on` is left
-# empty); only a refusal does, which is the wiring breaking. The job is not a
-# required check, and its name is none of the ruleset's required contexts, so
-# it never decides whether a pull request can merge.
+# empty). Only a refusal or a failed install does, and either means the wiring
+# broke. The job is not a required check, and its name is none of the
+# ruleset's required contexts, so it never decides whether a pull request can
+# merge.
 on:
   pull_request:
     paths:
