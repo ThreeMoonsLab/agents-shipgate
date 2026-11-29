@@ -490,6 +490,8 @@ runs:
         if [ -n "${DIFF_FROM}" ]; then
           args+=(--diff-from "${DIFF_FROM}")
         fi
+        resolved_base_ref=""
+        resolved_head_ref=""
         if [ "${VERIFY_MODE}" = "verify" ]; then
           resolved_base_ref="${INPUT_BASE_REF}"
           if [ -z "${resolved_base_ref}" ] && [ "${DIFF_BASE}" = "target" ] && [ "${EVENT_NAME}" = "pull_request" ] && [ -n "${BASE_REF}" ]; then
@@ -498,23 +500,25 @@ runs:
           if [ -n "${resolved_base_ref}" ]; then
             args+=(--base "${resolved_base_ref}")
           fi
-          if [ -n "${INPUT_HEAD_REF}" ]; then
-            args+=(--head "${INPUT_HEAD_REF}")
-          elif [ -n "${EVALUATED_HEAD_SHA}" ]; then
-            args+=(--head "${EVALUATED_HEAD_SHA}")
+          resolved_head_ref="${INPUT_HEAD_REF:-${EVALUATED_HEAD_SHA}}"
+          if [ -n "${resolved_head_ref}" ]; then
+            args+=(--head "${resolved_head_ref}")
           fi
         fi
+        policy_pack_paths=()
         if [ -n "${POLICY_PACKS}" ]; then
           while IFS= read -r policy_pack; do
             [ -z "${policy_pack}" ] && continue
             args+=(--policy-pack "${policy_pack}")
+            policy_pack_paths+=("${policy_pack}")
           done < <(printf '%s\n' "${POLICY_PACKS}" | tr ',' '\n')
         fi
         if [ "${NO_PLUGINS}" = "true" ]; then
           args+=(--no-plugins)
         fi
         echo "execution_mode=manifest" >> "${GITHUB_OUTPUT}"
-        if ! "${SHIPGATE_PYTHON}" "${GITHUB_ACTION_PATH}/scripts/github_action_outputs.py" --check-output-directory; then
+        if ! "${SHIPGATE_PYTHON}" "${GITHUB_ACTION_PATH}/scripts/github_action_outputs.py" \
+          --check-output-directory "${resolved_base_ref}" "${resolved_head_ref}" "${policy_pack_paths[@]}"; then
           echo "exit_code=2" >> "${GITHUB_OUTPUT}"
           exit 0
         fi

@@ -21,6 +21,7 @@ import os
 import re
 import shutil
 import subprocess
+from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -166,35 +167,29 @@ class ActionRun:
             return self.outcomes.get(step_id, "")
         raise AssertionError(f"unsupported context {name!r}")
 
+    def _expression_operand(self, token: str, *, failed: bool) -> object:
+        if token in _STATUS:
+            return {"always()": True, "success()": not failed,
+                    "failure()": failed, "cancelled()": False}[token]
+        if token.startswith("'"):
+            return token[1:-1]
+        return self.lookup(token)
+
     def value(self, expression: str, *, failed: bool = False) -> object:
-        tokens = _tokens(expression)
-        position = 0
-
-        def peek() -> str | None:
-            return tokens[position] if position < len(tokens) else None
-
-        def take() -> str:
-            nonlocal position
-            position += 1
-            return tokens[position - 1]
+        tokens = deque(_tokens(expression))
 
         def primary() -> object:
-            token = take()
+            token = tokens.popleft()
             if token == "(":
                 inner = disjunction()
-                assert take() == ")"
+                assert tokens.popleft() == ")"
                 return inner
-            if token in _STATUS:
-                return {"always()": True, "success()": not failed,
-                        "failure()": failed, "cancelled()": False}[token]
-            if token.startswith("'"):
-                return token[1:-1]
-            return self.lookup(token)
+            return self._expression_operand(token, failed=failed)
 
         def comparison() -> object:
             left = primary()
-            while peek() in {"==", "!="}:
-                operator, right = take(), primary()
+            while tokens and tokens[0] in {"==", "!="}:
+                operator, right = tokens.popleft(), primary()
                 # The runner compares strings ignoring case.
                 equal = str(left).lower() == str(right).lower()
                 left = equal if operator == "==" else not equal
@@ -202,22 +197,22 @@ class ActionRun:
 
         def conjunction() -> object:
             left = comparison()
-            while peek() == "&&":
-                take()
+            while tokens and tokens[0] == "&&":
+                tokens.popleft()
                 right = comparison()
                 left = right if _truthy(left) else left
             return left
 
         def disjunction() -> object:
             left = conjunction()
-            while peek() == "||":
-                take()
+            while tokens and tokens[0] == "||":
+                tokens.popleft()
                 right = conjunction()
                 left = left if _truthy(left) else right
             return left
 
         result = disjunction()
-        assert position == len(tokens), expression
+        assert not tokens, expression
         return result
 
     def condition(self, step: dict[str, Any]) -> bool:
@@ -852,6 +847,69 @@ def test_a_refused_directory_is_untouched_by_every_action_step(
     assert {path: path.read_text(encoding="utf-8") for path in directory.iterdir()} == owned
     assert run.check_runs == []
     assert NO_RESULT_NOTE in run.pr_comments[0]["body"]
+
+
+def test_the_output_guard_checks_each_policy_pack_line(completed, tmp_path: Path) -> None:
+    run = completed(PASSED).copy_to(tmp_path)
+    report_inputs = run.workspace / "policy-inputs"
+    report_inputs.mkdir()
+    policy_pack = report_inputs / "attestation.json"
+    text = "This input is not an attestation.\n"
+    policy_pack.write_text(text, encoding="utf-8")
+
+    _rerun(
+        run, tmp_path / "rerun", output_dir=report_inputs.name,
+        policy_packs=f"base-policy.yml\n{policy_pack.relative_to(run.workspace).as_posix()}",
+    )
+
+    assert run.outputs["scan"] == {"execution_mode": "manifest", "exit_code": "2"}
+    assert "overlaps the policy pack input" in run.logs[RUN]
+    assert policy_pack.read_text(encoding="utf-8") == text
+
+
+@pytest.mark.parametrize("archive_head", [False, True], ids=["worktree", "archived-head"])
+def test_only_worktree_verify_guards_content_held_by_its_merge_base(
+    completed, tmp_path: Path, archive_head: bool,
+) -> None:
+    from agents_shipgate.core.errors import ConfigError
+    from scripts.github_action_outputs import _check_legacy_output_directory
+
+    run = completed(PASSED).copy_to(tmp_path)
+    report_inputs = run.workspace / "previous-reports"
+    report_inputs.mkdir()
+    file = report_inputs / "attestation.json"
+    text = "Previously tracked report.\n"
+    file.write_text(text, encoding="utf-8")
+    _git(run.workspace, "add", report_inputs.name)
+    _git(run.workspace, "commit", "-qm", "add old report")
+    base = _git(run.workspace, "rev-parse", "HEAD").strip()
+    _git(run.workspace, "rm", "-q", file.relative_to(run.workspace).as_posix())
+    _git(run.workspace, "commit", "-qm", "stop tracking report")
+    head = _git(run.workspace, "rev-parse", "HEAD").strip()
+    report_inputs.mkdir(exist_ok=True)
+    file.write_text(text, encoding="utf-8")
+    run.github["sha"] = head if archive_head else ""
+    run.github["event"]["pull_request"]["head"]["sha"] = head
+
+    if archive_head:
+        _check_legacy_output_directory(
+            run.workspace, Path(report_inputs.name), base_ref=base, head_ref=head, scan_only=False,
+        )
+    else:
+        with pytest.raises(ConfigError, match="holds tracked repository files"):
+            _check_legacy_output_directory(
+                run.workspace, Path(report_inputs.name), base_ref=base, head_ref="", scan_only=False,
+            )
+    _rerun(run, tmp_path / "rerun", output_dir=report_inputs.name, base_ref=base)
+
+    if archive_head:
+        assert run.outputs["scan"]["report_directory_ready"] == "true", run.logs[RUN]
+        assert run.outputs["scan"]["exit_code"] == "0", run.logs[RUN]
+        assert not file.exists()
+    else:
+        assert run.outputs["scan"] == {"execution_mode": "manifest", "exit_code": "2"}
+        assert "held committed repository files" in run.logs[RUN]
+        assert file.read_text(encoding="utf-8") == text
 
 
 def _malform_the_head(run: ActionRun) -> None:
