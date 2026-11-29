@@ -2886,7 +2886,10 @@ def _checked_audit(step: dict[str, Any], install: str) -> str | None:
     `bash -e {0}` and no `pipefail`, so `|| true`, `| tee log`, a later line or
     a step-level `shell:` would each let a failed audit pass. Exit 1
     (advisories) and exit 2 (incomplete) both fail the job, so the step also
-    carries no `if:` and no `continue-on-error`.
+    carries no `if:` and no `continue-on-error`. Nor does it carry an `env:` or
+    `working-directory:`: `RUNNER_TEMP` redirected elsewhere would leave the
+    evidence outside what the upload step collects. A step holds only its
+    `name` and its `run`.
     """
 
     script = str(step.get("run", ""))
@@ -2900,8 +2903,8 @@ def _checked_audit(step: dict[str, Any], install: str) -> str | None:
     subject = argv[argv.index("--subject") + 1]
     assert subject in AUDIT_SUBJECTS, (where, subject)
     assert argv == _expected_audit_argv(subject, install), (where, argv)
-    for key in ("shell", "if", "continue-on-error"):
-        assert key not in step, (where, key)
+    extra = sorted(set(step) - {"name", "run"})
+    assert not extra, f"audit step {where!r} may hold only `name` and `run`, not {extra}"
     return subject
 
 
@@ -2926,8 +2929,9 @@ def _audit_steps(workflow: str, job: str) -> dict[str, dict[str, Any]]:
 
 
 #: Edits to an audit step the check refuses. Most would let a failed audit
-#: pass; a redirect would only hide its output, and dropping
-#: `--check-installed` would stop comparing the pins with what ran.
+#: pass. A redirect would only hide its output, dropping `--check-installed`
+#: would stop comparing the pins with what ran, and an `env:` or
+#: `working-directory:` could move the evidence away from the upload.
 _FAIL_OPEN_AUDITS: tuple[tuple[str, Any], ...] = (
     ("or-true", lambda step: {**step, "run": step["run"] + " || true"}),
     ("tee", lambda step: {**step, "run": step["run"] + " | tee audit.log"}),
@@ -2941,6 +2945,8 @@ _FAIL_OPEN_AUDITS: tuple[tuple[str, Any], ...] = (
     ("shell", lambda step: {**step, "shell": "bash {0}"}),
     ("continue-on-error", lambda step: {**step, "continue-on-error": True}),
     ("if", lambda step: {**step, "if": "github.event_name == 'push'"}),
+    ("env", lambda step: {**step, "env": {"RUNNER_TEMP": "/tmp/not-uploaded"}}),
+    ("working-directory", lambda step: {**step, "working-directory": "docs"}),
 )
 
 
