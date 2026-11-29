@@ -1559,6 +1559,37 @@ def _caveats(
     return caveats
 
 
+def _settle_row(
+    kind: str,
+    uncertainty: dict[str, list[str]],
+    key: tuple[str, str, str],
+    before: dict[str, Any] | None,
+    after: dict[str, Any] | None,
+    base: Observations,
+    head: Observations,
+    target_moves: dict[str, str] | None,
+) -> tuple[str, dict[str, list[str]], list[dict[str, Any]]]:
+    """A row's ``change``, the reasons that withhold it, and its caveats (#1147).
+
+    A row that carries a difference and whose every reason is a whole-program
+    doubt (``application_caveats``) states ``kind`` and carries those reasons
+    as caveats; any other reason withholds it as ``not_established``.
+    """
+
+    # Only a row that carries a difference states it: two sides that read
+    # the same are no change, however their doubt is classed.
+    difference = before is None or after is None or _differs(before, after, target_moves)
+    if difference and only_caveats(
+        [reason for reasons in uncertainty.values() for reason in reasons],
+        {**base.reason_doubts(key), **head.reason_doubts(key)},
+    ):
+        # The list and the tool were read on both sides; what is not
+        # established is only what the rest of the program might do. The
+        # row states its change and carries those reasons (#1147, D1).
+        return kind, {}, _caveats(uncertainty, key, before, after, base, head)
+    return ("not_established" if uncertainty else kind), uncertainty, []
+
+
 def compare(
     base: Observations, head: Observations, *, target_moves: dict[str, str] | None = None
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
@@ -1698,21 +1729,7 @@ def compare(
                 if kept:
                     doubts = sorted(kept)
         candidate_change = kind
-        caveats: list[dict[str, Any]] = []
-        # Only a row that carries a difference states it: two sides that read
-        # the same are no change, however their doubt is classed.
-        difference = before is None or after is None or _differs(before, after, target_moves)
-        if difference and only_caveats(
-            [reason for reasons in uncertainty.values() for reason in reasons],
-            {**base.reason_doubts(key), **head.reason_doubts(key)},
-        ):
-            # The list and the tool were read on both sides; what is not
-            # established is only what the rest of the program might do. The
-            # row states its change and carries those reasons (#1147, D1).
-            caveats = _caveats(uncertainty, key, before, after, base, head)
-            uncertainty = {}
-        if uncertainty:
-            kind = "not_established"
+        kind, uncertainty, caveats = _settle_row(kind, uncertainty, key, before, after, base, head, target_moves)
         rows.append(
             {
                 "agent": key[1],
@@ -2639,8 +2656,7 @@ def _print_rows(payload: dict[str, Any], _one_line: Any) -> None:
         for side, reasons in row["uncertainty"].items():
             for reason in reasons:
                 typer.echo(f"  {side} uncertainty: {_one_line(reason)}")
-        for caveat in row.get("caveats", []):
-            typer.echo(f"  {caveat['side']} caveat: {_one_line(caveat['reason'])}")
+        _print_caveats(row, _one_line)
         typer.echo(f"  Review: {_one_line(row['review_question'])}")
     if not rows:
         typer.echo(
@@ -2653,6 +2669,13 @@ def _print_rows(payload: dict[str, Any], _one_line: Any) -> None:
     for side in ("base", "head"):
         for limit in payload[side]["limits"]:
             typer.echo(f"  {side} limit: {_one_line(limit)}")
+
+
+def _print_caveats(row: dict[str, Any], _one_line: Any) -> None:
+    """A stated row's caveats, after its withheld reasons (#1147)."""
+
+    for caveat in row.get("caveats", []):
+        typer.echo(f"  {caveat['side']} caveat: {_one_line(caveat['reason'])}")
 
 
 def _print_excluded_tests(payload: dict[str, Any], _one_line: Any) -> None:
