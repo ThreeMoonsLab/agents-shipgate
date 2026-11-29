@@ -44,7 +44,9 @@ VerifierHeadStatus = VerifierExecution
 # in full — why. This is an input-acquisition fact, never a verdict: an
 # unreadable diff says nothing about what the PR contains, so a consumer must
 # not read anything but ``complete`` as evidence that a PR is unrelated to
-# agent capabilities.
+# agent capabilities. A stop reason (``not_attempted``, ``manifest_removed``)
+# may name what the change did that stopped the read; it is still why the diff
+# was not read, never a verdict on the change.
 # ``unknown`` is reachable only through legacy normalization: a pre-v0.7
 # artifact recorded no input health at all, and saying so is the one honest
 # answer. Current emitters never produce it. Like every value other than

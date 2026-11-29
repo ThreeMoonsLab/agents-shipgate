@@ -793,19 +793,17 @@ def run_verify(
             return publish_unscanned(
                 base_ref=removal.base,
                 base_status="skipped" if removal.base is not None else "not_requested",
-                diff_status=VerifierDiffStatus(
-                    completeness="unavailable",
-                    # Typed since verifier 0.22 (#1071); 0.21 published
-                    # ``not_attempted`` and only this sentence said why.
-                    reason="manifest_removed",
-                    detail=(
-                        "verify stopped at the removed manifest; the rest of the "
-                        "change was not read."
-                    ),
-                    remediation=(
-                        "A human decides whether Shipgate may be removed. To "
-                        "verify the change instead, restore the manifest and rerun."
-                    ),
+                diff_status=_diff_status_artifact(
+                    DiffContext(
+                        completeness="unavailable",
+                        # Typed since verifier 0.22 (#1071); 0.21 published
+                        # ``not_attempted`` and only this sentence said why.
+                        reason="manifest_removed",
+                        detail=(
+                            "verify stopped at the removed manifest; the rest "
+                            "of the change was not read."
+                        ),
+                    )
                 ),
                 headline=headline,
                 action=HumanControlAction(kind="stop", why=headline),

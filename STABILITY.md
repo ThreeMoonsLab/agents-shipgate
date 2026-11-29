@@ -23,7 +23,8 @@ every published copy of the exit-code table is now one table (#1045). No
 command's exit code moves; `minimum_control_contract_version` stays `21`. See
 [the migration note](#exit-code-table-1045).
 
-Unreleased, verifier `0.22` and runtime contract v44: the no-base stop
+Unreleased, verifier `0.22`, runtime contract v43 extended in place: the
+no-base stop
 publishes `base_status: "base_unresolved"` and the manifest-removal stop
 `diff_status.reason: "manifest_removed"` (#1071). No route, permission or exit
 code moves, and a `0.21` verifier reads as it was published. See
@@ -387,7 +388,7 @@ the Action tag) for reproducible CI.
 
 <a id="verifier-typed-stops-1071"></a>
 
-## Migration Note: Unreleased — the no-base and manifest-removed stops are typed (verifier `0.22`, contract v44, #1071)
+## Migration Note: Unreleased — the no-base and manifest-removed stops are typed (verifier `0.22`, contract v43 extended in place, #1071)
 
 **What was wrong.** Verifier `0.21` shipped in 1.2.0 with closed enums, so the
 two fail-closed stops `verify` gained in 1.3.0
@@ -419,8 +420,6 @@ never reached a diff for any other cause publishes, and only the sentence in
   result's `verify_base_base_unresolved` diagnostic. None reads `detail`.
 - The PR comment's `Base diff:` line names `base_unresolved` for the no-base
   stop, and a no-base preview now prints that line too.
-- Runtime contract v44 advertises verifier `0.22`. It follows v43 (#1045) in
-  the same unreleased cycle because the contract names the verifier version.
 
 **Who must act.** A consumer that told the no-base stop apart by the
 `base_unresolved` prefix of `diff_status.detail` switches to
@@ -436,7 +435,9 @@ changes. `docs/verifier-schema.v0.21.json` keeps its bytes, and a `0.21`
 artifact reads as it was published: its no-base stop keeps `"ref_missing"`
 and its removal keeps `"not_attempted"`; the reader does not parse `detail` to
 upgrade either. A `0.21` or earlier artifact that claims either new value is
-refused. `minimum_control_contract_version` stays `21`.
+refused. The runtime contract stays v43, still unreleased, extended in place
+to advertise verifier `0.22`, and `minimum_control_contract_version` stays
+`21`.
 
 ---
 
