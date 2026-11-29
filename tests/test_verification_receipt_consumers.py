@@ -560,7 +560,11 @@ def test_a_legacy_label_without_that_versions_shape_owes_a_receipt(
 def test_current_output_under_a_legacy_label_owes_a_receipt(
     run: tuple[Path, Path], tmp_path: Path, legacy: str, keep: str
 ) -> None:
-    """Current output does not have a legacy shape, at whatever level (#1069)."""
+    """Current ``verify`` output under each ``0.1``-``0.4`` label owes a receipt in all three.
+
+    Either with the receipt-era identity fields removed, or with only the
+    top-level keys that version's schema names (#1069).
+    """
 
     repo, out = run
     (out / RECEIPT).unlink()
@@ -578,7 +582,7 @@ def test_current_output_under_a_legacy_label_owes_a_receipt(
         can_merge_without_human=True,
     )
     if keep == "label_top_level_only":
-        # Only nested structure is left to tell it apart.
+        # Every top-level key is one the label's schema names.
         assert set(verifier) <= set(named)
     assert has_legacy_verifier_shape(verifier, legacy) is False
     (out / "verifier.json").write_text(json.dumps(verifier, indent=2), encoding="utf-8")
@@ -836,19 +840,12 @@ def test_org_bundle_refuses_a_release_outcome_from_a_run_that_stated_none(tmp_pa
 # --- the predicate ----------------------------------------------------------
 
 
-_SUCCEEDED = {
-    "execution": "succeeded",
-    "head_status": "succeeded",
-    "decision": "blocked",
-    "merge_verdict": "blocked",
-    "can_merge_without_human": False,
-}
-
-
 @pytest.mark.parametrize(
     ("version", "expected"),
     [
         ("0.1", False),
+        ("0.2", False),
+        ("0.3", False),
         ("0.4", False),
         ("0.5", True),
         ("0.7", True),
@@ -863,12 +860,16 @@ _SUCCEEDED = {
 def test_the_predicate_names_only_the_versions_before_receipts(
     version: str | None, expected: bool
 ) -> None:
-    # A payload every legacy shape admits, so only the label differs.
-    payload = {key: _SUCCEEDED[key] for key in ("decision", "can_merge_without_human")}
-    assert all(has_legacy_verifier_shape(payload, legacy) for legacy in LEGACY_VERSIONS)
-    if version is not None:
-        payload["verifier_schema_version"] = version
-    assert requires_verification_receipt(payload) is expected
+    # Output a legacy build wrote, which states a pass: a legacy label reads its
+    # own version's output; every other label, or none, reads each version's.
+    written = [version] if version in VERIFIER_SCHEMA_VERSIONS_BEFORE_RECEIPTS else LEGACY_VERSIONS
+    for source in written:
+        payload = _legacy(source)
+        if version is None:
+            del payload["verifier_schema_version"]
+        else:
+            payload["verifier_schema_version"] = version
+        assert requires_verification_receipt(payload) is expected
 
 
 @pytest.mark.parametrize(
@@ -901,12 +902,11 @@ def test_the_predicate_reads_the_outcome_a_verifier_states(
 
 @pytest.mark.parametrize("field", RECEIPT_ERA_FIELDS)
 def test_a_legacy_label_on_a_receipt_era_payload_is_not_believed(field: str) -> None:
-    legacy = {"verifier_schema_version": "0.4", **_SUCCEEDED}
-    assert requires_verification_receipt(legacy) is False
-    # 0.3 and 0.4 wrote `control` and `execution`, so those stay legacy.
-    assert requires_verification_receipt({**legacy, "control": {"state": "complete"}}) is False
-    # A field only receipt-era output carries, even null, is never legacy.
-    assert requires_verification_receipt({**legacy, field: None}) is True
+    for written in LEGACY_VERSIONS:
+        legacy = _legacy(written)
+        assert requires_verification_receipt(legacy) is False
+        # A field only receipt-era output carries, even null, is never legacy.
+        assert requires_verification_receipt({**legacy, field: None}) is True
     # A relabelled run that states no outcome still owes nothing.
     assert requires_verification_receipt(
         {"verifier_schema_version": "0.4", "execution": "not_run", field: None}
@@ -1104,7 +1104,7 @@ def test_the_shape_check_agrees_with_jsonschema_on_the_frozen_shapes(label: str)
     assert readings[True] and readings[False]
 
 
-def test_the_shape_check_does_not_descend_into_open_objects() -> None:
+def test_the_shape_check_reads_a_deeply_nested_value() -> None:
     deep: dict = {}
     node = deep
     for _ in range(5000):
@@ -1128,8 +1128,12 @@ def test_the_shape_check_does_not_descend_into_open_objects() -> None:
 def test_a_report_beside_a_receipt_era_verifier_owes_a_receipt(
     version: str, report: dict | None, expected: bool
 ) -> None:
-    no_outcome = {"verifier_schema_version": version, "execution": "not_run"}
-    assert requires_verification_receipt(no_outcome, report_payload=report) is expected
+    if version in VERIFIER_SCHEMA_VERSIONS_BEFORE_RECEIPTS:
+        # Output that version's build wrote.
+        verifier = _legacy(version)
+    else:
+        verifier = {"verifier_schema_version": version, "execution": "not_run"}
+    assert requires_verification_receipt(verifier, report_payload=report) is expected
 
 
 _CONSUMERS = (

@@ -2206,19 +2206,17 @@ needs a human to approve it.
 **What changes.** `requires_verification_receipt`, the one predicate `attest`,
 `org bundle` and the Action's output step share, owes no receipt for a verifier
 labelled `0.1`–`0.4` only when the payload has the legacy shape for its labelled
-version. That shape is the version's published schema
-(`docs/verifier-schema.v0.1.json` to `v0.4.json`) reduced to what decides
-structure: every object the schema closes holds only keys the schema names,
-and every value has a JSON type the schema allows where it sits. Value rules
-(`const`, `enum`, `required`, patterns, conditional blocks) are not part of the
-shape. Any other payload with one of those labels is read as receipt-era: it
-owes a receipt whenever it states an outcome, as every newer version does.
-This tightens the legacy rule of the
+version, read from that version's published schema
+(`docs/verifier-schema.v0.1.json` to `v0.4.json`): every object the schema
+closes holds only keys the schema names, and every value has a JSON type the
+schema allows where it sits. Any other payload with one of those labels is
+read as receipt-era: it owes a receipt whenever it states an outcome, as every
+newer version does. This narrows the legacy rule of the
 [1.3.0 receipt predicate note](#receipt-predicate-1022). The wheel does not
-carry `docs/`, so the reduced shapes are frozen in
-`agents_shipgate.schemas.legacy_verifier_shapes`; a test reduces each
-published, sha256-pinned schema again and requires the frozen shape to equal
-it.
+carry `docs/`, so the shapes are frozen in
+`agents_shipgate.schemas.legacy_verifier_shapes`; a test derives each one
+again from its published, sha256-pinned schema and requires the frozen shape
+to equal it.
 
 **What does not change.** `verifier.json` as the `0.1`–`0.4` builds wrote it
 still owes no receipt. Verifier `0.1` was written by releases `0.11.0` through

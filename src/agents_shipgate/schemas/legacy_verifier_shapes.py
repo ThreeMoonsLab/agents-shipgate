@@ -9,15 +9,15 @@ the schema closes holds only keys the schema names. Any other payload carrying
 one of those labels is read as receipt-era.
 
 Each shape is a published schema, ``docs/verifier-schema.v0.1.json`` to
-``docs/verifier-schema.v0.4.json``, reduced to the keywords that decide a
-shape: ``type``, ``properties``, ``additionalProperties``, ``items``,
-``anyOf`` (``oneOf`` is read as ``anyOf``) and ``$ref``. Value rules
-(``const``, ``enum``, ``required``, patterns and the conditional ``allOf``
-blocks) are not part of a shape. The wheel does not carry ``docs/``, so the
-reduced shapes are frozen here. Those schema files are pinned by sha256 in
-``scripts/published_schema_pins.json``, and
-``tests/test_verification_receipt_consumers.py`` reduces each one again and
-requires the result to equal the shape frozen here.
+``docs/verifier-schema.v0.4.json``, reduced to the keywords that say which
+keys an object may hold and which JSON types a value may have: ``type``,
+``properties``, ``additionalProperties``, ``items``, ``anyOf``, ``oneOf``
+and ``$ref``. The wheel does not carry ``docs/``, so the reduced shapes are
+frozen here. Those schema files are pinned by sha256 in
+``scripts/published_schema_pins.json``. ``_shape_of`` in
+``tests/test_verification_receipt_consumers.py`` reduces each one again, and
+``test_the_frozen_legacy_shapes_are_the_published_schemas`` requires the
+result to equal the shape frozen here.
 
 This module imports only the standard library, because the GitHub Action's
 output step imports the predicate that reads it.
@@ -81,7 +81,10 @@ def _conforms(value: Any, node: Any, defs: Mapping[str, Any]) -> bool:
     return True
 
 
-# --- the frozen shapes, generated from the published schemas -----------------
+# --- the frozen shapes -------------------------------------------------------
+# Each published schema as ``_shape_of`` in
+# tests/test_verification_receipt_consumers.py reduces it;
+# ``test_the_frozen_legacy_shapes_are_the_published_schemas`` pins the two equal.
 
 
 _V0_1_DEFS: dict[str, Any] = {
