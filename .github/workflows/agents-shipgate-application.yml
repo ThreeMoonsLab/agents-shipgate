@@ -1,0 +1,52 @@
+name: Agents Shipgate Application Dogfood
+
+# Runs this checkout's Action (`uses: ./`) in application mode on one SDK
+# sample (#915). With `shipgate_version` empty the Action installs the engine
+# from this same checkout, so a run exercises the Action's wiring and the
+# working tree's application comparison together.
+#
+# Advisory: no comparison status fails the job (`application_fail_on` is left
+# empty); only a refusal does, which is the wiring breaking. The job is not a
+# required check, and its name is none of the ruleset's required contexts, so
+# it never decides whether a pull request can merge.
+on:
+  pull_request:
+    paths:
+      - "samples/**"
+      - "action.yml"
+      - "scripts/github_action_application.py"
+      - "scripts/install_action_engine.py"
+      - "constraints/action-runtime.txt"
+      - "constraints/build-backend.txt"
+      - ".github/workflows/agents-shipgate-application.yml"
+
+permissions:
+  contents: read
+
+# A new push to a pull request cancels the run for its previous head; every
+# other run is alone in a group named by its run id (#1050).
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  application-sample:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      # Full history: the comparison reads the pull request's base and head
+      # commits from local objects, and the Action never fetches.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: ./
+        with:
+          application: "true"
+          application_scope: samples/openai_agents_sdk_agent
+          # The review goes to the job summary and the
+          # agents-shipgate-application-review artifact; a PR comment would
+          # need `pull-requests: write`.
+          pr_comment: "false"
+          upload_artifact: "true"
