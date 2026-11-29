@@ -1,4 +1,4 @@
-"""Regenerate the JSON-Schema and check-catalog files under docs/.
+"""Regenerate the JSON Schemas, schema index and check catalog under docs/.
 
 Run from the repo root:
 
@@ -49,6 +49,12 @@ Writes / verifies:
                                 (from agents_shipgate.schemas.org_evidence_bundle.
                                  OrgEvidenceBundleArtifactV1)
 - docs/registry-schema.v0.6.json
+- docs/control-map-schema.v0.1.json
+                                (from agents_shipgate.schemas.control_evidence.
+                                 ControlMapV1)
+- docs/control-evidence-schema.v0.1.json
+                                (from agents_shipgate.schemas.control_evidence.
+                                 ControlEvidenceV1)
                                 (from agents_shipgate.schemas.registry.
                                  RegistryQueryResultV1)
 - docs/host-grants-inventory-schema.v0.10.json
@@ -1571,7 +1577,10 @@ def build_checks_catalog() -> tuple[Path, str]:
         ),
         "title": "Agents Shipgate Check Catalog",
         "description": (
-            "Machine-readable catalog of built-in checks. Generated from "
+            "Machine-readable catalog of built-in check IDs. Each entry's "
+            "lifecycle says whether it is an active check, a deprecated one "
+            "that emits no new findings, or a projection ID that labels a PR "
+            "annotation or SARIF row and is never a finding. Generated from "
             "agents_shipgate.checks.registry.check_catalog(). Do not edit by hand."
         ),
         "checks": [check.model_dump(mode="json") for check in check_catalog(plugins_enabled=False)],
@@ -2962,6 +2971,60 @@ def build_registry_schema() -> tuple[Path, str]:
     return target, _canonical_json(schema)
 
 
+def build_control_map_schema() -> tuple[Path, str]:
+    """Generate the control-map input schema (docs/control-maps/*.yaml)."""
+
+    from agents_shipgate.schemas.control_evidence import (
+        CONTROL_MAP_SCHEMA_VERSION,
+        ControlMapV1,
+    )
+
+    schema = ControlMapV1.model_json_schema()
+    schema["$id"] = (
+        "https://raw.githubusercontent.com/ThreeMoonsLab/agents-shipgate/"
+        f"main/docs/control-map-schema.v{CONTROL_MAP_SCHEMA_VERSION}.json"
+    )
+    schema["$schema"] = "https://json-schema.org/draft/2020-12/schema"
+    schema["title"] = f"Agents Shipgate Control Map v{CONTROL_MAP_SCHEMA_VERSION}"
+    schema["description"] = (
+        "JSON Schema for a control map read by agents-shipgate registry report "
+        "--control-map: per evidence item of a framework, which registry row "
+        "kinds bear on it and which of the engine's gap rules apply. A map "
+        "arranges evidence; it judges no control."
+    )
+    target = DOCS / f"control-map-schema.v{CONTROL_MAP_SCHEMA_VERSION}.json"
+    return target, _canonical_json(schema)
+
+
+def build_control_evidence_schema() -> tuple[Path, str]:
+    """Generate the control-evidence extract schema."""
+
+    from agents_shipgate.schemas.control_evidence import (
+        CONTROL_EVIDENCE_SCHEMA_VERSION,
+        ControlEvidenceV1,
+    )
+
+    schema = ControlEvidenceV1.model_json_schema()
+    schema["$id"] = (
+        "https://raw.githubusercontent.com/ThreeMoonsLab/agents-shipgate/"
+        f"main/docs/control-evidence-schema.v{CONTROL_EVIDENCE_SCHEMA_VERSION}.json"
+    )
+    schema["$schema"] = "https://json-schema.org/draft/2020-12/schema"
+    schema["title"] = (
+        f"Agents Shipgate Control Evidence v{CONTROL_EVIDENCE_SCHEMA_VERSION}"
+    )
+    schema["description"] = (
+        "JSON Schema for control-evidence.json, written by agents-shipgate "
+        "registry report --control-map: for one audit window, the registry rows "
+        "cited per evidence item, their counts, and every gap the map's rules "
+        "find, with the extract that recomputes them. It states rows, counts and "
+        "gaps and judges no control; release_decision.decision remains the only "
+        "release gate."
+    )
+    target = DOCS / f"control-evidence-schema.v{CONTROL_EVIDENCE_SCHEMA_VERSION}.json"
+    return target, _canonical_json(schema)
+
+
 def build_org_evidence_bundle_schema() -> tuple[Path, str]:
     """Generate the organization evidence bundle schema."""
 
@@ -3525,6 +3588,8 @@ BUILDERS: tuple[tuple[str, Callable[[], tuple[Path, str]]], ...] = (
     ("org_governance", build_org_governance_schema),
     ("org_evidence_bundle", build_org_evidence_bundle_schema),
     ("registry", build_registry_schema),
+    ("control_map", build_control_map_schema),
+    ("control_evidence", build_control_evidence_schema),
     ("host_grants_inventory", build_host_grants_inventory_schema),
     ("host_grants_baseline", build_host_grants_baseline_schema),
     ("host_grants_drift", build_host_grants_drift_schema),
@@ -3535,6 +3600,80 @@ BUILDERS: tuple[tuple[str, Callable[[], tuple[Path, str]]], ...] = (
     ("determinism_boundary_matrix", build_determinism_boundary_matrix),
     ("determinism_boundary_page", build_determinism_boundary_page),
 )
+
+
+_SCHEMA_INDEX_TOPICS = {
+    "manifest": ("`init --write`", "manifest-v0.1.md"),
+    "report": ("`scan` and `verify`", "report-1-0-contract.md"),
+    "policy_pack": ("Policy input to `scan` and `verify`", "policy-packs.md"),
+    "packet": ("`scan` and `verify` evidence packets", "agent-contract-current.md"),
+    "verifier": ("`verify --json`", "verification-reproducibility.md"),
+    "verify_run": ("`verify`", "verification-reproducibility.md"),
+    "verification_plan": ("`verification prepare`", "verification-reproducibility.md"),
+    "verification_unit_result": ("`verification worker`", "verification-reproducibility.md"),
+    "verification_artifact_manifest": ("`verification assemble`", "verification-reproducibility.md"),
+    "verification_receipt": ("`verify` and `verification assemble`", "verification-reproducibility.md"),
+    "current_control": ("`scan` and `verify`", "agent-contract-current.md"),
+    "agent_control_envelope": ("`agent control`, `check`, `verify` and setup commands", "agent-contract-current.md"),
+    "human_authorization": ("`authorization request` and external signers", "verification-reproducibility.md"),
+    "human_review_request": ("`verify`", "human-review-request.md"),
+    "human_review_decision": ("External signers and the review evaluator", "human-review-decision.md"),
+    "agent_handoff": ("`verify` and `verification assemble`", "agent-contract-current.md"),
+    "agent_result": ("Local and MCP control tools", "mcp-server.md"),
+    "agent_boundary_result": ("`check --format agent-boundary-json`", "host-boundary-support.md"),
+    "preflight": ("`preflight --json`", "agent-contract-current.md"),
+    "capability_lock": ("`verify` and `capability export`", "capability-standard.md"),
+    "capability_lock_diff": ("`verify` and `capability diff`", "capability-standard.md"),
+    "capability_payload": ("Capability state and delta exports", "capability-payload.md"),
+    "capability_delta_attestation": ("Capability delta export", "capability-delta-attestation.md"),
+    "capability_payload_v2": ("Capability state and delta exports with definition digests", "capability-payload.md"),
+    "capability_delta_attestation_v2": ("Capability delta export with definition digests", "capability-delta-attestation.md"),
+    "attestation": ("`attest`", "verification-reproducibility.md"),
+    "org_governance": ("`org status --json`", "organization.md"),
+    "org_evidence_bundle": ("`org bundle --json`", "organization.md"),
+    "registry": ("`registry query --json`", "post-approval-monitoring.md"),
+    "control_map": ("Mapping input to `registry report --control-map`", "control-evidence.md"),
+    "control_evidence": ("`registry report --control-map`", "control-evidence.md"),
+    "host_grants_inventory": ("`audit --host --json`", "host-boundary-support.md"),
+    "host_grants_baseline": ("`audit --host --save-baseline`", "host-boundary-support.md"),
+    "host_grants_drift": ("`audit --host --drift --json`", "host-boundary-support.md"),
+    "openshell_native_trust": ("OpenShell proof configuration input to `verify`", "openshell-support.md"),
+    "openshell_native_evidence": ("Native OpenShell prover output", "openshell-support.md"),
+    "governance_benchmark_catalog": ("Governance benchmark input", "governance-benchmark.md"),
+    "governance_benchmark_result": ("Governance benchmark result", "governance-benchmark.md"),
+}
+_SCHEMA_VERSION_SUFFIX = re.compile(r"[.-](v\d+(?:\.\d+)*)\.json$")
+
+
+def build_schema_index(outputs: list[tuple[str, tuple[Path, str]]]) -> tuple[Path, str]:
+    """Index the schemas generated by this checkout."""
+    rows = []
+    for name, (path, content) in outputs:
+        if name != "manifest" and not is_schema_document(path.name):
+            continue
+        version = _SCHEMA_VERSION_SUFFIX.search(path.name)
+        if version is None or name not in _SCHEMA_INDEX_TOPICS:
+            raise ValueError(f"Add schema index metadata for {name} ({path.name}).")
+        usage, guide = _SCHEMA_INDEX_TOPICS[name]
+        title = json.loads(content)["title"].removeprefix("Agents Shipgate ")
+        title = re.sub(r" v\d+(?:\.\d+)*$", "", title)
+        rows.append((title, f"| {title} | [`{version[1]}`]({path.name}) | {usage} | [Guide]({guide}) |"))
+    lines = [
+        "# JSON Schema index",
+        "",
+        "<!-- Generated by scripts/generate_schemas.py. -->",
+        "",
+        "Find the schema for an artifact produced or read by this checkout. Use the",
+        "version declared by the artifact when validating output from an earlier",
+        "release. See [historical references](INDEX.md#reference) and the",
+        "[stability contract and migration notes](../STABILITY.md).",
+        "",
+        "| Contract | Schema | Producer or input | Documentation |",
+        "| --- | --- | --- | --- |",
+        *(line for _title, line in sorted(rows, key=lambda row: row[0].casefold())),
+        "",
+    ]
+    return DOCS / "schemas.md", "\n".join(lines)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -3569,7 +3708,10 @@ def main(argv: list[str] | None = None) -> int:
 
     from agents_shipgate import __version__
 
-    outputs = [builder() for _name, builder in BUILDERS]
+    built = [(name, builder()) for name, builder in BUILDERS]
+    outputs = [output for _name, output in built]
+    if built:
+        outputs.append(build_schema_index(built))
     pins = load_schema_pins()
     tags = read_release_tags()
     if tags is None:
