@@ -2340,6 +2340,42 @@ needs a human to approve it.
 
 ---
 
+<a id="legacy-verifier-shape-1069"></a>
+
+## Migration Note: Unreleased — a legacy verifier label is honoured only on that version's shape (#1069)
+
+**What changes.** `requires_verification_receipt`, the one predicate `attest`,
+`org bundle` and the Action's output step share, owes no receipt for a verifier
+labelled `0.1`–`0.4` only when the payload has the legacy shape for its labelled
+version, read from that version's published schema
+(`docs/verifier-schema.v0.1.json` to `v0.4.json`): every object the schema
+closes holds only keys the schema names, and every value has a JSON type the
+schema allows where it sits. Any other payload with one of those labels is
+read as receipt-era: it owes a receipt whenever it states an outcome, as every
+newer version does. This narrows the legacy rule of the
+[1.3.0 receipt predicate note](#receipt-predicate-1022). The wheel does not
+carry `docs/`, so the shapes are frozen in
+`agents_shipgate.schemas.legacy_verifier_shapes`; a test derives each one
+again from its published, sha256-pinned schema and requires the frozen shape
+to equal it.
+
+**What does not change.** `verifier.json` as the `0.1`–`0.4` builds wrote it
+still owes no receipt. Verifier `0.1` was written by releases `0.11.0` through
+`0.15.0`; `0.2`–`0.4` only by unreleased `main` between 2026-07-10 and
+2026-07-14. Output from every commit that changed one of those four published
+schemas, and from each of those releases, has its version's shape, and
+`tests/fixtures/legacy_verifier/` keeps one such `verifier.json` per version.
+A run that states no outcome still owes none. No schema version, check ID, exit
+code or runtime contract version changes.
+
+**Who must act.** Nobody using `verifier.json` as `verify` wrote it. A pipeline
+that edits a `0.1`–`0.4` `verifier.json` after `verify`, or builds one by hand,
+so that it no longer has that version's published shape, now gets exit `3`
+from `attest` and `org bundle` and a failed Action output step when no receipt
+sits beside it: keep the verify output as written.
+
+---
+
 <a id="receipt-predicate-1022"></a>
 
 ## Migration Note: 1.3.0 — `attest`, `org bundle` and the Action validate the verification receipt (#1022)
