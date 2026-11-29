@@ -27,6 +27,7 @@ Not established: 176 rows share 10 causes.
   - OpenAI Agents SDK agent 'orion' at api_main.py:828 binds unresolved tool 'add_known_issue_tool': it resolves to 'add_known_issue' at tools/post_release_maintenance_tools.py:15, which is not decorated with the SDK's @function_tool. [155 similar; 176 rows, base/head]
   - and 6 more causes (see --json summary.causes)
   Review: Resolve the named causes before treating the 176 candidate changes as changes.
+Also not read, and not tied to a row above: 20 limits on no single agent; first: OpenAI Agents SDK tool decorator at tools/portfolio_demo_tools.py:114 has an ambiguous import or rebinding. Use an explicit, unconditional SDK import and keep the decorator name bound to it.
 Detail: 234 rows are not printed here. `--json` carries every row, gap and reach limit, and the findings above name the rows they summarize.
 Test files not read as the application (7): tests/test_api_authentication.py, tests/test_approval_transactions.py, tests/test_browser_research_security.py, tests/test_capability_gateway.py, tests/test_tracked_artifacts.py, and 2 more
 This comparison is advisory evidence and supplies no release verdict or merge permission.
