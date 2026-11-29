@@ -376,7 +376,7 @@
     "4": "other or internal error",
     "5": "requested write refused; nothing written",
     "6": "baseline integrity failure",
-    "20": "gate failure: a fail_on match in either CI mode, a strict-mode condition, or an opt-in governance gate"
+    "20": "gate failure: a fail_on match in either CI mode, a strict-mode condition, a fixture that differs from its golden or recorded expectation, or an opt-in gate flag or governance gate"
   },
   "mcp_tools": [
     "shipgate.check",

@@ -89,10 +89,13 @@ EXIT_CODES: tuple[ExitCode, ...] = (
             "a check id or fingerprint is unknown, or a patch is malformed "
             "(`config_error`, `config_already_exists`, `unknown_check_id`, "
             "`unknown_fingerprint`, `malformed_patch`), or a partial clone is "
-            "missing the objects `diff` needs (`objects_missing`). Three "
-            "commands also exit `2`, where the others exit `3`, on an input file "
-            "they cannot read: `evidence-packet --from` (an invalid one too), "
-            "`mcp audit --diff` and `trigger --changed-files`/`--diff`."
+            "missing the objects `diff` needs (`objects_missing`). Some commands "
+            "also exit `2` instead of `3` on an input file they cannot read, "
+            "among them `apply-patches --from`, `evidence-packet --from` (an "
+            "invalid one too), `init --agent-instructions-kit`, `mcp audit "
+            "--diff`, `preflight --host-baseline`, `registry report --control-map`, "
+            "`scan --changed-files` and `trigger --changed-files`/`--diff`/"
+            "`--detect-json`."
         ),
         agent_mode_error="config_error",
         agent_mode_message="The command rejected its arguments or configuration.",
@@ -171,16 +174,18 @@ EXIT_CODES: tuple[ExitCode, ...] = (
         label="gate failure",
         policy=(
             "gate failure: a fail_on match in either CI mode, a strict-mode "
-            "condition, or an opt-in governance gate"
+            "condition, a fixture that differs from its golden or recorded "
+            "expectation, or an opt-in gate flag or governance gate"
         ),
         summary=(
             "Gate failure: a blocker or finding matched `fail_on` (either mode), or "
             "strict mode saw a `blocked` or `insufficient_evidence` decision, a "
             "semantic, binding or policy evidence gap, or a `blocks_release` "
             "finding; elsewhere, `skill lint`/`security`/`review` on a `fail_on` "
-            "match, `fixture verify` on a changed fixture summary, `org status` on "
-            "a governance violation, and an opt-in gate flag such as `audit --host "
-            "--drift --fail-on-drift` that found a violation"
+            "match, `fixture verify` or `fixture run` on a fixture that differs "
+            "from its golden or recorded expectation, `org status` on a governance "
+            "violation, and an opt-in gate flag such as `audit --host --drift "
+            "--fail-on-drift` that found a violation"
         ),
         detail=(
             "Gate failure. `scan` and `verify` exit `20` when either holds. "
@@ -203,7 +208,9 @@ EXIT_CODES: tuple[ExitCode, ...] = (
             "declares strict. An active finding is unsuppressed, carries no "
             "`support` or a `support` with `policy_eligible: true`, and, when a "
             "baseline is loaded, is not baseline-matched. `fixture run` exits with "
-            "the code of the `scan` or `verify` it runs. Other commands exit `20` "
+            "the code of the `scan` or `verify` it runs, and `20` when a replay "
+            "fixture's verifier result differs from the one it records; `fixture "
+            "verify` on a replay fixture does the same. Other commands exit `20` "
             "only on their own conditions: `skill lint`, `skill security` and "
             "`skill review` when an unsuppressed finding has a severity in their "
             "`fail_on` (`--fail-on`, else the skill config's `policy.fail_on`, "
@@ -213,10 +220,13 @@ EXIT_CODES: tuple[ExitCode, ...] = (
             "governance gate, when it reports a violation; and an opt-in gate "
             "flag, without which its command is advisory and exits `0`: "
             "`baseline status --require-owner`/`--require-expiry`/"
-            "`--max-age-days` on a violation and `audit --host --drift "
-            "--fail-on-drift` on host-grant drift (both v0.13+), `registry report "
-            "--fail-on-bypass` when it lists a bypass row, and `registry verify "
-            "--fail-on-issue` when the registry has an issue."
+            "`--max-age-days` on a violation, `audit --host --drift "
+            "--fail-on-drift` on host-grant drift or a baseline it cannot compare "
+            "(both v0.13+), `registry report --fail-on-bypass` when it lists a "
+            "bypass row, `registry report --drift --fail-on-drift` when a recorded "
+            "comparison found drift or could not compare or the monitoring has a "
+            "gap, and `registry verify --fail-on-issue` when the registry has an "
+            "issue."
         ),
     ),
 )

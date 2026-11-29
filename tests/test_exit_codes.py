@@ -10,11 +10,15 @@ three things against it:
    ``cli.agent_mode``'s error table. A new hand-written ``| Code | Meaning |``
    table anywhere in the repository fails too.
 2. **Every exit code the CLI raises is in it.** An AST walk of
-   ``src/agents_shipgate/cli`` collects each ``typer.Exit`` / ``SystemExit`` /
-   ``sys.exit`` argument and each ``exit_code=`` argument, and resolves a name
-   through constants, local assignments, parameters and the functions that
-   return it. A value it cannot resolve statically must be listed, with where
-   the value comes from, in ``DYNAMIC_EXIT_SITES``.
+   ``src/agents_shipgate/cli`` collects the code of every call that ends the
+   process, however it is spelled (``typer.Exit``, ``SystemExit``, any
+   ``.exit``/``._exit``, the ``exit``/``quit`` builtins, import aliases), of
+   every raised Click exception, and of every ``exit_code=`` argument. It
+   resolves each through constants, local assignments, parameters and the
+   functions that return it, and checks every value it reads; a part it
+   cannot read is a leaf, pinned with where its value comes from in
+   ``DYNAMIC_EXIT_SITES``. Every scope that can exit ``20`` must be named in
+   STABILITY's row ``20`` (``EXIT_20_SCOPES``).
 3. **STABILITY's exit-``20`` rule is the one ``ci/exit_policy.py`` applies.** A
    truth table over CI mode, ``fail_on``, decision, evidence gaps and finding
    kind is run through ``exit_code_for_report``, and each case's expected exit
@@ -25,11 +29,13 @@ three things against it:
 from __future__ import annotations
 
 import ast
+import functools
 import importlib
 import itertools
 import json
 import re
 import subprocess
+import textwrap
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -117,10 +123,9 @@ def test_well_known_maps_are_the_table() -> None:
 
 def test_error_catalog_is_the_table() -> None:
     catalog = json.loads(_read("docs/errors.json"))
-    assert catalog["exit_codes"] == {
-        str(row.code): row.detail.replace("**", "") for row in EXIT_CODES
-    }
-    kinds = {entry["id"]: entry["exit_code"] for entry in catalog["errors"]}
+    assert catalog["exit_codes"] == exit_codes.error_catalog_exit_codes()
+    assert catalog["exit_codes"] == {str(row.code): row.detail.replace("**", "") for row in EXIT_CODES}
+    kinds ={entry["id"]: entry["exit_code"] for entry in catalog["errors"]}
     for entry in catalog["errors"]:
         assert entry["exit_code"] in exit_codes.contract_codes(), entry["id"]
     for row in EXIT_CODES:
@@ -141,6 +146,36 @@ def test_markdown_table_is_the_table(rel: str) -> None:
     assert text.count("| Code | Meaning |") == 1, rel
 
 
+def _has_exit_code_table(text: str) -> bool:
+    """Whether a Markdown table in ``text`` has rows keyed ``0``, ``2`` and ``20``.
+
+    Read by its first column, whatever the header says, so a copy headed
+    ``| Exit | Meaning |`` or with bare numbers is found too. A numbered list
+    starts at 1, so it does not have a ``0`` row.
+    """
+
+    block: list[str] = []
+    for line in [*text.splitlines(), ""]:
+        if line.lstrip().startswith("|"):
+            block.append(line)
+            continue
+        keys = {
+            cells[1].strip().strip("`").strip()
+            for row in block
+            if len(cells := row.split("|")) > 2
+        }
+        if {"0", "2", "20"} <= keys:
+            return True
+        block = []
+    return False
+
+
+def test_the_table_detector_reads_the_first_column() -> None:
+    assert _has_exit_code_table("| Exit | What |\n|---|---|\n| 0 | ok |\n| 2 | bad |\n| 20 | gate |")
+    assert _has_exit_code_table(exit_codes.markdown_table("summary"))
+    assert not _has_exit_code_table("| Step | Rule |\n|---|---|\n| 1 | a |\n| 2 | b |\n| 20 | c |")
+
+
 def test_no_other_file_writes_out_an_exit_code_table() -> None:
     """A new hand-written copy is the drift this table exists to stop."""
 
@@ -157,7 +192,7 @@ def test_no_other_file_writes_out_an_exit_code_table() -> None:
         for rel in listed.stdout.decode("utf-8").split("\0")
         if rel
         and (REPO_ROOT / rel).is_file()
-        and "| Code | Meaning |" in (REPO_ROOT / rel).read_text(encoding="utf-8", errors="replace")
+        and _has_exit_code_table((REPO_ROOT / rel).read_text(encoding="utf-8", errors="replace"))
     }
     # llms-full.txt is generated from AGENTS.md by scripts/build-llms-full.py.
     assert tables == {*MARKDOWN_TABLES, "llms-full.txt"}
@@ -226,29 +261,82 @@ class ExitSite:
     expression: str
 
 
-class Unresolved(Exception):
-    pass
+@dataclass(frozen=True)
+class Resolution:
+    """The codes an expression can take, and each part the walk cannot read.
+
+    A part the walk cannot read is a *leaf*: it adds no code, and the other
+    branches of the expression are still resolved and checked, so a literal
+    beside a dynamic value is never hidden by it.
+    """
+
+    values: frozenset[int] = frozenset()
+    leaves: frozenset[str] = frozenset()
+
+    def __or__(self, other: Resolution) -> Resolution:
+        return Resolution(self.values | other.values, self.leaves | other.leaves)
 
 
-_INIT_APPLY_RESULT = (
-    "`init` exits with the larger of `manifest_exit` (the literals 0 and 2 in "
-    "the same function, which the walk resolves) and `ApplyResult.exit_code` "
-    "from `cli/discovery/agent_instructions/apply.py`, a property returning "
-    "the largest `exit_contribution` of its targets: 2 for a skipped target, "
-    "else 0. Both are table codes."
+_NOTHING = Resolution()
+
+
+def _codes(*values: int) -> Resolution:
+    return Resolution(frozenset(values))
+
+
+def _leaf(text: str) -> Resolution:
+    return Resolution(leaves=frozenset({text}))
+
+
+def _union(resolutions) -> Resolution:
+    result = _NOTHING
+    for resolution in resolutions:
+        result = result | resolution
+    return result
+
+
+@dataclass(frozen=True)
+class DynamicSite:
+    """An exit-code site with leaves the walk cannot read, and why each is fine.
+
+    ``leaves`` is pinned exactly: a new dynamic leaf at the site fails, and so
+    does one that went away. Every value the walk *can* read at the site is
+    still checked against the table.
+    """
+
+    leaves: frozenset[str]
+    reason: str
+
+
+_INIT_APPLY_RESULT = DynamicSite(
+    leaves=frozenset({"attribute: ai_result.exit_code"}),
+    reason=(
+        "`ApplyResult.exit_code` (cli/discovery/agent_instructions/apply.py), "
+        "the largest `exit_contribution` of the agent-instruction targets `init` "
+        "wrote: 2 for a skipped target, else 0. "
+        "`test_init_apply_result_exit_code_is_zero_or_two` holds that claim."
+    ),
 )
+_ROOT_SEAM_LEAVES = frozenset({"attribute: exc.code", "call: run(*args, **kwargs)"})
 _ROOT_SEAM = (
-    "The root error seam forwards the code a command already exited with, "
-    "and `_emit_cli_exit_error` returns before emitting unless that code is a "
-    "key of `_CLI_ERROR_EXITS`, which is projected from the table "
-    "(`test_agent_mode_error_table_is_the_table`). Every code a command can "
-    "exit with is a site of this walk."
+    "The root error seam forwards the code a command already exited with: "
+    "`SystemExit.code`, or the return value of a non-standalone Click run. "
+    "`_emit_cli_exit_error` emits nothing unless that code is a key of "
+    "`_CLI_ERROR_EXITS`, which is the table's projection "
+    "(`test_root_seam_reports_only_handled_error_codes`)."
 )
-#: Exit-code expressions under ``cli/`` that no static rule resolves, keyed by
-#: file, enclosing function and expression, each with where the value comes
-#: from and why it is a table code. A new unresolved site fails until it is
-#: listed here; a listed site that no longer exists fails as stale.
-DYNAMIC_EXIT_SITES: dict[ExitSite, str] = {
+_STORED_HEAD_EXIT = (
+    "`VerifierArtifact.head_exit_code`, a reported field, not this process's "
+    "exit. A verifier built in this process writes it only through "
+    "`head_exit_code=` keywords, which are sites of this walk; one read back "
+    "from a `verifier.json` on disk carries whatever int the file holds, and "
+    "the model narrows it no further."
+)
+#: Exit-code sites under ``cli/`` with leaves no static rule reads, keyed by
+#: file, enclosing function and expression. A new site with a leaf fails until
+#: it is listed here with its leaves; a listed site that is gone, or whose
+#: leaves changed, fails too.
+DYNAMIC_EXIT_SITES: dict[ExitSite, DynamicSite] = {
     ExitSite("agents_shipgate/cli/_register_init.py", "register.init", "final_exit"): (
         _INIT_APPLY_RESULT
     ),
@@ -256,26 +344,51 @@ DYNAMIC_EXIT_SITES: dict[ExitSite, str] = {
         "agents_shipgate/cli/_register_init.py",
         "register.init",
         "max(manifest_exit, agent_instructions_exit) or None",
-    ): _INIT_APPLY_RESULT + " `or None` turns 0 into no code.",
-    ExitSite("agents_shipgate/cli/setup_control.py", "_emit", "exit_code"): (
-        "An emitter parameter. `init` passes it the same `max(manifest_exit, "
-        "agent_instructions_exit)`; see the `register.init` entries."
-    ),
+    ): _INIT_APPLY_RESULT,
+    ExitSite("agents_shipgate/cli/setup_control.py", "_emit", "exit_code"): _INIT_APPLY_RESULT,
     ExitSite("agents_shipgate/cli/setup_control.py", "setup_control_envelope", "exit_code"): (
-        "An emitter parameter. `init` passes it the same `max(manifest_exit, "
-        "agent_instructions_exit)`; see the `register.init` entries."
+        _INIT_APPLY_RESULT
     ),
-    ExitSite("agents_shipgate/cli/agent_mode.py", "_emit_cli_exit_error", "exit_code"): _ROOT_SEAM,
+    ExitSite("agents_shipgate/cli/agent_mode.py", "_emit_cli_exit_error", "exit_code"): (
+        DynamicSite(leaves=_ROOT_SEAM_LEAVES, reason=_ROOT_SEAM)
+    ),
     ExitSite("agents_shipgate/cli/agent_mode.py", "emit_agent_mode_error_action", "exit_code"): (
-        "An emitter parameter. Its callers' `exit_code=` arguments are sites of "
-        "their own, apart from the root seam's: " + _ROOT_SEAM
+        DynamicSite(
+            leaves=_ROOT_SEAM_LEAVES,
+            reason="An emitter parameter; its one caller here is the root seam. " + _ROOT_SEAM,
+        )
     ),
-    ExitSite("agents_shipgate/cli/bootstrap.py", "bootstrap", "step['exit_code']"): (
-        "`bootstrap` exits with the return code of the last child step that "
-        "failed, `python -P -m agents_shipgate <detect|init|scan|apply-patches>` "
-        "(`_run_step`). That child's codes are this walk's other sites; a child "
-        "that dies on an uncaught error passes its `1` through, as the table's "
-        "closing note says of exit `1`."
+    ExitSite("agents_shipgate/cli/bootstrap.py", "bootstrap", "step['exit_code']"): DynamicSite(
+        leaves=frozenset({"subscript: step['exit_code']"}),
+        reason=(
+            "`bootstrap` exits with the return code of the last child step that "
+            "failed, `python -P -m agents_shipgate <detect|init|scan|apply-patches>` "
+            "(`_run_step` records `completed.returncode`). The child's codes are "
+            "this walk's other sites; a child that dies on an uncaught error passes "
+            "its `1` through, as the table's closing note says of exit `1`."
+        ),
+    ),
+    ExitSite(
+        "agents_shipgate/cli/agent_interface.py", "control", "bound_verifier.head_exit_code"
+    ): DynamicSite(
+        leaves=frozenset({"attribute: bound_verifier.head_exit_code"}),
+        reason="`agent control` reports the stored run's code in its envelope. "
+        + _STORED_HEAD_EXIT,
+    ),
+    ExitSite("agents_shipgate/cli/verification.py", "assemble", "verifier.head_exit_code"): (
+        DynamicSite(
+            leaves=frozenset({"attribute: verifier.head_exit_code"}),
+            reason="`verification assemble` records the assembled verifier's code. "
+            + _STORED_HEAD_EXIT,
+        )
+    ),
+    ExitSite(
+        "agents_shipgate/cli/verify/orchestrator.py",
+        "_write_verify_run_artifact",
+        "verifier.head_exit_code",
+    ): DynamicSite(
+        leaves=frozenset({"attribute: verifier.head_exit_code"}),
+        reason="`verify-run.json` records the verifier's code. " + _STORED_HEAD_EXIT,
     ),
 }
 
@@ -311,21 +424,26 @@ def _shallow_walk(node: ast.AST):
 class _Module:
     _cache: dict[str, _Module] = {}
 
-    def __init__(self, name: str, path: Path) -> None:
+    def __init__(self, name: str, path: Path, source: str | None = None) -> None:
         self.name = name
         self.path = path
-        self.tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        if source is None:
+            source = path.read_text(encoding="utf-8")
+        self.tree = ast.parse(source, filename=str(path))
         self.parents: dict[ast.AST, ast.AST] = {}
         for parent in ast.walk(self.tree):
             for child in ast.iter_child_nodes(parent):
                 self.parents[child] = parent
         self.functions: dict[str, ast.FunctionDef | ast.AsyncFunctionDef] = {}
+        self.classes: dict[str, ast.ClassDef] = {}
         self.constants: dict[str, ast.expr] = {}
         self.imports: dict[str, tuple[str, str | None]] = {}
         package = name if path.name == "__init__.py" else name.rpartition(".")[0]
         for node in self.tree.body:
             if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
                 self.functions[node.name] = node
+            elif isinstance(node, ast.ClassDef):
+                self.classes[node.name] = node
             elif isinstance(node, ast.Assign):
                 for target in node.targets:
                     if isinstance(target, ast.Name):
@@ -335,14 +453,14 @@ class _Module:
                     self.constants[node.target.id] = node.value
         for node in ast.walk(self.tree):
             if isinstance(node, ast.ImportFrom):
-                source = node.module or ""
+                source_module = node.module or ""
                 if node.level:
                     base = package.split(".")
                     if node.level > 1:
                         base = base[: -(node.level - 1)]
-                    source = ".".join([*base, *([source] if source else [])])
+                    source_module = ".".join([*base, *([source_module] if source_module else [])])
                 for alias in node.names:
-                    self.imports[alias.asname or alias.name] = (source, alias.name)
+                    self.imports[alias.asname or alias.name] = (source_module, alias.name)
             elif isinstance(node, ast.Import):
                 for alias in node.names:
                     if alias.asname:
@@ -376,107 +494,106 @@ class _Module:
 
 
 class _Resolver:
-    """Resolve an exit-code expression to the set of ints it can take."""
+    """Resolve an exit-code expression to the codes it can take, and its leaves."""
 
     MAX_DEPTH = 24
 
     def __init__(self) -> None:
         self._active: set[tuple[str, int, str]] = set()
 
-    def resolve(self, expr: ast.expr | None, module: _Module, fn, depth: int = 0) -> set[int]:
+    def resolve(self, expr: ast.expr | None, module: _Module, fn, depth: int = 0) -> Resolution:
         if depth > self.MAX_DEPTH:
-            raise Unresolved("too deep")
+            return _leaf(f"too deep: {ast.unparse(expr)}")
         if expr is None:
-            return {0}
+            return _codes(0)
         if isinstance(expr, ast.Constant):
             if expr.value is None:
-                return {0}
+                return _codes(0)
             if isinstance(expr.value, int) and not isinstance(expr.value, bool):
-                return {expr.value}
-            raise Unresolved(f"constant {expr.value!r}")
+                return _codes(expr.value)
+            return _leaf(f"constant: {expr.value!r}")
         if isinstance(expr, ast.IfExp):
             return self.resolve(expr.body, module, fn, depth + 1) | self.resolve(
                 expr.orelse, module, fn, depth + 1
             )
         if isinstance(expr, ast.BoolOp):
-            values: set[int] = set()
-            for value in expr.values:
-                values |= self.resolve(value, module, fn, depth + 1)
-            return values
+            return _union(self.resolve(value, module, fn, depth + 1) for value in expr.values)
         if isinstance(expr, ast.Name):
             return self._resolve_name(expr.id, module, fn, depth)
         if isinstance(expr, ast.Call):
             return self._resolve_call(expr, module, fn, depth)
         if isinstance(expr, ast.Attribute):
             return self._resolve_attribute(expr, depth)
-        raise Unresolved(type(expr).__name__)
+        return _leaf(f"{type(expr).__name__.lower()}: {ast.unparse(expr)}")
 
-    def _resolve_attribute(self, expr: ast.Attribute, depth: int) -> set[int]:
-        """The two exit-code fields the CLI reads back from a model it built.
+    def _resolve_attribute(self, expr: ast.Attribute, depth: int) -> Resolution:
+        """``fail_policy.exit_code``: what ``build_release_decision`` stored.
 
-        ``fail_policy.exit_code`` is what ``build_release_decision`` stored
-        from ``exit_code_for_report``, the only place a ``FailPolicy`` is
-        built; ``head_exit_code`` is only ever written through a
-        ``head_exit_code=`` keyword, and each of those is a site of this walk.
-        ``test_exit_code_fields_are_written_where_the_resolver_says`` holds
-        both claims.
+        A ``FailPolicy`` is built only there, from ``exit_code_for_report``,
+        and the one read under ``cli/`` is ``run_scan`` returning the report it
+        just built; ``test_fail_policy_exit_code_is_the_exit_policy_result``
+        holds both claims. Every other attribute is a leaf.
         """
 
-        if expr.attr == "exit_code" and isinstance(expr.value, ast.Attribute) and (
-            expr.value.attr == "fail_policy"
+        if (
+            expr.attr == "exit_code"
+            and isinstance(expr.value, ast.Attribute)
+            and expr.value.attr == "fail_policy"
         ):
             policy = _Module.load("agents_shipgate.ci.exit_policy")
             fn = policy.functions["exit_code_for_report"]
-            values: set[int] = set()
-            for node in _shallow_walk(fn):
-                if isinstance(node, ast.Return):
-                    values |= self.resolve(node.value, policy, fn, depth + 1)
-            return values
-        if expr.attr == "head_exit_code":
-            return set()
-        raise Unresolved(f"attribute {ast.unparse(expr)}")
+            return _union(
+                self.resolve(node.value, policy, fn, depth + 1)
+                for node in _shallow_walk(fn)
+                if isinstance(node, ast.Return)
+            )
+        return _leaf(f"attribute: {ast.unparse(expr)}")
 
-    def _resolve_name(self, name: str, module: _Module, fn, depth: int) -> set[int]:
+    def _resolve_name(self, name: str, module: _Module, fn, depth: int) -> Resolution:
         if fn is not None:
             key = (module.name, fn.lineno, f"<local {name}>")
             if key in self._active:
                 # ``x = f(x)``: the self-reference adds no value the other
                 # bindings of ``x`` do not already contribute.
-                return set()
+                return _NOTHING
             assigned = [
                 node
                 for node in _shallow_walk(fn)
                 if isinstance(node, ast.Assign | ast.AnnAssign | ast.AugAssign | ast.NamedExpr)
                 and name in _assigned_names(node)
             ]
-            if any(isinstance(node, ast.AugAssign) for node in assigned):
-                raise Unresolved(f"{name} is augmented")
-            if any(
+            bound_otherwise = any(
                 isinstance(node, ast.For | ast.AsyncFor | ast.With | ast.AsyncWith | ast.ExceptHandler)
                 and name in _bound_by_statement(node)
                 for node in _shallow_walk(fn)
-            ):
-                raise Unresolved(f"{name} is bound by a loop, with or except")
+            )
             params = _parameters(fn)
-            if assigned or name in params:
+            if assigned or bound_otherwise or name in params:
                 self._active.add(key)
                 try:
-                    values: set[int] = set()
+                    result = _NOTHING
+                    if bound_otherwise:
+                        result = result | _leaf(f"loop, with or except binding: {name}")
                     for node in assigned:
+                        if isinstance(node, ast.AugAssign):
+                            result = result | _leaf(f"augmented assignment: {ast.unparse(node)}")
+                            continue
                         position = _unpacked_position(node, name)
                         if position is None:
-                            values |= self.resolve(node.value, module, fn, depth + 1)
+                            result = result | self.resolve(node.value, module, fn, depth + 1)
+                        elif position < 0:
+                            result = result | _leaf(f"binding pattern: {ast.unparse(node)}")
                         else:
-                            values |= self._resolve_element(
+                            result = result | self._resolve_element(
                                 node.value, position, module, fn, depth
                             )
                     if name in params:
                         # A reassigned parameter can still reach the exit
                         # with the value its caller passed.
-                        values |= self._resolve_parameter(
+                        result = result | self._resolve_parameter(
                             name, params.index(name), module, fn, depth
                         )
-                    return values
+                    return result
                 finally:
                     self._active.discard(key)
             outer = module.enclosing_function(fn)
@@ -491,14 +608,16 @@ class _Resolver:
                 imported = importlib.import_module(source)
                 value = getattr(imported, attr, None)
                 if isinstance(value, int) and not isinstance(value, bool):
-                    return {value}
-        raise Unresolved(f"name {name}")
+                    return _codes(value)
+        return _leaf(f"name: {name}")
 
     def _resolve_element(self, expr: ast.expr, position: int, module: _Module, fn, depth: int):
         """Element ``position`` of the tuple ``expr`` evaluates to."""
 
         if isinstance(expr, ast.Tuple):
-            return self.resolve(_element(expr, position), module, fn, depth + 1)
+            if position >= len(expr.elts) or any(isinstance(e, ast.Starred) for e in expr.elts):
+                return _leaf(f"tuple shape: {ast.unparse(expr)}")
+            return self.resolve(expr.elts[position], module, fn, depth + 1)
         if isinstance(expr, ast.IfExp):
             return self._resolve_element(
                 expr.body, position, module, fn, depth + 1
@@ -513,77 +632,82 @@ class _Resolver:
                 and isinstance(module.constants.get(func.value.id), ast.Dict)
             ):
                 table = module.constants[func.value.id]
-                values: set[int] = set()
-                for entry in [*table.values, *expr.args[1:2]]:
-                    values |= self._resolve_element(entry, position, module, None, depth + 1)
+                result = _union(
+                    self._resolve_element(entry, position, module, None, depth + 1)
+                    for entry in [*table.values, *expr.args[1:2]]
+                )
                 if len(expr.args) < 2:
-                    raise Unresolved(f"{func.value.id}.get has no default")
-                return values
+                    result = result | _leaf(f"dict get without a default: {ast.unparse(expr)}")
+                return result
             target = self._callee(func, module, fn)
             if target is not None:
                 callee_module, callee = target
                 returns = [node for node in _shallow_walk(callee) if isinstance(node, ast.Return)]
                 if not returns:
-                    raise Unresolved(f"{callee.name} returns nothing")
-                values = set()
-                for node in returns:
-                    if node.value is None:
-                        raise Unresolved(f"{callee.name} returns None")
-                    values |= self._resolve_element(
+                    return _leaf(f"returns nothing: {callee.name}")
+                return _union(
+                    _leaf(f"returns None: {callee.name}")
+                    if node.value is None
+                    else self._resolve_element(
                         node.value, position, callee_module, callee, depth + 1
                     )
-                return values
-        raise Unresolved(f"element {position} of {type(expr).__name__}")
+                    for node in returns
+                )
+        return _leaf(f"element {position}: {ast.unparse(expr)}")
 
     def _resolve_parameter(self, name: str, index: int, module: _Module, fn, depth: int):
         key = (module.name, fn.lineno, name)
         if key in self._active:
-            return set()
+            return _NOTHING
         self._active.add(key)
         try:
             if isinstance(module.parents.get(fn), ast.ClassDef):
-                raise Unresolved(f"method parameter {name}")
+                return _leaf(f"method parameter: {fn.name}.{name}")
             calls = _callers(module, fn)
             if not calls:
-                raise Unresolved(f"parameter {name} of {fn.name} has no caller")
-            values: set[int] = set()
+                return _leaf(f"parameter with no caller: {fn.name}.{name}")
             default = _parameter_default(fn, name)
+            result = _NOTHING
             for caller_module, call in calls:
+                if any(isinstance(arg, ast.Starred) for arg in call.args) or any(
+                    keyword.arg is None for keyword in call.keywords
+                ):
+                    result = result | _leaf(f"star arguments: {ast.unparse(call)}")
+                    continue
                 argument = _argument(call, name, index)
                 if argument is None:
                     if default is None:
-                        raise Unresolved(f"{fn.name} call leaves {name} unresolved")
-                    argument = default
-                    caller_module, scope = module, None
-                else:
-                    scope = caller_module.enclosing_function(call)
-                values |= self.resolve(argument, caller_module, scope, depth + 1)
-            return values
+                        result = result | _leaf(f"argument not passed: {fn.name}.{name}")
+                        continue
+                    result = result | self.resolve(default, module, None, depth + 1)
+                    continue
+                scope = caller_module.enclosing_function(call)
+                result = result | self.resolve(argument, caller_module, scope, depth + 1)
+            return result
         finally:
             self._active.discard(key)
 
-    def _resolve_call(self, call: ast.Call, module: _Module, fn, depth: int) -> set[int]:
+    def _resolve_call(self, call: ast.Call, module: _Module, fn, depth: int) -> Resolution:
         if isinstance(call.func, ast.Name) and call.func.id in {"max", "min", "int"}:
-            values: set[int] = set()
-            for argument in call.args:
-                values |= self.resolve(argument, module, fn, depth + 1)
-            return values
+            return _union(
+                self.resolve(argument, module, fn, depth + 1)
+                for argument in [*call.args, *(kw.value for kw in call.keywords)]
+            )
         target = self._callee(call.func, module, fn)
         if target is None:
-            raise Unresolved(f"call {ast.unparse(call.func)}")
+            return _leaf(f"call: {ast.unparse(call)}")
         callee_module, callee = target
         key = (callee_module.name, callee.lineno, "<return>")
         if key in self._active:
-            return set()
+            return _NOTHING
         self._active.add(key)
         try:
-            values = set()
             returns = [node for node in _shallow_walk(callee) if isinstance(node, ast.Return)]
             if not returns:
-                raise Unresolved(f"{callee.name} returns nothing")
-            for node in returns:
-                values |= self.resolve(node.value, callee_module, callee, depth + 1)
-            return values
+                return _leaf(f"returns nothing: {callee.name}")
+            return _union(
+                self.resolve(node.value, callee_module, callee, depth + 1) for node in returns
+            )
         finally:
             self._active.discard(key)
 
@@ -618,21 +742,13 @@ class _Resolver:
 
 
 def _assigned_names(node: ast.AST) -> set[str]:
-    targets = (
-        node.targets
-        if isinstance(node, ast.Assign)
-        else [node.target]
-    )
-    names = set()
-    for target in targets:
-        for sub in ast.walk(target):
-            if isinstance(sub, ast.Name):
-                names.add(sub.id)
-    return names
+    targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+    return {sub.id for target in targets for sub in ast.walk(target) if isinstance(sub, ast.Name)}
 
 
-def _cli_modules() -> list[_Module]:
-    return [_Module.load(_module_name(path)) for path in sorted(CLI_ROOT.rglob("*.py"))]
+@functools.cache
+def _cli_modules() -> tuple[_Module, ...]:
+    return tuple(_Module.load(_module_name(path)) for path in sorted(CLI_ROOT.rglob("*.py")))
 
 
 def _callers(module: _Module, fn) -> list[tuple[_Module, ast.Call]]:
@@ -677,7 +793,7 @@ def _bound_by_statement(node: ast.AST) -> set[str]:
 
 
 def _unpacked_position(node: ast.AST, name: str) -> int | None:
-    """``None`` when ``node`` binds ``name`` directly, else its tuple position."""
+    """``None`` when ``node`` binds ``name`` directly, its tuple position, or -1."""
 
     targets = node.targets if isinstance(node, ast.Assign) else [node.target]
     if any(isinstance(target, ast.Name) and target.id == name for target in targets):
@@ -689,13 +805,7 @@ def _unpacked_position(node: ast.AST, name: str) -> int | None:
             for i, elt in enumerate(target.elts):
                 if isinstance(elt, ast.Name) and elt.id == name:
                     return i
-    raise Unresolved(f"{name} is bound by a pattern the walk does not read")
-
-
-def _element(expr: ast.Tuple, position: int) -> ast.expr:
-    if position >= len(expr.elts) or any(isinstance(elt, ast.Starred) for elt in expr.elts):
-        raise Unresolved("tuple shape")
-    return expr.elts[position]
+    return -1
 
 
 def _parameters(fn) -> list[str]:
@@ -717,10 +827,6 @@ def _parameter_default(fn, name: str) -> ast.expr | None:
 
 
 def _argument(call: ast.Call, name: str, index: int) -> ast.expr | None:
-    if any(isinstance(arg, ast.Starred) for arg in call.args) or any(
-        keyword.arg is None for keyword in call.keywords
-    ):
-        raise Unresolved("star arguments")
     for keyword in call.keywords:
         if keyword.arg == name:
             return keyword.value
@@ -729,97 +835,240 @@ def _argument(call: ast.Call, name: str, index: int) -> ast.expr | None:
     return None
 
 
-def _exit_call_code(call: ast.Call) -> tuple[bool, ast.expr | None]:
+#: Callables that end the process with their argument as the code, however
+#: they are reached: ``typer.Exit``, ``click.exceptions.Exit``, ``SystemExit``,
+#: ``sys.exit``, ``os._exit``, ``ctx.exit`` on any context, and the builtins.
+_EXIT_CALLABLES = frozenset({"Exit", "SystemExit", "exit", "_exit", "quit"})
+
+
+def _click_exception_codes() -> dict[str, int]:
+    """Click's exception classes, by name, and the code Click exits with."""
+
+    import typer
+
+    codes: dict[str, int] = {"Abort": 1}
+    modules = [importlib.import_module(typer.BadParameter.__module__)]
+    try:
+        modules.append(importlib.import_module("click.exceptions"))
+    except ImportError:
+        pass
+    for exceptions in modules:
+        for name, value in vars(exceptions).items():
+            code = getattr(value, "exit_code", None)
+            if isinstance(value, type) and isinstance(code, int) and name != "Exit":
+                codes[name] = code
+    return codes
+
+
+_CLICK_EXCEPTION_CODES = _click_exception_codes()
+
+
+def _callable_name(func: ast.expr, module: _Module) -> str | None:
+    """The name ``func`` calls, through ``import ... as`` aliases."""
+
+    if isinstance(func, ast.Attribute):
+        return func.attr
+    if isinstance(func, ast.Name):
+        imported = module.imports.get(func.id)
+        if imported is not None:
+            source, attr = imported
+            return attr if attr is not None else source.rpartition(".")[2]
+        return func.id
+    return None
+
+
+def _exit_call_code(call: ast.Call, module: _Module) -> tuple[bool, ast.expr | None]:
     """Whether ``call`` ends the process, and the expression of its code."""
 
     func = call.func
-    is_exit = (
-        (isinstance(func, ast.Name) and func.id in {"SystemExit", "Exit"})
-        or (isinstance(func, ast.Attribute) and func.attr == "Exit")
-        or (
-            isinstance(func, ast.Attribute)
-            and func.attr in {"exit", "_exit"}
-            and isinstance(func.value, ast.Name)
-            and func.value.id in {"sys", "os", "ctx"}
-        )
-    )
-    if not is_exit:
+    name = _callable_name(func, module)
+    if name not in _EXIT_CALLABLES:
         return False, None
+    if isinstance(func, ast.Name) and func.id in module.functions:
+        return False, None  # a function of this module that happens to be named so
     for keyword in call.keywords:
         if keyword.arg == "code":
             return True, keyword.value
     return True, call.args[0] if call.args else None
 
 
+def _raised_exception_code(node: ast.Raise, module: _Module, seen=frozenset()) -> int | None:
+    """The code Click exits with for a raised Click exception class, else None."""
+
+    exc = node.exc.func if isinstance(node.exc, ast.Call) else node.exc
+    name = _callable_name(exc, module) if exc is not None else None
+    return _exception_class_code(name, module, seen)
+
+
+def _exception_class_code(name: str | None, module: _Module, seen=frozenset()) -> int | None:
+    if name is None or name in seen:
+        return None
+    if name in module.classes:
+        cls = module.classes[name]
+        for statement in cls.body:
+            targets = (
+                statement.targets
+                if isinstance(statement, ast.Assign)
+                else [statement.target]
+                if isinstance(statement, ast.AnnAssign)
+                else []
+            )
+            value = getattr(statement, "value", None)
+            if any(isinstance(t, ast.Name) and t.id == "exit_code" for t in targets) and (
+                isinstance(value, ast.Constant) and isinstance(value.value, int)
+            ):
+                return value.value
+        for base in cls.bases:
+            code = _exception_class_code(_callable_name(base, module), module, seen | {name})
+            if code is not None:
+                return code
+        return None
+    return _CLICK_EXCEPTION_CODES.get(name)
+
+
+def _module_exit_sites(module: _Module, resolver: _Resolver, rel: str):
+    """(site, resolution) for every exit-code site in one module."""
+
+    for node in ast.walk(module.tree):
+        fn = module.enclosing_function(node)
+        scope = module.qualname(node)
+        if isinstance(node, ast.Raise) and node.exc is not None:
+            exc = node.exc
+            if not isinstance(exc, ast.Call) and _callable_name(exc, module) in _EXIT_CALLABLES:
+                # ``raise typer.Exit``: the class, raised without a code.
+                yield ExitSite(rel, scope, ast.unparse(exc)), _codes(0)
+                continue
+            code = _raised_exception_code(node, module)
+            if code is not None:
+                yield ExitSite(rel, scope, ast.unparse(exc)), _codes(code)
+            continue
+        if not isinstance(node, ast.Call):
+            continue
+        is_exit, expression = _exit_call_code(node, module)
+        expressions = [expression] if is_exit else []
+        # ``exit_code=`` and ``head_exit_code=``: a code reported in an
+        # agent-mode line or recorded for the process to exit with.
+        expressions += [
+            kw.value
+            for kw in node.keywords
+            if kw.arg is not None and (kw.arg == "exit_code" or kw.arg.endswith("_exit_code"))
+        ]
+        for expr in expressions:
+            site = ExitSite(rel, scope, ast.unparse(expr) if expr is not None else "")
+            yield site, resolver.resolve(expr, module, fn)
+
+
 def _cli_exit_sites():
-    """(site, resolved codes or the reason it is unresolved), for every site."""
+    """(site, resolution) for every exit-code site under ``cli/``."""
 
     resolver = _Resolver()
     for path in sorted(CLI_ROOT.rglob("*.py")):
         module = _Module.load(_module_name(path))
         assert module is not None, path
-        for node in ast.walk(module.tree):
-            if not isinstance(node, ast.Call):
-                continue
-            is_exit, expression = _exit_call_code(node)
-            expressions = [expression] if is_exit else []
-            # ``exit_code=`` and ``head_exit_code=``: a code reported in an
-            # agent-mode line or recorded for the process to exit with.
-            expressions += [
-                kw.value
-                for kw in node.keywords
-                if kw.arg is not None and (kw.arg == "exit_code" or kw.arg.endswith("_exit_code"))
-            ]
-            if not is_exit and not expressions:
-                continue
-            fn = module.enclosing_function(node)
-            for expr in expressions:
-                site = ExitSite(
-                    path=path.relative_to(SRC_ROOT).as_posix(),
-                    scope=module.qualname(node),
-                    expression=ast.unparse(expr) if expr is not None else "",
-                )
-                try:
-                    yield site, resolver.resolve(expr, module, fn), None
-                except Unresolved as exc:
-                    yield site, None, str(exc)
+        yield from _module_exit_sites(module, resolver, path.relative_to(SRC_ROOT).as_posix())
+
+
+@functools.cache
+def _sites_by_key() -> dict[ExitSite, Resolution]:
+    """Every site under ``cli/``, merged by key. Cached: the tree does not change in a run."""
+
+    merged: dict[ExitSite, Resolution] = {}
+    for site, resolution in _cli_exit_sites():
+        merged[site] = merged.get(site, _NOTHING) | resolution
+    return merged
 
 
 def test_every_exit_code_the_cli_raises_is_in_the_table() -> None:
     table = exit_codes.contract_codes()
-    raised: set[int] = set()
-    outside: list[str] = []
-    unresolved: dict[ExitSite, str] = {}
-    for site, codes, reason in _cli_exit_sites():
-        if codes is None:
-            unresolved[site] = reason
-            continue
-        raised |= codes
-        for code in sorted(codes - table):
-            outside.append(f"{site.path} {site.scope}: {site.expression} -> {code}")
+    sites = _sites_by_key()
+    outside = [
+        f"{site.path} {site.scope}: {site.expression} -> {code}"
+        for site, resolution in sites.items()
+        for code in sorted(resolution.values - table)
+    ]
     assert not outside, "exit codes outside schemas/exit_codes.py:\n" + "\n".join(outside)
-    new = {site: reason for site, reason in unresolved.items() if site not in DYNAMIC_EXIT_SITES}
-    assert not new, (
-        "exit-code expressions no rule resolves; resolve them or list them in "
-        "DYNAMIC_EXIT_SITES with where the value comes from:\n"
-        + "\n".join(f"{site}: {reason}" for site, reason in sorted(new.items(), key=str))
+    dynamic = {site: resolution.leaves for site, resolution in sites.items() if resolution.leaves}
+    unlisted = {site: leaves for site, leaves in dynamic.items() if site not in DYNAMIC_EXIT_SITES}
+    assert not unlisted, (
+        "exit-code sites with parts no rule reads; resolve them or list them in "
+        "DYNAMIC_EXIT_SITES with their leaves and where the value comes from:\n"
+        + "\n".join(f"{site}: {sorted(leaves)}" for site, leaves in sorted(unlisted.items(), key=str))
     )
-    stale = set(DYNAMIC_EXIT_SITES) - set(unresolved)
-    assert not stale, f"DYNAMIC_EXIT_SITES lists sites that resolve or are gone: {stale}"
-    assert raised == table, (
-        f"the table lists codes no CLI site raises: {sorted(table - raised)}"
-    )
+    changed = {
+        site: (sorted(entry.leaves), sorted(dynamic.get(site, ())))
+        for site, entry in DYNAMIC_EXIT_SITES.items()
+        if dynamic.get(site) != entry.leaves
+    }
+    assert not changed, f"DYNAMIC_EXIT_SITES entries whose leaves changed or are gone: {changed}"
+    raised = set().union(*(resolution.values for resolution in sites.values()))
+    assert raised == table, f"the table lists codes no CLI site raises: {sorted(table - raised)}"
 
 
-def test_exit_code_fields_are_written_where_the_resolver_says() -> None:
-    """The two claims ``_Resolver._resolve_attribute`` rests on.
+#: Each scope under ``cli/`` that can exit ``20``, and the words of STABILITY's
+#: row ``20`` that name its command. ``None`` marks a scope that only reports or
+#: forwards a ``20`` some other listed scope produced.
+EXIT_20_SCOPES: dict[tuple[str, str], str | None] = {
+    ("agents_shipgate/cli/_register_scan.py", "register.scan"): "`scan` and `verify` exit `20`",
+    ("agents_shipgate/cli/verify/command.py", "verify"): "`scan` and `verify` exit `20`",
+    ("agents_shipgate/cli/verify/command.py", "_verify_envelope"): None,
+    ("agents_shipgate/cli/verify/command.py", "_verify_envelope.denied"): None,
+    ("agents_shipgate/cli/verify/orchestrator.py", "run_verify"): None,
+    ("agents_shipgate/cli/verify/orchestrator.py", "_build_verifier"): None,
+    ("agents_shipgate/cli/skill.py", "_run"): "`skill lint`, `skill security` and `skill review`",
+    ("agents_shipgate/cli/fixture.py", "fixture_run"): (
+        "`fixture run` exits with the code of the `scan` or `verify` it runs"
+    ),
+    ("agents_shipgate/cli/fixture.py", "_run_verify_pr_fixture"): (
+        "when a replay fixture's verifier result differs from the one it records"
+    ),
+    ("agents_shipgate/cli/fixture.py", "fixture_verify"): (
+        "`fixture verify` when a fixture's summary or release decision differs"
+    ),
+    ("agents_shipgate/cli/org.py", "org_status"): "`org status`",
+    ("agents_shipgate/cli/_register_baseline.py", "register.baseline_status"): (
+        "`baseline status --require-owner`/`--require-expiry`/`--max-age-days`"
+    ),
+    ("agents_shipgate/cli/host_audit.py", "audit"): "`audit --host --drift --fail-on-drift`",
+    ("agents_shipgate/cli/registry.py", "registry_report"): "`registry report --fail-on-bypass`",
+    ("agents_shipgate/cli/registry.py", "_drift_report_command"): (
+        "`registry report --drift --fail-on-drift`"
+    ),
+    ("agents_shipgate/cli/registry.py", "registry_verify"): "`registry verify --fail-on-issue`",
+}
+
+
+def test_every_scope_that_exits_20_is_named_in_stability_row_20() -> None:
+    """A new way to exit ``20`` must be named in the rule a caller reads."""
+
+    row = exit_codes.exit_code(20).detail
+    scopes = {
+        (site.path, site.scope)
+        for site, resolution in _sites_by_key().items()
+        if 20 in resolution.values
+    }
+    unnamed = sorted(scopes - set(EXIT_20_SCOPES))
+    assert not unnamed, (
+        "these scopes can exit 20 but EXIT_20_SCOPES does not say which command of "
+        f"STABILITY's row 20 they are: {unnamed}"
+    )
+    assert not set(EXIT_20_SCOPES) - scopes, sorted(set(EXIT_20_SCOPES) - scopes)
+    for scope, words in EXIT_20_SCOPES.items():
+        if words is not None:
+            assert words in row, (scope, words)
+
+
+def test_fail_policy_exit_code_is_the_exit_policy_result() -> None:
+    """The claims ``_Resolver._resolve_attribute`` and ``_STORED_HEAD_EXIT`` rest on.
 
     A ``FailPolicy`` is built only by ``build_release_decision``, from
-    ``exit_code_for_report``; ``head_exit_code`` is written only through a
-    ``head_exit_code=`` keyword under ``cli/``, never by attribute assignment.
+    ``exit_code_for_report``, and the one ``fail_policy.exit_code`` read under
+    ``cli/`` is ``run_scan`` returning the report it just built.
+    ``head_exit_code`` is written only through ``head_exit_code=`` keywords
+    under ``cli/``, never by attribute assignment.
     """
 
     fail_policy_builders = []
+    fail_policy_reads = []
     head_writers = []
     for path in sorted(PACKAGE_ROOT.rglob("*.py")):
         rel = path.relative_to(SRC_ROOT).as_posix()
@@ -833,6 +1082,14 @@ def test_exit_code_fields_are_written_where_the_resolver_says() -> None:
                     )
                 if any(kw.arg == "head_exit_code" for kw in node.keywords):
                     head_writers.append(rel)
+            if (
+                isinstance(node, ast.Attribute)
+                and node.attr == "exit_code"
+                and isinstance(node.value, ast.Attribute)
+                and node.value.attr == "fail_policy"
+                and rel.startswith("agents_shipgate/cli/")
+            ):
+                fail_policy_reads.append(rel)
             if isinstance(node, ast.Assign | ast.AugAssign | ast.AnnAssign):
                 targets = node.targets if isinstance(node, ast.Assign) else [node.target]
                 for target in targets:
@@ -840,89 +1097,210 @@ def test_exit_code_fields_are_written_where_the_resolver_says() -> None:
                         isinstance(target, ast.Attribute)
                         and target.attr in {"head_exit_code", "fail_policy"}
                     ), (rel, ast.unparse(target))
-    assert fail_policy_builders == [("agents_shipgate/ci/release_decision.py", ["exit_code=exit_code"])]
+    assert fail_policy_builders == [
+        ("agents_shipgate/ci/release_decision.py", ["exit_code=exit_code"])
+    ]
     decision_source = _flat(_read("src/agents_shipgate/ci/release_decision.py"))
     assert "exit_code = exit_code_for_report(" in decision_source
+    assert fail_policy_reads == ["agents_shipgate/cli/scan/orchestrator.py"]
     assert head_writers and all(rel.startswith("agents_shipgate/cli/") for rel in head_writers)
 
 
-def test_every_named_exit_constant_is_in_the_table() -> None:
-    """A module-level ``*EXIT*`` integer anywhere in the package is a code too."""
+def test_init_apply_result_exit_code_is_zero_or_two() -> None:
+    """The claim the ``init`` entries of ``DYNAMIC_EXIT_SITES`` rest on."""
+
+    apply = _Module.load("agents_shipgate.cli.discovery.agent_instructions.apply")
+    result_class = apply.classes["ApplyResult"]
+    target_class = apply.classes["TargetOutcome"]
+
+    def method(cls: ast.ClassDef, name: str):
+        return next(
+            node for node in cls.body if isinstance(node, ast.FunctionDef) and node.name == name
+        )
+
+    exit_code = method(result_class, "exit_code")
+    assert [ast.unparse(d) for d in exit_code.decorator_list] == ["property"]
+    returns = [ast.unparse(n.value) for n in _shallow_walk(exit_code) if isinstance(n, ast.Return)]
+    assert returns == ["max((t.exit_contribution for t in self.targets), default=0)"]
+    targets = next(
+        node
+        for node in result_class.body
+        if isinstance(node, ast.AnnAssign) and ast.unparse(node.target) == "targets"
+    )
+    assert ast.unparse(targets.annotation) == "list[TargetOutcome]"
+    contribution = method(target_class, "exit_contribution")
+    resolver = _Resolver()
+    resolved = _union(
+        resolver.resolve(node.value, apply, contribution)
+        for node in _shallow_walk(contribution)
+        if isinstance(node, ast.Return)
+    )
+    assert resolved == _codes(0, 2)
+
+
+def test_root_seam_reports_only_handled_error_codes(monkeypatch, capsys) -> None:
+    """The claim the root-seam entries of ``DYNAMIC_EXIT_SITES`` rest on."""
+
+    monkeypatch.setenv(agent_mode.AGENT_MODE_ENV_VAR, "1")
+    for code in [*range(0, 30), 64, 127, 255, -1, None, "2"]:
+        token = agent_mode._CLI_ROUTING_REPORTED.set(False)
+        try:
+            agent_mode._emit_cli_exit_error(code)
+        finally:
+            agent_mode._CLI_ROUTING_REPORTED.reset(token)
+        lines = [line for line in capsys.readouterr().err.splitlines() if line.strip()]
+        expected = 1 if code in HANDLED_ERROR_CODES else 0
+        assert len(lines) == expected, (code, lines)
+        if lines:
+            assert json.loads(lines[0])["exit_code"] == code
+
+
+def test_every_named_exit_code_in_the_package_is_in_the_table() -> None:
+    """Integers bound to an exit-code name, wherever they sit, are codes too.
+
+    Module-level ``*EXIT*`` names, ``exit_code = N`` in a class body (Click's
+    own idiom for an exception's code) and ``x.exit_code = N``.
+    """
 
     found: dict[str, int] = {}
     for path in sorted(PACKAGE_ROOT.rglob("*.py")):
+        rel = path.relative_to(SRC_ROOT).as_posix()
         tree = ast.parse(path.read_text(encoding="utf-8"))
-        for node in tree.body:
-            targets = (
-                node.targets
-                if isinstance(node, ast.Assign)
-                else [node.target]
-                if isinstance(node, ast.AnnAssign)
-                else []
-            )
-            value = getattr(node, "value", None)
+        parents = {
+            child: parent for parent in ast.walk(tree) for child in ast.iter_child_nodes(parent)
+        }
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Assign | ast.AnnAssign):
+                continue
+            value = node.value
+            if not (
+                isinstance(value, ast.Constant)
+                and isinstance(value.value, int)
+                and not isinstance(value.value, bool)
+            ):
+                continue
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            parent = parents.get(node)
             for target in targets:
-                if (
+                if isinstance(target, ast.Name) and parent is tree and "EXIT" in target.id.upper():
+                    found[f"{rel}:{target.id}"] = value.value
+                elif (
                     isinstance(target, ast.Name)
-                    and "EXIT" in target.id.upper()
-                    and isinstance(value, ast.Constant)
-                    and isinstance(value.value, int)
-                    and not isinstance(value.value, bool)
+                    and isinstance(parent, ast.ClassDef)
+                    and target.id == "exit_code"
                 ):
-                    found[f"{path.relative_to(SRC_ROOT).as_posix()}:{target.id}"] = value.value
-    assert found, "the walk found no exit constants at all"
-    assert {name for name, code in found.items() if code not in exit_codes.contract_codes()} == set()
+                    found[f"{rel}:{parent.name}.exit_code"] = value.value
+                elif isinstance(target, ast.Attribute) and target.attr == "exit_code":
+                    found[f"{rel}:{ast.unparse(target)}"] = value.value
     assert "agents_shipgate/cli/_register_baseline.py:BASELINE_INTEGRITY_EXIT_CODE" in found
+    outside = {name: code for name, code in found.items() if code not in exit_codes.contract_codes()}
+    assert outside == {}
 
 
-def test_the_resolver_sees_through_the_forms_the_cli_uses() -> None:
-    """The walk is only as good as its resolver: pin each form it must read."""
-
-    source = '''
-import typer
-LIMIT_EXIT_CODE = 6
-
-def _code(flag):
-    if flag:
-        return 20
-    return 0
-
-def _exit(exc, exit_code):
-    return typer.Exit(exit_code)
-
-def command(flag, kind):
-    code = 2 if kind else 3
-    raise _exit(None, 4)
-    raise typer.Exit(LIMIT_EXIT_CODE)
-    raise typer.Exit(max(code, _code(flag)))
-    raise SystemExit(code)
-    raise typer.Exit()
-'''
-    path = CLI_ROOT / "_resolver_probe.py"
-    module = _Module.__new__(_Module)
-    module.name = "agents_shipgate.cli._resolver_probe"
-    module.path = path
-    module.tree = ast.parse(source)
-    module.parents = {
-        child: parent for parent in ast.walk(module.tree) for child in ast.iter_child_nodes(parent)
-    }
-    module.functions = {
-        node.name: node for node in module.tree.body if isinstance(node, ast.FunctionDef)
-    }
-    module.constants = {"LIMIT_EXIT_CODE": ast.Constant(6)}
-    module.imports = {}
-    resolver = _Resolver()
-    resolved = []
-    for node in ast.walk(module.tree):
-        if isinstance(node, ast.Call):
-            is_exit, expr = _exit_call_code(node)
-            if is_exit:
-                resolved.append(resolver.resolve(expr, module, module.enclosing_function(node)))
-    assert sorted(map(sorted, resolved)) == sorted(
-        map(sorted, [{4}, {6}, {0, 2, 3, 20}, {2, 3}, {0}])
+def _probe_sites(source: str) -> dict[str, Resolution]:
+    module = _Module(
+        "agents_shipgate.cli._probe", CLI_ROOT / "_probe.py", source=textwrap.dedent(source)
     )
-    with pytest.raises(Unresolved):
-        resolver.resolve(ast.parse("step['exit_code']", mode="eval").body, module, None)
+    sites: dict[str, Resolution] = {}
+    for site, resolution in _module_exit_sites(module, _Resolver(), "probe"):
+        key = f"{site.scope}: {site.expression}"
+        sites[key] = sites.get(key, _NOTHING) | resolution
+    return sites
+
+
+def test_the_walk_finds_every_spelling_of_an_exit() -> None:
+    """Each way a module can end the process is a site, however it is spelled."""
+
+    sites = _probe_sites(
+        """
+        import click
+        import sys as _sys
+        import typer
+        from sys import exit as _exit
+        from typer import Exit as Stop
+
+
+        class RefusedError(click.ClickException):
+            exit_code = 9
+
+
+        class QuietRefusal(RefusedError):
+            pass
+
+
+        def one(context):
+            context.exit(9)
+            click.get_current_context().exit(9)
+            exit(9)
+            quit(9)
+            _sys.exit(9)
+            _exit(9)
+            Stop(9)
+            raise RefusedError("no")
+            raise QuietRefusal("no")
+            raise typer.BadParameter("no")
+            raise click.ClickException("no")
+            raise typer.Abort()
+            raise typer.Exit
+        """
+    )
+    assert sites == {
+        "one: 9": _codes(9),
+        "one: RefusedError('no')": _codes(9),
+        "one: QuietRefusal('no')": _codes(9),
+        "one: typer.BadParameter('no')": _codes(2),
+        "one: click.ClickException('no')": _codes(1),
+        "one: typer.Abort()": _codes(1),
+        "one: typer.Exit": _codes(0),
+    }
+
+
+def test_the_resolver_reads_every_branch_it_can() -> None:
+    """A dynamic part does not hide a literal beside it, and each form resolves."""
+
+    sites = _probe_sites(
+        """
+        import typer
+        LIMIT_EXIT_CODE = 6
+        TABLE = {"a": ("x", 3), "b": ("y", 4)}
+
+
+        def _code(flag):
+            if flag:
+                return 20
+            return 0
+
+
+        def _exit(exc, exit_code):
+            return typer.Exit(exit_code)
+
+
+        def command(flag, kind, result):
+            code = 2 if kind else 3
+            final = result.exit_code
+            if flag:
+                final = 9
+            _label, mapped = TABLE.get(kind, ("z", 5))
+            raise _exit(None, 4)
+            raise typer.Exit(LIMIT_EXIT_CODE)
+            raise typer.Exit(max(code, _code(flag)))
+            raise SystemExit(code)
+            raise typer.Exit()
+            raise typer.Exit(final)
+            raise typer.Exit(mapped)
+            raise typer.Exit(code=result["code"])
+        """
+    )
+    assert sites == {
+        "_exit: exit_code": _codes(4),
+        "command: LIMIT_EXIT_CODE": _codes(6),
+        "command: max(code, _code(flag))": _codes(0, 2, 3, 20),
+        "command: code": _codes(2, 3),
+        "command: ": _codes(0),
+        "command: final": Resolution(frozenset({9}), frozenset({"attribute: result.exit_code"})),
+        "command: mapped": _codes(3, 4, 5),
+        "command: result['code']": _leaf("subscript: result['code']"),
+    }
 
 
 # --- 3. STABILITY's exit-20 rule is the one ci/exit_policy.py applies ----------
