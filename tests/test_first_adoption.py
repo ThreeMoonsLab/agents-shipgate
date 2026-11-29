@@ -192,7 +192,13 @@ def test_unknown_base_is_never_an_adoption(tmp_path):
     """Absence of evidence is not evidence of absence."""
 
     repo = _repo_adopting_shipgate(tmp_path)
-    for status in ("ref_missing", "archive_failed", "succeeded", "diff_from_provided"):
+    for status in (
+        "ref_missing",
+        "base_unresolved",
+        "archive_failed",
+        "succeeded",
+        "diff_from_provided",
+    ):
         assert (
             _manifest_introduced(
                 git_root=repo,

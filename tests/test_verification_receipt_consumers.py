@@ -748,8 +748,9 @@ _SUCCEEDED = {
         ("0.7", True),
         ("0.8", True),
         ("0.21", True),
-        # A version newer than this build is never read as one that owes none.
         ("0.22", True),
+        # A version newer than this build is never read as one that owes none.
+        ("0.23", True),
         ("1.0", True),
         (None, True),
     ],

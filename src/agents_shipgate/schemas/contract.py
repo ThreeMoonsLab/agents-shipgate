@@ -302,6 +302,18 @@ from agents_shipgate.schemas.verify_run import VERIFY_RUN_SCHEMA_VERSION
 # tested against, and the ``20`` meaning names the advisory ``fail_on`` match it
 # left out. Additive: no exit code a command returns moves.
 # ``MINIMUM_CONTROL_CONTRACT_VERSION`` stays at 21.
+#
+# v43 also advertises verifier 0.22 (#1071), extended in place because v43 is
+# unreleased. Verifier 0.22 types the two stops #1023 added: a run with
+# neither ``--base`` nor ``--no-base`` whose detection finds no base
+# publishes ``base_status: base_unresolved`` instead of ``ref_missing``, so it
+# is no longer told from a missing named ref only by the ``base_unresolved``
+# token ``diff_status.detail`` begins with; the token stays for one cycle. A
+# change that removes the configured manifest publishes ``diff_status.reason:
+# manifest_removed`` instead of ``not_attempted``. Every route, permission,
+# headline and exit code is unchanged, and a 0.21 verifier reads as it was
+# published. If this ships after a tag that carries v43, it needs v44.
+# ``MINIMUM_CONTROL_CONTRACT_VERSION`` stays at 21.
 CONTRACT_VERSION: Literal["43"] = "43"
 MINIMUM_CONTROL_CONTRACT_VERSION: Literal["21"] = "21"
 GATING_SIGNAL: Literal["release_decision.decision"] = "release_decision.decision"

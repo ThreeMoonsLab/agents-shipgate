@@ -7,9 +7,11 @@ gate:
   ``origin/HEAD``), the run read no committed change, published a complete
   diff and granted merge. It now stops with exit 2, names ``base_unresolved``
   and offers ``--base`` and ``--no-base``. A repository with no remote uses its
-  local ``main`` the way `check` does (#649).
+  local ``main`` the way `check` does (#649). Since verifier 0.22 the stop is
+  typed, ``base_status: base_unresolved`` (#1071).
 * A change that deletes ``shipgate.yaml`` was routed to ``configure`` and then
-  ``init --write``. When the base had the manifest it is now a human stop.
+  ``init --write``. When the base had the manifest it is now a human stop,
+  typed since verifier 0.22 as ``diff_status.reason: manifest_removed``.
 * ``SHIP-VERIFY-CI-GATE-REMOVED`` joined repository-relative paths onto the
   manifest's directory, so a nested manifest turned a comment in the root
   workflow into a removed gate.
@@ -232,10 +234,12 @@ def test_no_detectable_base_fails_closed_naming_base_and_no_base(tmp_path: Path)
     assert payload["control"]["state"] != "complete"
     assert payload["control"]["permissions"]["merge"] is False
     assert payload["base_ref"] is None
-    assert payload["base_status"] == "ref_missing"
+    assert payload["base_status"] == "base_unresolved"
     status = payload["diff_status"]
     assert status["completeness"] == "unavailable"
-    assert "base_unresolved" in status["detail"]
+    assert status["reason"] == "refs_missing"
+    # Kept for one cycle, for consumers written against verifier 0.21.
+    assert status["detail"].startswith("base_unresolved")
     assert "--base" in status["remediation"] and "--no-base" in status["remediation"]
     assert "base_unresolved" in payload["headline"]
     action = _action_text(payload)
@@ -321,6 +325,14 @@ def _assert_manifest_removal_stop(result, payload: dict) -> None:
     assert payload["control"]["permissions"]["merge"] is False
     assert payload["can_merge_without_human"] is False
     assert "removes" in payload["headline"] and "shipgate.yaml" in payload["headline"]
+    # Typed since verifier 0.22 (#1071): the reason, not the sentence, says why.
+    assert payload["diff_status"]["reason"] == "manifest_removed"
+    assert payload["diff_status"]["fetch_repairable"] is False
+    # Published 0.22 text, now projected from cli/verify/git.py's reason table.
+    assert payload["diff_status"]["remediation"] == (
+        "A human decides whether Shipgate may be removed. To verify the change "
+        "instead, restore the manifest and rerun."
+    )
     rendered = json.dumps(payload["control"])
     for misroute in ("configure", "initialize", "init --write", "--preview"):
         assert misroute not in rendered
@@ -349,6 +361,7 @@ def test_deleting_the_manifest_with_a_resolvable_base_is_a_human_stop(
             out=out,
         )
         _assert_manifest_removal_stop(result, payload)
+        assert payload["base_status"] == "skipped"
         assert '"error": "config_error"' not in result.stderr
         assert payload["base_ref"] == "origin/develop"
         assert payload["head_exit_code"] == 2
@@ -386,7 +399,8 @@ def test_deleting_the_manifest_without_a_resolvable_base_fails_closed(
 
     assert result.exit_code == 2, result.output
     assert payload["control"]["next_action"]["kind"] == "fetch_base"
-    assert "base_unresolved" in payload["diff_status"]["detail"]
+    assert payload["base_status"] == "base_unresolved"
+    assert payload["diff_status"]["reason"] == "refs_missing"
     assert payload["control"]["permissions"]["merge"] is False
     assert "configure" not in json.dumps(payload["control"])
 
@@ -726,3 +740,161 @@ def test_check_after_verify_does_not_count_the_reports(tmp_path: Path) -> None:
     assert not [
         path for path in payload["changed_files"] if path.startswith("agents-shipgate-reports/")
     ]
+
+
+# --- verifier 0.22 types both stops (#1071) ----------------------------------
+
+_SCHEMAS = Path(__file__).resolve().parents[1] / "docs"
+
+
+def _schema_errors(version: str, payload: dict) -> list[str]:
+    from jsonschema import Draft202012Validator
+
+    schema = json.loads(
+        (_SCHEMAS / f"verifier-schema.v{version}.json").read_text(encoding="utf-8")
+    )
+    return [error.message for error in Draft202012Validator(schema).iter_errors(payload)]
+
+
+def _no_base_stop(tmp_path: Path) -> dict:
+    origin, workflow_pr, _ = _develop_origin(tmp_path)
+    ci = _ci_clone(origin, tmp_path / "ci", workflow_pr)
+    result, payload = _verify(ci, "--head", workflow_pr, out=tmp_path / "out-no-base")
+    assert result.exit_code == 2, result.output
+    return payload
+
+
+def _removal_stop(tmp_path: Path) -> dict:
+    origin, _, manifest_pr = _develop_origin(tmp_path)
+    ci = _ci_clone(origin, tmp_path / "ci", manifest_pr)
+    result, payload = _verify(
+        ci, "--base", "origin/develop", "--head", manifest_pr, out=tmp_path / "out-removed"
+    )
+    assert result.exit_code == 2, result.output
+    return payload
+
+
+def test_the_no_base_stop_is_typed_apart_from_a_missing_head(tmp_path: Path) -> None:
+    """Both stops are ``refs_missing``; only ``base_status`` tells them apart."""
+
+    payload = _no_base_stop(tmp_path)
+    assert payload["verifier_schema_version"] == "0.22"
+    assert payload["base_status"] == "base_unresolved"
+    assert payload["diff_status"]["reason"] == "refs_missing"
+    assert not _schema_errors("0.22", payload)
+    # A strict 0.21 reader rejects the value: the reason the version moved.
+    assert _schema_errors("0.21", {**payload, "verifier_schema_version": "0.21"})
+
+    result, missing_head = _verify(
+        tmp_path / "ci",
+        "--base", "origin/develop",
+        "--head", "0" * 40,
+        out=tmp_path / "out-head",
+    )
+    assert result.exit_code == 2, result.output
+    assert missing_head["diff_status"]["reason"] == "refs_missing"
+    assert missing_head["base_status"] == "ref_missing"
+
+
+def test_the_manifest_removal_stop_is_typed(tmp_path: Path) -> None:
+    payload = _removal_stop(tmp_path)
+    assert payload["verifier_schema_version"] == "0.22"
+    assert payload["diff_status"]["completeness"] == "unavailable"
+    assert payload["diff_status"]["reason"] == "manifest_removed"
+    assert not _schema_errors("0.22", payload)
+    assert _schema_errors("0.21", {**payload, "verifier_schema_version": "0.21"})
+
+
+def test_a_0_21_verifier_still_reads_as_it_was_published(tmp_path: Path) -> None:
+    """A 0.21 artifact keeps its values; the reader parses no ``detail``."""
+
+    from agents_shipgate.schemas.verifier import VerifierArtifact
+
+    no_base = _no_base_stop(tmp_path / "no-base")
+    removed = _removal_stop(tmp_path / "removed")
+    legacy_no_base = {**no_base, "verifier_schema_version": "0.21", "base_status": "ref_missing"}
+    legacy_removed = {
+        **removed,
+        "verifier_schema_version": "0.21",
+        "diff_status": {**removed["diff_status"], "reason": "not_attempted"},
+    }
+    for legacy in (legacy_no_base, legacy_removed):
+        assert not _schema_errors("0.21", legacy)
+        assert VerifierArtifact.model_validate(legacy).verifier_schema_version == "0.22"
+    assert VerifierArtifact.model_validate(legacy_no_base).base_status == "ref_missing"
+    assert VerifierArtifact.model_validate(legacy_removed).diff_status.reason == "not_attempted"
+
+
+@pytest.mark.parametrize("version", ["0.21", "0.20", "0.16", "0.3"])
+def test_a_legacy_verifier_cannot_claim_a_typed_stop(tmp_path: Path, version: str) -> None:
+    from agents_shipgate.schemas.verifier import VerifierArtifact
+
+    no_base = _no_base_stop(tmp_path / "no-base")
+    removed = _removal_stop(tmp_path / "removed")
+    with pytest.raises(ValueError, match="cannot claim base_status base_unresolved"):
+        VerifierArtifact.model_validate({**no_base, "verifier_schema_version": version})
+    with pytest.raises(ValueError, match="cannot claim diff_status reason manifest_removed"):
+        VerifierArtifact.model_validate({**removed, "verifier_schema_version": version})
+
+
+def test_engine_consumers_read_the_typed_stop_not_the_detail(tmp_path: Path) -> None:
+    """No consumer routes on the ``base_unresolved`` token in ``detail``.
+
+    With the token gone, the fetch route, the withheld repair task and the
+    compact agent result's base diagnostic still follow ``base_status``.
+    """
+
+    from agents_shipgate.ci.agent_result import build_agent_result
+    from agents_shipgate.cli.verify import orchestrator
+    from agents_shipgate.schemas.verifier import VerifierArtifact, VerifierDiffStatus
+    from agents_shipgate.triggers import INPUT_UNAVAILABLE, evaluate
+
+    repo = tmp_path / "repo"
+    _project(repo, branch="main")
+    verifier = orchestrator._build_verifier(
+        git_root=repo,
+        config_path=repo / "shipgate.yaml",
+        base=None,
+        head="HEAD",
+        changed_files=[],
+        diff_text="",
+        trigger=evaluate(
+            paths=[],
+            diff_text="",
+            manifest_present=True,
+            user_requested=True,
+            input_status=INPUT_UNAVAILABLE,
+        ),
+        base_status="base_unresolved",
+        base_tree=None,
+        diff_status=VerifierDiffStatus(
+            completeness="unavailable",
+            reason="refs_missing",
+            detail="No base ref could be detected.",
+            fetch_repairable=True,
+        ),
+        base_report=None,
+        base_notes=[],
+        report=None,
+        head_status="failed",
+        head_exit_code=2,
+        out_dir=tmp_path / "out",
+        manifest_provenance_value="repository",
+    )
+
+    action = verifier.control.next_action
+    assert action is not None
+    assert action.kind == "fetch_base"
+    assert "--base <ref>" in action.expects and "--no-base" in action.expects
+    assert verifier.control.permissions.merge is False
+    assert verifier.fix_task is None
+    codes = {item.code for item in build_agent_result(verifier=verifier, report=None).diagnostics}
+    assert "verify_base_base_unresolved" in codes
+
+    # The same holds for the artifact `verify` itself publishes, read back
+    # with its token stripped.
+    published = _no_base_stop(tmp_path / "published")
+    published["diff_status"]["detail"] = "No base ref could be detected."
+    read = VerifierArtifact.model_validate(published)
+    codes = {item.code for item in build_agent_result(verifier=read, report=None).diagnostics}
+    assert "verify_base_base_unresolved" in codes
