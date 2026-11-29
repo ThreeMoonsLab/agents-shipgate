@@ -440,6 +440,7 @@ runs:
         FAIL_ON_MERGE_VERDICTS: ${{ inputs.fail_on_merge_verdicts }}
         ATTESTATION: ${{ inputs.attestation }}
         ORG_BUNDLE: ${{ inputs.org_bundle }}
+        REGISTRY_PATH: ${{ inputs.registry_path }}
         HOST_AUDIT: ${{ inputs.host_audit }}
         ORG_STATUS: ${{ inputs.org_status }}
         CHECK_RUN: ${{ inputs.check_run }}
@@ -513,12 +514,17 @@ runs:
           args+=(--no-plugins)
         fi
         echo "execution_mode=manifest" >> "${GITHUB_OUTPUT}"
+        if ! "${SHIPGATE_PYTHON}" "${GITHUB_ACTION_PATH}/scripts/github_action_outputs.py" --check-output-directory; then
+          echo "exit_code=2" >> "${GITHUB_OUTPUT}"
+          exit 0
+        fi
         # The files this Action's own later steps write are removed before the
         # CLI runs, so any of them in the directory afterwards is this use's
         # (#1165). The CLI clears what it writes itself.
         rm -f -- "${OUTPUT_DIR}/attestation.json" "${OUTPUT_DIR}/org-evidence-bundle.json" \
           "${OUTPUT_DIR}/host-grants.json" "${OUTPUT_DIR}/org-status.json" \
           "${OUTPUT_DIR}/check-annotations.json" "${OUTPUT_DIR}/check-run-payload.json"
+        echo "report_directory_ready=true" >> "${GITHUB_OUTPUT}"
         set +e
         "${SHIPGATE_BIN}/agents-shipgate" "${args[@]}"
         exit_code=$?
@@ -529,7 +535,7 @@ runs:
     # asks the outputs script's own validation, bound to this run, whether the
     # directory holds a result this run published (#1165).
     - name: Build Agents Shipgate attestation
-      if: ${{ always() && steps.scan.outputs.execution_mode == 'manifest' && inputs.attestation == 'true' }}
+      if: ${{ always() && steps.scan.outputs.report_directory_ready == 'true' && inputs.attestation == 'true' }}
       shell: bash
       env:
         SHIPGATE_PYTHON: ${{ steps.install.outputs.python }}
@@ -563,7 +569,7 @@ runs:
         fi
 
     - name: Build Agents Shipgate host audit
-      if: ${{ always() && steps.scan.outputs.execution_mode == 'manifest' && inputs.host_audit == 'true' }}
+      if: ${{ always() && steps.scan.outputs.report_directory_ready == 'true' && inputs.host_audit == 'true' }}
       shell: bash
       env:
         SHIPGATE_BIN: ${{ steps.install.outputs.bin }}
@@ -575,7 +581,7 @@ runs:
           echo "Agents Shipgate host audit failed; artifact skipped." >&2
 
     - name: Build Agents Shipgate org status
-      if: ${{ always() && steps.scan.outputs.execution_mode == 'manifest' && inputs.org_status == 'true' }}
+      if: ${{ always() && steps.scan.outputs.report_directory_ready == 'true' && inputs.org_status == 'true' }}
       shell: bash
       env:
         SHIPGATE_BIN: ${{ steps.install.outputs.bin }}
@@ -593,7 +599,7 @@ runs:
         fi
 
     - name: Build Agents Shipgate org evidence bundle
-      if: ${{ always() && steps.scan.outputs.execution_mode == 'manifest' && inputs.org_bundle == 'true' }}
+      if: ${{ always() && steps.scan.outputs.report_directory_ready == 'true' && inputs.org_bundle == 'true' }}
       shell: bash
       env:
         SHIPGATE_PYTHON: ${{ steps.install.outputs.python }}
@@ -632,7 +638,7 @@ runs:
 
     - name: Extract Agents Shipgate outputs
       id: report_outputs
-      if: ${{ always() && steps.scan.outputs.execution_mode == 'manifest' }}
+      if: ${{ always() && steps.scan.outputs.execution_mode == 'manifest' && steps.scan.outputs.report_directory_ready == 'true' }}
       shell: bash
       env:
         SHIPGATE_PYTHON: ${{ steps.install.outputs.python }}
@@ -648,7 +654,7 @@ runs:
     # Annotations come only from a run whose evidence the outputs step
     # validated for this run (#1165).
     - name: Emit Agents Shipgate annotations
-      if: ${{ always() && steps.scan.outputs.execution_mode == 'manifest' && inputs.check_annotations == 'true' && steps.report_outputs.outputs.evidence == 'validated' }}
+      if: ${{ always() && steps.scan.outputs.report_directory_ready == 'true' && inputs.check_annotations == 'true' && steps.report_outputs.outputs.evidence == 'validated' }}
       shell: bash
       env:
         SHIPGATE_PYTHON: ${{ steps.install.outputs.python }}
@@ -658,7 +664,7 @@ runs:
         "${SHIPGATE_PYTHON}" "${GITHUB_ACTION_PATH}/scripts/github_action_annotations.py"
 
     - name: Upload Agents Shipgate report
-      if: ${{ always() && inputs.upload_artifact == 'true' && (steps.scan.outputs.execution_mode == 'manifest' || (steps.scan.outputs.execution_mode == 'application' && steps.scan.outputs.application_reports != '')) }}
+      if: ${{ always() && inputs.upload_artifact == 'true' && (steps.scan.outputs.report_directory_ready == 'true' || (steps.scan.outputs.execution_mode == 'application' && steps.scan.outputs.application_reports != '')) }}
       uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
       with:
         name: ${{ steps.scan.outputs.execution_mode == 'application' && 'agents-shipgate-application-review' || 'agents-shipgate-report' }}
@@ -757,7 +763,7 @@ runs:
     # receipt the outputs step validated (#1165).
     - name: Build Agents Shipgate check-run payload
       id: check_run_payload
-      if: ${{ always() && steps.scan.outputs.execution_mode == 'manifest' && inputs.check_run == 'true' }}
+      if: ${{ always() && steps.scan.outputs.report_directory_ready == 'true' && inputs.check_run == 'true' }}
       shell: bash
       env:
         SHIPGATE_PYTHON: ${{ steps.install.outputs.python }}

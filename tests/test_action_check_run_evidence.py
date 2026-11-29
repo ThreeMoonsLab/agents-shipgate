@@ -45,6 +45,7 @@ ANNOTATE = "Emit Agents Shipgate annotations"
 COMMENT = "Comment on pull request"
 PAYLOAD = "Build Agents Shipgate check-run payload"
 CREATE = "Create Agents Shipgate check run"
+UPLOAD = "Upload Agents Shipgate report"
 #: The publication sequence, in the order action.yml runs it.
 PUBLICATION = (EXTRACT, PAYLOAD, CREATE)
 #: Every step that publishes what the output directory holds, in that order.
@@ -820,6 +821,39 @@ def test_a_second_use_publishes_only_its_own_files(completed, tmp_path: Path) ->
     }
 
 
+@pytest.mark.parametrize("verify_mode", ["verify", "scan"])
+def test_a_refused_directory_is_untouched_by_every_action_step(
+    completed, tmp_path: Path, verify_mode: str,
+) -> None:
+    run = completed(PASSED).copy_to(tmp_path)
+    directory = run.workspace / "repository-content"
+    directory.mkdir()
+    owned = {
+        directory / "attestation.json": "Repository input, despite the file name.\n",
+        directory / "host-grants.json": "Repository documentation.\n",
+        directory / "check-run-payload.json": "Repository test fixture.\n",
+    }
+    for path, text in owned.items():
+        path.write_text(text, encoding="utf-8")
+    _git(run.workspace, "add", directory.name)
+    _git(run.workspace, "commit", "-qm", "add repository-owned files")
+    _enable_every_publisher(run)
+    _rerun(
+        run, tmp_path / "rerun", output_dir=directory.name, verify_mode=verify_mode,
+        check_run_policy="advisory", host_audit="true", org_status="true",
+        check_annotations="true",
+    )
+
+    assert run.outputs["scan"] == {"execution_mode": "manifest", "exit_code": "2"}
+    assert "holds tracked repository files" in run.logs[RUN]
+    for name in (ATTEST, HOST_AUDIT, ORG_STATUS, BUNDLE, EXTRACT, ANNOTATE, UPLOAD, PAYLOAD, CREATE):
+        assert not run.condition(_step(name)), name
+    _publish(run, tmp_path / "publish", (HOST_AUDIT, ORG_STATUS, *EVERY_PUBLISHER))
+    assert {path: path.read_text(encoding="utf-8") for path in directory.iterdir()} == owned
+    assert run.check_runs == []
+    assert NO_RESULT_NOTE in run.pr_comments[0]["body"]
+
+
 def _malform_the_head(run: ActionRun) -> None:
     """A new head whose tool source does not parse, so the head scan exits 3."""
 
@@ -963,12 +997,16 @@ def test_the_evidence_binding_reads_the_head_the_run_step_passed(tmp_path: Path)
 
     from scripts.github_action_outputs import ActionInvocation
 
+    _git(tmp_path, "init", "-q")
+    _git(tmp_path, "commit", "--allow-empty", "-qm", "base")
     recorder = _stub_cli(tmp_path, f'printf "%s\\n" "$@" > "{tmp_path / "argv"}"')
     step = _step(RUN)
     cases = [("", "a" * 40), ("feature", "a" * 40), (" padded ", "b" * 40), ("feature", "")]
     for head_ref, sha in cases:
         env = {**_clean_env(), **dict.fromkeys(step["env"], "")}
         env.update({
+            "SHIPGATE_PYTHON": str(_bin_dir(tmp_path) / "python"), "GITHUB_ACTION_PATH": str(ROOT),
+            "PYTHONPATH": str(ROOT / "src"),
             "SHIPGATE_BIN": str(recorder), "VERIFY_MODE": "verify", "APPLICATION": "false",
             "CONFIG": "shipgate.yaml", "CI_MODE": "advisory", "OUTPUT_DIR": "reports",
             "PR_COMMENT_STYLE": "capability-review", "INPUT_HEAD_REF": head_ref,
@@ -1000,6 +1038,7 @@ def test_every_reader_of_the_evidence_sees_what_the_run_step_did() -> None:
     assert "nothing in it is validated" in ACTION["inputs"]["upload_artifact"]["description"]
     # Every file the Action's own steps write is removed before the CLI runs.
     before_cli = run["run"].split('"${SHIPGATE_BIN}/agents-shipgate" "${args[@]}"')[0]
+    assert before_cli.index("--check-output-directory") < before_cli.index("rm -f --")
     for artifact in ("attestation.json", "org-evidence-bundle.json", "host-grants.json",
                      "org-status.json", "check-annotations.json", "check-run-payload.json"):
         assert f'"${{OUTPUT_DIR}}/{artifact}"' in before_cli.split("rm -f --", 1)[1], artifact

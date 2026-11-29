@@ -331,6 +331,11 @@ def _run_step(name: str, clone: Path, tmp_path: Path, github: dict[str, str]) ->
         "install.outputs.python": str(bin_dir / "python"),
         "install.outputs.bin": str(bin_dir),
     }
+    github_output = tmp_path / "github-output"
+    if github_output.is_file():
+        scan_outputs = dict(line.split("=", 1) for line in github_output.read_text().splitlines()
+                            if "=" in line)
+        outputs["scan.outputs.exit_code"] = scan_outputs.get("exit_code", "")
 
     def expand(value: str) -> str:
         def replace(match: re.Match[str]) -> str:
@@ -339,7 +344,7 @@ def _run_step(name: str, clone: Path, tmp_path: Path, github: dict[str, str]) ->
                 return outputs[key]
             return inputs[key] if scope == "inputs" else github[key]
         return re.sub(
-            r"\$\{\{\s*(inputs|github|steps)\.((?:python|install)\.outputs\.[\w-]+|\w+)\s*\}\}",
+            r"\$\{\{\s*(inputs|github|steps)\.((?:python|install|scan)\.outputs\.[\w-]+|\w+)\s*\}\}",
             replace,
             value,
         )
@@ -371,13 +376,18 @@ def _run_action(clone: Path, tmp_path: Path, *, base_ref: str = "main") -> Actio
     exit_code = re.findall(r"^exit_code=(\d+)$", (tmp_path / "github-output").read_text(), re.M)
     assert len(exit_code) == 1, (tmp_path / "github-output").read_text()
 
-    # Both run under `always()`; annotations also need the default input on.
-    assert _named_step("Extract Agents Shipgate outputs")["if"] == "${{ always() && steps.scan.outputs.execution_mode == 'manifest' }}"
+    assert "report_directory_ready=true" in (tmp_path / "github-output").read_text()
+    assert _named_step("Extract Agents Shipgate outputs")["if"] == (
+        "${{ always() && steps.scan.outputs.execution_mode == 'manifest' "
+        "&& steps.scan.outputs.report_directory_ready == 'true' }}"
+    )
     assert _inputs()["application"] == "false"
     assert _inputs()["check_annotations"] == "true"
-    for name in ("Extract Agents Shipgate outputs", "Emit Agents Shipgate annotations"):
-        step = _run_step(name, clone, tmp_path, github)
-        assert step.returncode == 0, f"{name}:\n{step.stdout}{step.stderr}"
+    extract = _run_step("Extract Agents Shipgate outputs", clone, tmp_path, github)
+    assert extract.returncode == 0, extract.stdout + extract.stderr
+    if "evidence=validated" in (tmp_path / "github-output").read_text():
+        annotations = _run_step("Emit Agents Shipgate annotations", clone, tmp_path, github)
+        assert annotations.returncode == 0, annotations.stdout + annotations.stderr
 
     reports = clone / _inputs()["output_dir"]
     verifier_path, comment_path = reports / "verifier.json", reports / "pr-comment.md"
