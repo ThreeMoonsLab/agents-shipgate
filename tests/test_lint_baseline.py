@@ -49,7 +49,12 @@ def test_every_function_over_a_limit_is_in_the_baseline_as_measured() -> None:
 
 def test_the_baseline_is_measured_with_the_locked_ruff() -> None:
     baseline = ratchet.load_baseline(REPO_ROOT / ratchet.BASELINE_NAME)
-    assert baseline.ruff_version == ratchet.locked_ruff_version(REPO_ROOT)
+    locked = ratchet.locked_ruff_version(REPO_ROOT)
+    assert baseline.ruff_version == locked, (
+        f"{ratchet.LOCK_NAME} pins ruff {locked}, and {ratchet.BASELINE_NAME} was measured "
+        f"with ruff {baseline.ruff_version}. After moving ruff in the lock, install it "
+        f"({ratchet.INSTALL_COMMAND}) and run `{ratchet.UPDATE_COMMAND}`."
+    )
     assert baseline.limits == ratchet.read_limits(REPO_ROOT)
 
 
@@ -61,10 +66,12 @@ def test_the_baseline_file_is_in_the_form_update_writes() -> None:
 # --- planted trees ----------------------------------------------------------------
 
 
-def _pyproject(limits: ratchet.Limits, extra: str = "") -> str:
+def _pyproject(limits: ratchet.Limits, extra: str = "", *, ruff: str = "", lint: str = "") -> str:
+    """A root ``pyproject.toml``: ``ruff`` and ``lint`` go in those tables, ``extra`` at the end."""
+
     return (
-        '[tool.ruff]\ntarget-version = "py312"\n\n'
-        '[tool.ruff.lint]\nselect = ["F"]\n\n'
+        f'[tool.ruff]\ntarget-version = "py312"\n{ruff}\n'
+        f'[tool.ruff.lint]\nselect = ["F"]\n{lint}\n'
         f"[tool.ruff.lint.mccabe]\nmax-complexity = {limits.max_complexity}\n\n"
         f"[tool.ruff.lint.pylint]\nmax-statements = {limits.max_statements}\n" + extra
     )
@@ -308,6 +315,81 @@ def test_nested_functions_methods_and_async_functions_have_distinct_keys(root: P
     assert _differences(root) == [("grew", "Reader.value[2]", "C901", 4, 5)]
 
 
+OVERLOAD_STUB = """\
+@overload
+def branchy(a: {kind}, b, c) -> {kind}: ...
+
+
+"""
+
+
+@pytest.mark.parametrize("stubs_after", [0, 1, 3])
+def test_overload_stubs_do_not_rename_the_implementation(root: Path, stubs_after: int) -> None:
+    def source(stubs: int) -> str:
+        kinds = ["int", "str", "bytes", "float"][:stubs]
+        header = "from typing import overload\n\n\n"
+        return header + "".join(OVERLOAD_STUB.format(kind=kind) for kind in kinds) + BRANCHY
+
+    _plant(root, {"pkg/a.py": source(2)})
+    _update(root)
+    assert _entries(root) == {("pkg/a.py", "branchy", "C901"): 4}
+    _plant(root, {"pkg/a.py": source(stubs_after)})
+    assert _compare(root).ok
+
+
+def test_an_overload_stub_ruff_reports_has_its_own_key(root: Path) -> None:
+    (root / "pyproject.toml").write_text(_pyproject(ratchet.Limits(1, 6)))
+    stub = (
+        "from typing import overload\n\n\n@overload\ndef f(a):\n    if a:\n        return 1\n\n\n"
+    )
+    _plant(root, {"pkg/a.py": stub + "def f(a):\n    if a:\n        return 1\n    return 0\n"})
+    _update(root)
+    assert sorted(function for (_, function, _) in _entries(root)) == ["f", "f[overload 1]"]
+
+
+#: Ruff configuration that would exempt ``pkg/b.py``, or every function under
+#: ``pkg/``, if the check read it: per case, files to add and the root's
+#: ``[tool.ruff]`` and ``[tool.ruff.lint]`` additions.
+EXEMPTING_CONFIGURATIONS = {
+    "nested ruff.toml raising the limits": (
+        {
+            "pkg/ruff.toml": 'extend = "../pyproject.toml"\n'
+            "[lint.mccabe]\nmax-complexity = 250\n[lint.pylint]\nmax-statements = 500\n"
+        },
+        "",
+        "",
+    ),
+    "nested ruff.toml lint.exclude": (
+        {"pkg/ruff.toml": 'extend = "../pyproject.toml"\n[lint]\nexclude = ["b.py"]\n'},
+        "",
+        "",
+    ),
+    "nested ruff.toml exclude": (
+        {"pkg/ruff.toml": 'extend = "../pyproject.toml"\nexclude = ["b.py"]\n'},
+        "",
+        "",
+    ),
+    "nested pyproject.toml at ruff's default limits": (
+        {"pkg/pyproject.toml": "[tool.ruff]\nline-length = 100\n"},
+        "",
+        "",
+    ),
+    "root lint.exclude": ({}, "", 'exclude = ["pkg/b.py"]\n'),
+    "root extend-exclude": ({}, 'extend-exclude = ["pkg/b.py"]\n', ""),
+}
+
+
+@pytest.mark.parametrize("case", sorted(EXEMPTING_CONFIGURATIONS))
+def test_no_ruff_configuration_exempts_a_function(root: Path, case: str) -> None:
+    files, ruff_extra, lint_extra = EXEMPTING_CONFIGURATIONS[case]
+    _plant(root, {"pkg/a.py": BRANCHY})
+    _update(root)
+    (root / "pyproject.toml").write_text(_pyproject(LIMITS, ruff=ruff_extra, lint=lint_extra))
+    _plant(root, {**files, "pkg/b.py": BRANCHY.replace("def branchy", "def other")})
+    # The listed function is still measured, and the new one is still new.
+    assert _differences(root) == [("new", "other", "C901", None, 4)]
+
+
 def test_a_noqa_comment_or_a_per_file_ignore_does_not_exempt_a_function(root: Path) -> None:
     (root / "pyproject.toml").write_text(
         _pyproject(
@@ -381,6 +463,41 @@ def test_update_refuses_a_ruff_other_than_the_locked_one(root: Path) -> None:
         _update(root)
     assert not (root / ratchet.BASELINE_NAME).exists()
     assert _main(root, "--update") == 2
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        b'# -*- coding: latin-1 -*-\nx = "\xe9"\n',
+        b'x = "\xff"\n',
+    ],
+)
+def test_a_file_ruff_cannot_read_is_refused(root: Path, content: bytes) -> None:
+    """Ruff skips such a file with a warning and reports nothing in it, unless E902 is selected."""
+
+    _plant(root, {"pkg/a.py": "def small():\n    return 1\n"})
+    _update(root)
+    (root / "pkg" / "b.py").write_bytes(content + BRANCHY.encode())
+    with pytest.raises(ratchet.RatchetError, match=r"could not read a file \(E902\)"):
+        _compare(root)
+    assert _main(root) == 2
+    assert _main(root, "--update") == 2
+
+
+def test_a_listed_file_an_ignore_file_hides_is_refused(root: Path) -> None:
+    _plant(root, {"pkg/a.py": BRANCHY, "pkg/b.py": BRANCHY})
+    _update(root)
+    before = (root / ratchet.BASELINE_NAME).read_text(encoding="utf-8")
+    (root / ".ignore").write_text("pkg/a.py\n")
+    with pytest.raises(ratchet.RatchetError, match="no longer lints pkg/a.py"):
+        _compare(root)
+    with pytest.raises(ratchet.RatchetError, match="no longer lints pkg/a.py"):
+        _update(root)
+    assert (root / ratchet.BASELINE_NAME).read_text(encoding="utf-8") == before
+    assert _main(root) == 2
+    # A deleted file is gone, and that only tightens.
+    (root / "pkg" / "a.py").unlink()
+    assert _differences(root) == [("gone", "branchy", "C901", 4, None)]
 
 
 def test_a_file_ruff_cannot_parse_is_refused(root: Path) -> None:

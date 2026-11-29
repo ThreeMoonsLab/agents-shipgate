@@ -236,8 +236,11 @@ name and rule, never by line. `tests/test_lint_baseline.py` runs
 and on a listed function that grows, and on a listed one that shrinks or is
 gone until the file records it. Plain `ruff check .` does not select the two
 rules: the baseline stands in for the `# noqa` comment each listed function
-would otherwise need, and neither a `# noqa` nor `per-file-ignores` exempts a
-function from the check.
+would otherwise need. The check reads no ruff configuration except, from the
+root `pyproject.toml`, the two limits, `target-version` and `extend-include`.
+Nothing else exempts a function: not a `# noqa`, not `per-file-ignores`, not
+an `exclude` and not a nested `ruff.toml`. A listed file that an ignore file
+starts hiding is refused, rather than its entries being read as gone.
 
 When it fails, prefer splitting the function. Otherwise run
 

@@ -39,13 +39,22 @@ the current one and growing back to the old size is caught as growth.
 the direction, and its diff is what review reads: an added or raised entry
 needs a reason in the pull request.
 
+The baseline is the only exemption. Ruff runs with ``--isolated``, so it reads
+no configuration file: a nested ``ruff.toml`` or ``pyproject.toml``, an
+``exclude``, ``lint.exclude`` or ``per-file-ignores`` exempts nothing. This
+script passes ruff what it needs from the root ``pyproject.toml`` instead: the
+two limits, ``target-version`` and ``extend-include``. The files checked are
+therefore ruff's default selection under the root, which honours ignore files
+such as ``.gitignore``, plus that ``extend-include``. With ``--ignore-noqa``, a
+``# noqa`` comment exempts nothing either.
+
 Exit ``2`` means no comparison was made, and is never a pass: ruff did not run
-or failed, printed output this script cannot read, is not the version the
-baseline was measured with (``C901`` counts can change between ruff versions),
-or reported something this script cannot attribute to one function definition.
-Ruff runs with ``--ignore-noqa`` and with ``per-file-ignores`` emptied, so
-neither a comment nor a configuration entry can exempt a function: the
-baseline is the only exemption. ``tests/test_lint_baseline.py`` runs the
+or failed, printed output this script cannot read, could not read a file
+(``E902``), is not the version the baseline was measured with (``C901`` counts
+can change between ruff versions), or reported something this script cannot
+attribute to one function definition. So does a listed file that still exists
+but that ruff no longer lints, because an ignore file now hides it: its entries
+would otherwise read as ``gone``. ``tests/test_lint_baseline.py`` runs the
 comparison in the test suite.
 """
 
@@ -108,21 +117,9 @@ _COMMENT = (
     f"`{UPDATE_COMMAND}`, never by hand; see the script's docstring (#495)."
 )
 
-_RUFF_ARGS = (
-    "check",
-    "--no-cache",
-    "--ignore-noqa",
-    "--select",
-    ",".join(RULES),
-    "--config",
-    "lint.per-file-ignores = {}",
-    "--config",
-    "lint.extend-per-file-ignores = {}",
-    "--output-format",
-    "json",
-    "--exit-zero",
-    ".",
-)
+#: The two rules, and ``E902``, which ruff reports for a file it cannot read: a
+#: file it skipped would otherwise read as a file with no function over a limit.
+_SELECT = (*RULES, "E902")
 
 _MESSAGES = {
     "C901": re.compile(r"`(?P<name>[^`]+)` is too complex \((?P<value>\d+) > (?P<limit>\d+)\)"),
@@ -221,15 +218,22 @@ class Comparison:
 # --- configuration ----------------------------------------------------------------
 
 
-def read_limits(root: Path) -> Limits:
-    """The two limits ``root/pyproject.toml`` records."""
+def _ruff_table(root: Path) -> dict:
+    """``[tool.ruff]`` of ``root/pyproject.toml``."""
 
     path = root / "pyproject.toml"
     try:
         document = tomllib.loads(path.read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
         raise RatchetError(f"cannot read {path}: {exc}") from exc
-    lint = _table(_table(_table(document, "tool"), "ruff"), "lint")
+    return _table(_table(document, "tool"), "ruff")
+
+
+def read_limits(root: Path) -> Limits:
+    """The two limits ``root/pyproject.toml`` records."""
+
+    path = root / "pyproject.toml"
+    lint = _table(_ruff_table(root), "lint")
     values = []
     for table, option in (("mccabe", "max-complexity"), ("pylint", "max-statements")):
         value = _table(lint, table).get(option)
@@ -244,6 +248,42 @@ def read_limits(root: Path) -> Limits:
 def _table(document: object, name: str) -> dict:
     value = document.get(name, {}) if isinstance(document, dict) else None
     return value if isinstance(value, dict) else {}
+
+
+def ruff_check_args(root: Path, limits: Limits) -> list[str]:
+    """``ruff check`` reading no configuration file, given what the root records.
+
+    ``--isolated`` keeps every ruff configuration out, nested ones included, so
+    the limits are passed explicitly, with the root's ``target-version`` (which
+    decides what parses) and ``extend-include`` (which adds files, such as the
+    repository launcher). Nothing that removes a file or a rule is passed.
+    """
+
+    ruff = _ruff_table(root)
+    args = [
+        "check",
+        "--isolated",
+        "--no-cache",
+        "--config",
+        f"lint.mccabe.max-complexity = {limits.max_complexity}",
+        "--config",
+        f"lint.pylint.max-statements = {limits.max_statements}",
+    ]
+    target = ruff.get("target-version")
+    if target is not None:
+        if not isinstance(target, str) or not re.fullmatch(r"py3\d+", target):
+            raise RatchetError(
+                f"{root / 'pyproject.toml'}: [tool.ruff] target-version is {target!r}"
+            )
+        args += ["--target-version", target]
+    include = ruff.get("extend-include", [])
+    if not isinstance(include, list) or not all(isinstance(item, str) for item in include):
+        raise RatchetError(
+            f"{root / 'pyproject.toml'}: [tool.ruff] extend-include is not a list of strings"
+        )
+    if include:
+        args += ["--config", f"extend-include = {json.dumps(include)}"]
+    return args
 
 
 def locked_ruff_version(root: Path) -> str:
@@ -296,10 +336,21 @@ def ruff_version(ruff: Sequence[str], root: Path) -> str:
     return match.group(1)
 
 
-def run_ruff(ruff: Sequence[str], root: Path) -> list[dict]:
+def run_ruff(ruff: Sequence[str], root: Path, limits: Limits) -> list[dict]:
     """Ruff's JSON diagnostics for the two rules, over every file it lints under ``root``."""
 
-    proc = _run([*ruff, *_RUFF_ARGS], root)
+    argv = [
+        *ruff,
+        *ruff_check_args(root, limits),
+        "--ignore-noqa",
+        "--select",
+        ",".join(_SELECT),
+        "--output-format",
+        "json",
+        "--exit-zero",
+        ".",
+    ]
+    proc = _run(argv, root)
     if proc.returncode != 0:
         raise RatchetError(f"ruff exited {proc.returncode}: {_tail(proc.stderr)}")
     try:
@@ -315,6 +366,34 @@ def run_ruff(ruff: Sequence[str], root: Path) -> list[dict]:
     return diagnostics
 
 
+def linted_files(ruff: Sequence[str], root: Path, limits: Limits) -> set[str]:
+    """The files under ``root`` that the same ``ruff check`` lints, relative and POSIX."""
+
+    proc = _run([*ruff, *ruff_check_args(root, limits), "--show-files", "."], root)
+    if proc.returncode != 0:
+        raise RatchetError(f"ruff --show-files exited {proc.returncode}: {_tail(proc.stderr)}")
+    resolved_root = root.resolve()
+    return {
+        _relative(line.strip(), resolved_root) for line in proc.stdout.splitlines() if line.strip()
+    }
+
+
+def _relative(filename: str, resolved_root: Path) -> str:
+    """``filename``, which ruff printed absolute, relative to the root.
+
+    Ruff runs in the resolved root and prints paths under it, so a file's own
+    path is not resolved and a linked file keeps its name. Resolving it is the
+    fallback, for a platform that spells the same directory two ways.
+    """
+
+    for candidate in (Path(filename), Path(os.path.realpath(filename))):
+        try:
+            return candidate.relative_to(resolved_root).as_posix()
+        except ValueError:
+            continue
+    raise RatchetError(f"ruff reported a file outside {resolved_root}: {filename}")
+
+
 # --- attributing a diagnostic to a function ---------------------------------------
 
 
@@ -324,15 +403,36 @@ def function_index(source: bytes) -> dict[tuple[int, int], tuple[str, str]]:
     Rows and columns are 1-based, as ruff reports a function's location: the
     position of its name. The key name is the qualified name, ``outer``,
     ``Class.method`` or ``outer.<locals>.inner``, with ``[2]``, ``[3]``, ...
-    appended to a repeated one in source order.
+    appended to a repeated one in source order. ``@overload`` stubs are
+    numbered apart, as ``name[overload 1]``, ``name[overload 2]``, ..., so
+    adding or removing a stub does not rename the implementation.
     """
 
     try:
         tree = ast.parse(source)
         names = _def_names(source)
-    except (SyntaxError, ValueError, tokenize.TokenError) as exc:
-        raise RatchetError(f"cannot parse: {exc}") from exc
-    functions: list[tuple[int, int, str, str]] = []
+    except (SyntaxError, ValueError, RecursionError, tokenize.TokenError) as exc:
+        raise RatchetError(f"cannot parse: {exc!r}") from exc
+    functions = sorted(_functions(tree))
+    if [function[3] for function in functions] != [name for *_, name in names]:
+        raise RatchetError("its function definitions and its `def` tokens do not line up")
+    seen: Counter[tuple[str, bool]] = Counter()
+    index: dict[tuple[int, int], tuple[str, str]] = {}
+    for (_, _, qualname, name, overload), (row, column, _) in zip(functions, names, strict=True):
+        seen[qualname, overload] += 1
+        count = seen[qualname, overload]
+        if overload:
+            key_name = f"{qualname}[overload {count}]"
+        else:
+            key_name = qualname if count == 1 else f"{qualname}[{count}]"
+        index[(row, column + 1)] = (key_name, name)
+    return index
+
+
+def _functions(tree: ast.AST) -> list[tuple[int, int, str, str, bool]]:
+    """``(line, column, qualified name, name, is an overload stub)`` per definition."""
+
+    functions: list[tuple[int, int, str, str, bool]] = []
     pending: list[tuple[ast.AST, str, bool]] = [(tree, "", False)]
     while pending:
         node, scope, in_function = pending.pop()
@@ -346,18 +446,18 @@ def function_index(source: bytes) -> dict[tuple[int, int], tuple[str, str]]:
                 qualname = f"{scope}.{child.name}" if scope else child.name
             is_function = isinstance(child, _FUNCTIONS)
             if is_function:
-                functions.append((child.lineno, child.col_offset, qualname, child.name))
+                overload = any(_is_overload(item) for item in child.decorator_list)
+                functions.append((child.lineno, child.col_offset, qualname, child.name, overload))
             pending.append((child, qualname, is_function))
-    functions.sort()
-    if [name for *_, name in functions] != [name for *_, name in names]:
-        raise RatchetError("its function definitions and its `def` tokens do not line up")
-    seen: Counter[str] = Counter()
-    index: dict[tuple[int, int], tuple[str, str]] = {}
-    for (_, _, qualname, name), (row, column, _) in zip(functions, names, strict=True):
-        seen[qualname] += 1
-        key_name = qualname if seen[qualname] == 1 else f"{qualname}[{seen[qualname]}]"
-        index[(row, column + 1)] = (key_name, name)
-    return index
+    return functions
+
+
+def _is_overload(decorator: ast.expr) -> bool:
+    """``@overload``, ``@typing.overload`` or ``@typing_extensions.overload``."""
+
+    if isinstance(decorator, ast.Name):
+        return decorator.id == "overload"
+    return isinstance(decorator, ast.Attribute) and decorator.attr == "overload"
 
 
 def _def_names(source: bytes) -> list[tuple[int, int, str]]:
@@ -392,6 +492,10 @@ def _read_diagnostic(diagnostic: Mapping[str, object], limits: Limits) -> _Repor
     code, filename, message = (diagnostic.get(f) for f in ("code", "filename", "message"))
     location = diagnostic.get("location")
     where = f"{filename}: {message}"
+    if code == "E902":
+        raise RatchetError(
+            f"ruff could not read a file (E902), so it measured nothing in it: {where}"
+        )
     if code not in RULES:
         raise RatchetError(
             f"ruff reported {code or 'an error'} rather than {' or '.join(RULES)} at {where}"
@@ -435,23 +539,15 @@ def measure(
 ) -> dict[Key, int]:
     """Each reported function's key and measured value, or a refusal."""
 
-    # Ruff runs in the resolved root and prints absolute paths under it. A file's
-    # own path is not resolved, so a linked file keeps its name.
     resolved_root = root.resolve()
-    indexes: dict[Path, dict[tuple[int, int], tuple[str, str]]] = {}
+    indexes: dict[str, dict[tuple[int, int], tuple[str, str]]] = {}
     measured: dict[Key, int] = {}
     for diagnostic in diagnostics:
         reported = _read_diagnostic(diagnostic, limits)
-        path = Path(reported.filename)
-        try:
-            relative = path.relative_to(resolved_root).as_posix()
-        except ValueError as exc:
-            raise RatchetError(
-                f"ruff reported a file outside {resolved_root}: {reported.filename}"
-            ) from exc
-        if path not in indexes:
-            indexes[path] = _index_file(path, relative)
-        found = indexes[path].get((reported.row, reported.column))
+        relative = _relative(reported.filename, resolved_root)
+        if relative not in indexes:
+            indexes[relative] = _index_file(resolved_root / relative, relative)
+        found = indexes[relative].get((reported.row, reported.column))
         if found is None or reported.name not in (None, found[1]):
             raise RatchetError(
                 f"{relative}:{reported.row}:{reported.column}: ruff reported {reported.rule} "
@@ -578,10 +674,39 @@ def compare(recorded: Mapping[Key, int], measured: Mapping[Key, int]) -> tuple[D
     return tuple(differences)
 
 
+def _refuse_hidden_files(
+    ruff: Sequence[str],
+    root: Path,
+    limits: Limits,
+    recorded: Mapping[Key, int],
+    measured: Mapping[Key, int],
+) -> None:
+    """Refuse when a listed file that still exists is one ruff no longer lints.
+
+    Its functions would read as ``gone``, which only tightens, when nothing in
+    them changed: an ignore file such as ``.gitignore`` or ``.ignore`` now
+    hides the file from ruff, and from ``ruff check .`` with it.
+    """
+
+    paths = {key.path for key in recorded.keys() - measured.keys() if (root / key.path).is_file()}
+    if not paths:
+        return
+    hidden = sorted(paths - linted_files(ruff, root, limits))
+    if hidden:
+        raise RatchetError(
+            f"ruff no longer lints {', '.join(hidden)}, which {BASELINE_NAME} lists and which "
+            "still exist, so their entries would read as gone; an ignore file such as "
+            ".gitignore or .ignore, or one of ruff's default exclusions, now hides them. If a "
+            f"file is meant to leave the check, delete its entries from {BASELINE_NAME} by "
+            "hand and say why in the pull request."
+        )
+
+
 def compare_tree(root: Path, baseline_path: Path, ruff: Sequence[str] | None = None) -> Comparison:
     """Compare the tree under ``root`` with the baseline at ``baseline_path``."""
 
     ruff = RUFF if ruff is None else ruff
+    root = root.resolve()
     baseline = load_baseline(baseline_path)
     limits = read_limits(root)
     version = ruff_version(ruff, root)
@@ -595,7 +720,8 @@ def compare_tree(root: Path, baseline_path: Path, ruff: Sequence[str] | None = N
         )
     if limits != baseline.limits:
         return Comparison(limits, (baseline.limits, limits), ())
-    measured = measure(root, run_ruff(ruff, root), limits)
+    measured = measure(root, run_ruff(ruff, root, limits), limits)
+    _refuse_hidden_files(ruff, root, limits, baseline.entries, measured)
     return Comparison(limits, None, compare(baseline.entries, measured))
 
 
@@ -609,6 +735,7 @@ def update_tree(
     """
 
     ruff = RUFF if ruff is None else ruff
+    root = root.resolve()
     version = ruff_version(ruff, root)
     locked = locked_ruff_version(root)
     if version != locked:
@@ -617,11 +744,13 @@ def update_tree(
             f"baseline must be measured with the locked ruff. Install it: {INSTALL_COMMAND}"
         )
     limits = read_limits(root)
-    measured = measure(root, run_ruff(ruff, root), limits)
+    measured = measure(root, run_ruff(ruff, root, limits), limits)
     try:
         previous: Baseline | None = load_baseline(baseline_path)
     except RatchetError:
         previous = None
+    if previous is not None:
+        _refuse_hidden_files(ruff, root, limits, previous.entries, measured)
     baseline = Baseline(version, limits, measured)
     _write(baseline_path, render_baseline(baseline))
     if previous is None or previous.limits != limits:
