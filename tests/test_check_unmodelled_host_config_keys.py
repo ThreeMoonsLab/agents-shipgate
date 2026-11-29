@@ -24,7 +24,9 @@ Both now share one answer (``parse_failure_kind_was_read``). These tests pin:
   comparable with rows; and beside an input issue with no row of its own
   (an unreadable legacy host policy), every projection, the deprecated
   ``codex-boundary-json`` and ``check --diff`` / MCP included, adds
-  ``BOUNDARY-INPUT-INCOMPLETE``, stops for a human and takes a new audit id.
+  ``BOUNDARY-INPUT-INCOMPLETE``, stops for a human and takes a new audit id;
+* ``diff`` names the same keys in the file's coverage, beside a row or not,
+  wherever its readers do not compare them either (#1153).
 
 Some of these keys are still modelled by the host comparison
 (``enabledPlugins`` and ``extraKnownMarketplaces`` as plugin grants); only the
@@ -628,6 +630,118 @@ def test_provided_diff_with_an_unmodelled_key_is_comparable(
         assert payload["control"]["state"] == "human_review_required"
         assert not any(payload["control"]["permissions"].values())
     assert cli["audit_id"] == mcp["audit_id"]
+
+
+# --- diff names the keys check names (#1153) ---------------------------------
+#
+# `check` names each key above in `unknown_host_config_key` evidence. `diff`
+# names a key its own readers do not compare in the file's coverage `detail`,
+# whether or not the file also gives a row. The two sets are compared only
+# where both commands treat the key as unmodelled. Every variant is placed in
+# exactly one of the three groups below, so a new one must be placed too.
+
+#: Both commands name the key: `diff` in the coverage detail, beside a row or not.
+_DIFF_NAMES_THE_KEY = (
+    "disabled_mcpjson_servers",
+    "output_style",
+    "shell_allow_rule_plus_unknown_key",
+)
+#: `diff` compares these as plugin grants, so the change is a row it shows,
+#: not a key it names. Only the boundary rules lack them.
+_DIFF_COMPARES_THE_KEY = (
+    "enabled_plugins_added",
+    "enabled_plugins_added_disabled",
+    "enabled_plugins_true_to_false",
+    "extra_known_marketplaces_only",
+    "local_settings_enabled_plugins",
+)
+#: The Cursor reader publishes no keys it does not compare, so `diff` names no
+#: Cursor key, alone or beside a row. A known gap outside #1153.
+_DIFF_NAMES_NO_CURSOR_KEY = ("cursor_cli_unknown_key",)
+_NOT_COMPARED = "keys this entry does not compare: "
+
+
+def _diff(tmp_path: Path, *extra: str):
+    invoked = runner.invoke(
+        app,
+        ["diff", "--workspace", str(tmp_path), "--base", "main", *extra],
+        env={"NO_COLOR": "1"},
+    )
+    assert invoked.exit_code == 0, invoked.output
+    return invoked.output
+
+
+def test_every_variant_has_a_place_in_the_diff_parity_groups() -> None:
+    groups = (_DIFF_NAMES_THE_KEY, _DIFF_COMPARES_THE_KEY, _DIFF_NAMES_NO_CURSOR_KEY)
+    placed = [variant for group in groups for variant in group]
+    assert sorted(placed) == sorted(_VARIANTS)
+
+
+@pytest.mark.parametrize("mode", ["worktree", "git_range"])
+@pytest.mark.parametrize(
+    "variant",
+    [
+        *_DIFF_NAMES_THE_KEY,
+        *(
+            pytest.param(
+                variant,
+                marks=pytest.mark.xfail(
+                    strict=True,
+                    raises=AssertionError,
+                    reason="the Cursor reader publishes no unmodelled keys, so diff names none",
+                ),
+            )
+            for variant in _DIFF_NAMES_NO_CURSOR_KEY
+        ),
+    ],
+)
+def test_diff_names_the_unmodelled_keys_check_names(
+    tmp_path: Path, variant: str, mode: str
+) -> None:
+    """The same change, the same keys, beside a row or alone (#1153).
+
+    ``shell_allow_rule_plus_unknown_key`` is the #1153 shape: the allow rule
+    is a row, and `diff` dropped ``outputStyle`` beside it.
+    """
+
+    path, base, head, key, *_ = _VARIANTS[variant]
+    range_args = _repo(tmp_path, path, base, head, mode=mode)
+
+    boundary = json.loads(_check(tmp_path, range_args, "agent-boundary-json").output)
+    checked = sorted(
+        item["evidence"]["key"]
+        for item in boundary["violations"]
+        if item["evidence"].get("kind") == "unknown_host_config_key"
+    )
+    payload = json.loads(_diff(tmp_path, "--json"))
+    named = [
+        sorted(item["detail"].removeprefix(_NOT_COMPARED).split(", "))
+        for item in payload["coverage"]["items"]
+        if item["source"] == path and (item["detail"] or "").startswith(_NOT_COMPARED)
+    ]
+
+    assert named == [checked] == [[key]]
+    assert f"({_NOT_COMPARED}{key})" in _diff(tmp_path)
+
+
+@pytest.mark.parametrize("variant", _DIFF_COMPARES_THE_KEY)
+def test_diff_shows_a_key_it_compares_as_a_row(tmp_path: Path, variant: str) -> None:
+    """Why the plugin keys are not parity cases: `diff` reads them as grants."""
+
+    path, base, head, key, *_ = _VARIANTS[variant]
+    range_args = _repo(tmp_path, path, base, head, mode="git_range")
+
+    boundary = json.loads(_check(tmp_path, range_args, "agent-boundary-json").output)
+    assert {"kind": "unknown_host_config_key", "key": key} in [
+        item["evidence"] for item in boundary["violations"]
+    ]
+    payload = json.loads(_diff(tmp_path, "--json"))
+    assert [row["subject"] for row in payload["rows"]] == [f"claude-code {path}"]
+    assert [
+        (item["status"], item["rows"], item["detail"])
+        for item in payload["coverage"]["items"]
+        if item["source"] == path
+    ] == [("compared", 1, None)]
 
 
 # --- the shared read/unread answer ------------------------------------------
