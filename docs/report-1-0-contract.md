@@ -165,7 +165,7 @@ answer that is not "read six documents".
 
 | Surface | Stability | Note |
 | --- | --- | --- |
-| Exit codes `0` / `2` / `3` / `4` / `6` / `20` | stable | Read `agents-shipgate contract --json` → `exit_code_policy` for the authoritative map. |
+| Exit codes `0` / `2` / `3` / `4` / `5` / `6` / `20` | stable | Read `agents-shipgate contract --json` → `exit_code_policy` for the authoritative map. |
 | `release_decision.decision` as the release gate | stable | The only release gate. Nothing else is. |
 | `shipgate.agent_control/v1`, `agent_boundary_result/v2` | stable | `minimum_control_contract_version` is `21` and unchanged by the freeze. |
 | `contract --json` field set | stable | Additive. |

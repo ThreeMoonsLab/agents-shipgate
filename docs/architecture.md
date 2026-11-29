@@ -3,7 +3,7 @@
 A single-page summary of the `agents-shipgate` codebase for new
 contributors and AI coding agents extending the project. Current as of
 2026-07-13; auto-checked against `agents-shipgate contract --json`:
-runtime contract `42`, report schema `v1.0`, packet schema `v0.18`.
+runtime contract `43`, report schema `v1.0`, packet schema `v0.18`.
 
 For the per-field stability contract, see
 [`../STABILITY.md`](../STABILITY.md). For the agent-facing field index,
@@ -678,11 +678,12 @@ contract. Headlines:
   `docs/report-schema.v<version>.json`.
 - **Packet JSON shape** is additive across the `0.x` line. Current
   `packet_schema_version: "0.18"`; older schemas frozen.
-- **Exit codes**: `0` pass, `2` manifest config error, `3` input
-  parse error, `4` other error, `6` baseline integrity failure (strict
-  `baseline verify` only), `20` gate failure (a `fail_on` match in either
-  mode, or strict mode's own conditions; see
-  [STABILITY.md § Exit codes](../STABILITY.md#exit-codes)).
+- **Exit codes**: `0` success, `2` configuration or usage error, `3`
+  input parse error, `4` other error, `5` write refused, `6` baseline
+  integrity failure, `20` gate failure; the rule for each is in
+  [STABILITY.md § Exit codes](../STABILITY.md#exit-codes). One table,
+  `src/agents_shipgate/schemas/exit_codes.py`, is the source of every
+  published copy.
 - **Check IDs** never change in published versions; legacy aliases
   expand via `core/check_ids.py`.
 - **Gating signal** is `release_decision.decision`. Do not gate on

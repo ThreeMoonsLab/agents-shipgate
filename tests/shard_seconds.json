@@ -167,6 +167,7 @@
   "tests/test_evidence_gap_ranking.py": 1.9,
   "tests/test_evidence_packet.py": 22.0,
   "tests/test_exec_equivalent_permissions.py": 21.4,
+  "tests/test_exit_codes.py": 14.1,
   "tests/test_explain_finding.py": 3.7,
   "tests/test_external_helper_constructor_ownership.py": 122.6,
   "tests/test_fastmcp_injection_contract.py": 0.0,
@@ -982,6 +983,17 @@
    "case_count": 156,
    "command": "python -m pytest -m \"not perf and not slow\" tests/test_validation_error_messages.py tests/test_agent_mode.py --junitxml=i1040-weights.xml",
    "time_basis": "JUnit testcase time; original full-suite measurements retained. One test, the package source walk, builds the package index and is 6.8 s of the file; the synthetic cases index only their own source. The same run put the 17 cases #1040 added to tests/test_agent_mode.py at 0.2 s, so that file keeps its full-suite weight"
+  },
+  {
+   "source": "junit",
+   "measured_at": "a4aafdd601 with issue #1045 exit-code table (load average ~8, -n 0)",
+   "report_sha256": "b64ca10fff38c76273cdf27797f4162a436d30b59614e0037cdc212bce59842d",
+   "files": {
+    "tests/test_exit_codes.py": 14.1
+   },
+   "case_count": 30,
+   "command": "python -m pytest tests/test_exit_codes.py --junitxml=exit-codes.xml",
+   "time_basis": "JUnit testcase time; original full-suite measurements retained"
   }
  ]
 }
