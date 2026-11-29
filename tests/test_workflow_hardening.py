@@ -249,8 +249,10 @@ def test_the_concurrency_rule_reads_every_pull_request_workflow() -> None:
         path.name for path in PULL_REQUEST_WORKFLOWS
     }
     # The group starts with `github.workflow`; two workflows of one name would
-    # cancel each other's runs.
-    assert len(set(names)) == len(names), names
+    # cancel each other's runs. GitHub compares group names without regard to
+    # case, so neither may `CI` and `ci`.
+    folded = [name.casefold() for name in names]
+    assert len(set(folded)) == len(folded), names
 
 
 @pytest.mark.parametrize("path", PULL_REQUEST_WORKFLOWS, ids=_relative)
