@@ -397,7 +397,10 @@ Check the run's readiness summary before tagging:
   behind them is the `tests` job's `release-dependency-audit` artifact: one
   directory per subject, holding the lock snapshots, the audited pins,
   pip-audit's report and `evidence.json`, which records the lock and inventory
-  digests, the pip-audit version, the advisory source and the run times.
+  digests, the pip-audit version, the advisory source and the run times. Both
+  audit the pins the runner's markers select, Linux and CPython 3.12. A pin
+  only another platform installs, such as `colorama` from `dev.txt` on
+  Windows, is not audited.
 
 ### The failure path is rehearsed automatically
 
@@ -842,11 +845,13 @@ with an unchanged candidate can be retried against the same tag and commit.
 
 A `Dependency audit` step that exits `2` could not establish complete coverage,
 most often because PyPI's advisory service did not answer. The step fails
-closed. Its log carries pip-audit's own message, and `evidence.json` in the
-`release-dependency-audit` artifact records the error, or the pins that were
-skipped, unsupported or not installed as locked. With an unchanged candidate a
-service outage is a transient failure. Exit `1` means a pinned package has a
-known advisory, and updating the lock changes the source.
+closed. The cause of an outage is in the step's log, where pip-audit prints it.
+`evidence.json` in the `release-dependency-audit` artifact records pip-audit's
+exit code and, when pip-audit wrote no report, only that the report is
+missing. Otherwise it lists the pins that were skipped, unsupported or not
+installed as locked. With an unchanged candidate a service outage is a
+transient failure. Exit `1` means a pinned package has a known advisory, and
+updating the lock changes the source.
 
 If fixing the cause changes the source, fix it on the branch, cut a new version
 and use a new tag. Rebuild and refresh the qualification, signing and rehearsal
