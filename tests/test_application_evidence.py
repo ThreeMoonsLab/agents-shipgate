@@ -40,6 +40,7 @@ from test_application_read_same import (
 )
 from typer.testing import CliRunner
 
+from agents_shipgate.cli.application_caveats import CALLER, reason_class
 from agents_shipgate.cli.application_evidence import (
     build_index,
     consumer_line,
@@ -273,6 +274,34 @@ def test_an_opaque_use_that_is_not_a_consumer_stays_as_read(repo):
     [row] = result["rows"]
     assert row["change"] == "changed"
     assert row["caveats"] and all("used opaquely" in caveat["reason"] for caveat in row["caveats"])
+
+
+def test_the_derived_d2_reason_stays_while_its_cause_stays(repo):
+    """D2 is open: the derived "incomplete binding path" goes only with the cause it restates.
+
+    The README shape with its ``Agent`` class also handed to a function the
+    reader does not follow (``describe(Agent)``): that opaque use is not the
+    framework's own, so the constructor doubt is not answered, and the added
+    tool on the existing agent keeps the binding graph's derived reason and
+    stays withheld. The classifier's D2 markers are part 1's, unchanged.
+    """
+
+    extra = "\n\ndef describe(kind):\n    return kind.__name__\n\n\nKIND = describe(Agent)\n"
+    base = commit(repo, {"app.py": _readme(BASE_TOOLS) + extra})
+    head = commit(repo, {"app.py": _readme() + extra})
+    result = run(repo, base, head)
+
+    [row] = [row for row in result["rows"] if row["tool"] == "issue_refund"]
+    assert (row["change"], row["candidate_change"], row["caveats"]) == ("not_established", "added", [])
+    assert any("incomplete binding path" in reason for reason in row["uncertainty"]["base"])
+    assert reason_class(
+        "A possibly reachable tool has an incomplete binding path; provide a complete static graph or reviewed declaration."
+    ) == CALLER
+    assert reason_class(
+        "OpenAI Agents SDK agent 'a' at app.py:3 uses a dynamic tools expression; its binding graph is incomplete. "
+        "Not read: the caller's returned agent handle may change its capability list (app.py:9)."
+    ) == CALLER
+    assert result["comparison_status"] == "partial"
 
 
 def test_scopeiq_states_the_new_python_exec_binding_once_its_doubts_are_answered(repo):
