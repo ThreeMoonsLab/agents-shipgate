@@ -20,6 +20,10 @@ actions under `.github/actions/`, and hold each one to the rules:
   `with:`, never to a whole workflow, job, job container or service.
 * Every job that runs steps has a `timeout-minutes`.
 
+Every workflow a pull request triggers also cancels the run for the pull
+request's previous head, and nothing else is ever cancelled (#1050): see the
+`concurrency` section.
+
 The last section holds the other half of #1033: in `ci.yml`, a failing
 `mcp-extra` job fails `coverage`, a check the ruleset requires.
 """
@@ -143,6 +147,189 @@ def test_every_job_that_runs_steps_has_a_timeout(path: Path) -> None:
     ]
 
     assert not missing, f"{_relative(path)}: jobs without a positive `timeout-minutes`: {missing}"
+
+
+# --------------------------------------------------------------------------
+# concurrency: a new push to a pull request cancels its previous run, and
+# nothing else is cancelled
+# --------------------------------------------------------------------------
+#
+# GitHub keeps at most one running and one pending run per group, and a run
+# that joins the queue cancels the one already pending even when
+# `cancel-in-progress` is false. A group that pushes to `main` shared would
+# therefore lose a merge's run whenever two more landed behind it, so only
+# `pull_request` runs may share one (#1050).
+
+SUPERSEDED_RUNS = {
+    "group": (
+        "${{ github.workflow }}-${{ github.event_name }}-${{ github.event_name == 'pull_request'"
+        " && github.event.pull_request.number || github.run_id }}"
+    ),
+    "cancel-in-progress": "${{ github.event_name == 'pull_request' }}",
+}
+# Fixed names: two tags or two dispatches never publish at once, and nothing
+# cancels a publication half done.
+RELEASE_CONCURRENCY = {
+    "release.yml": {"group": "release-publish-agents-shipgate", "cancel-in-progress": False},
+    "release-preview.yml": {"group": "release-preview", "cancel-in-progress": False},
+}
+_EXPRESSION_SEGMENT = re.compile(r"\$\{\{([^}]*)\}\}")
+
+
+def _triggers(path: Path) -> set[str]:
+    document = _load(path)
+    # PyYAML reads the bare `on:` key as the boolean True.
+    on = document.get(True, document.get("on"))
+    return {on} if isinstance(on, str) else set(on or ())
+
+
+PULL_REQUEST_WORKFLOWS = [
+    path for path in WORKFLOWS if _triggers(path) & {"pull_request", "pull_request_target"}
+]
+
+
+def _workflow_name(path: Path) -> str:
+    """What `github.workflow` holds: the `name:`, or the file's path without one."""
+
+    return str(_load(path).get("name") or _relative(path))
+
+
+def _cancels(concurrency: Any) -> bool:
+    return isinstance(concurrency, dict) and concurrency.get("cancel-in-progress", False) is not False
+
+
+def _lookup(context: dict[str, Any], dotted: str) -> Any:
+    value: Any = context
+    for part in dotted.split("."):
+        if not isinstance(value, dict) or part not in value:
+            return None
+        value = value[part]
+    return value
+
+
+def _operand(term: str, context: dict[str, Any]) -> Any:
+    if match := re.fullmatch(r"([\w.]+) == '([^']*)'", term):
+        return _lookup(context, match[1]) == match[2]
+    if re.fullmatch(r"[\w.]+", term):
+        return _lookup(context, term)
+    raise AssertionError(f"the evaluator reads context paths, `== '...'`, `&&` and `||`, not {term!r}")
+
+
+def _evaluate(expression: str, context: dict[str, Any]) -> Any:
+    """`&&` and `||` return an operand, as GitHub's do; `&&` binds tighter."""
+
+    value: Any = None
+    for alternative in expression.split("||"):
+        for term in alternative.split("&&"):
+            value = _operand(term.strip(), context)
+            if not value:
+                break
+        if value:
+            return value
+    return value
+
+
+def _render(template: Any, context: dict[str, Any]) -> Any:
+    if not isinstance(template, str):
+        return template
+    if whole := _EXPRESSION_SEGMENT.fullmatch(template):
+        return _evaluate(whole[1], context)
+
+    def segment(match: re.Match[str]) -> str:
+        value = _evaluate(match[1], context)
+        return "" if value is None else str(value)
+
+    return _EXPRESSION_SEGMENT.sub(segment, template)
+
+
+def test_the_concurrency_rule_reads_every_pull_request_workflow() -> None:
+    names = [_workflow_name(path) for path in PULL_REQUEST_WORKFLOWS]
+
+    assert {"ci.yml", "agents-shipgate.yml", "agents-shipgate-self.yml"} <= {
+        path.name for path in PULL_REQUEST_WORKFLOWS
+    }
+    # The group starts with `github.workflow`; two workflows of one name would
+    # cancel each other's runs.
+    assert len(set(names)) == len(names), names
+
+
+@pytest.mark.parametrize("path", PULL_REQUEST_WORKFLOWS, ids=_relative)
+def test_every_pull_request_workflow_cancels_its_superseded_runs(path: Path) -> None:
+    assert _load(path).get("concurrency") == SUPERSEDED_RUNS, (
+        f"{_relative(path)}: a workflow a pull request triggers carries the one "
+        f"`concurrency` block the others do: {SUPERSEDED_RUNS}"
+    )
+    # A job's own group would be a second rule, and one a push to `main` shares.
+    assert not [name for name, job in _jobs(path).items() if "concurrency" in job]
+
+
+@pytest.mark.parametrize("path", PULL_REQUEST_WORKFLOWS, ids=_relative)
+def test_only_a_newer_run_of_the_same_pull_request_cancels_a_run(path: Path) -> None:
+    concurrency = _load(path)["concurrency"]
+
+    def run(
+        event: str, run_id: int, ref: str, number: int | None = None, workflow: str | None = None
+    ) -> tuple[str, Any]:
+        payload = {} if number is None else {"pull_request": {"number": number}}
+        context = {
+            "github": {
+                "workflow": workflow or _workflow_name(path),
+                "event_name": event,
+                "run_id": str(run_id),
+                "ref": ref,
+                "event": payload,
+            }
+        }
+        return _render(concurrency["group"], context), _render(concurrency["cancel-in-progress"], context)
+
+    first = run("pull_request", 1, "refs/pull/7/merge", 7)
+    newer = run("pull_request", 2, "refs/pull/7/merge", 7)
+    another = run("pull_request", 3, "refs/pull/8/merge", 8)
+    elsewhere = run("pull_request", 4, "refs/pull/7/merge", 7, workflow="Another workflow")
+
+    assert first[1] is newer[1] is another[1] is True
+    assert first[0] == newer[0]
+    assert another[0] != first[0]
+    assert elsewhere[0] != first[0]
+
+    # Each of these runs is alone in its group, so none is cancelled in
+    # progress or replaced while pending: two pushes to `main`, a tag, the
+    # schedule, a dispatch, and triggers no workflow uses yet. A merge queue
+    # run carries no pull request; a `pull_request_target` run does, but it is
+    # privileged and runs the base branch's workflow, so cancelling it would be
+    # a decision of its own.
+    others = [
+        run("push", 11, "refs/heads/main"),
+        run("push", 12, "refs/heads/main"),
+        run("push", 13, "refs/tags/v1.4.0"),
+        run("schedule", 14, "refs/heads/main"),
+        run("workflow_dispatch", 15, "refs/heads/main"),
+        run("merge_group", 16, "refs/heads/gh-readonly-queue/main/pr-7-0123abcd"),
+        run("pull_request_target", 17, "refs/heads/main", 7),
+        run("pull_request_target", 18, "refs/heads/main", 7),
+    ]
+    groups = [group for group, _ in others]
+
+    assert [cancel for _, cancel in others] == [False] * len(others)
+    assert len(set(groups)) == len(groups), groups
+    assert not set(groups) & {first[0], another[0]}
+
+
+@pytest.mark.parametrize(
+    "path", [path for path in WORKFLOWS if path not in PULL_REQUEST_WORKFLOWS], ids=_relative
+)
+def test_no_other_workflow_cancels_a_run(path: Path) -> None:
+    concurrency = _load(path).get("concurrency")
+
+    if path.name in RELEASE_CONCURRENCY:
+        assert concurrency == RELEASE_CONCURRENCY[path.name]
+    assert not _cancels(concurrency), f"{_relative(path)}: only pull request runs are cancelled"
+    assert not [name for name, job in _jobs(path).items() if _cancels(job.get("concurrency"))]
+
+
+def test_every_release_workflow_with_a_group_is_checked() -> None:
+    assert set(RELEASE_CONCURRENCY) <= {path.name for path in WORKFLOWS}
+    assert not set(RELEASE_CONCURRENCY) & {path.name for path in PULL_REQUEST_WORKFLOWS}
 
 
 # --------------------------------------------------------------------------

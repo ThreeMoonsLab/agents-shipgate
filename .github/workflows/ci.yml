@@ -9,6 +9,18 @@ on:
 permissions:
   contents: read
 
+# A new push to a pull request cancels the run still testing its previous head
+# (#1050). Only `pull_request` runs share a group, one per pull request number;
+# `github.head_ref` would put two forks' branches of the same name together.
+# Every other run is alone in a group named by its run id, so nothing cancels a
+# push to `main`. A group per `github.ref` would not do: GitHub keeps one
+# pending run per group and cancels the one already waiting, so a third merge
+# in quick succession would cancel the second merge's run, and
+# `release-preview.yml` publishes only a commit with a successful CI run.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   suite:
     # The aggregate test run, split across parallel jobs.
