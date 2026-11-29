@@ -78,7 +78,7 @@ allow list from `Bash(npm test)` / `Read(src/**)` to `Bash(*)` / `Read(**)` /
 capability-change class this pilot exists to observe.
 
 **Published build measured: `1.3.0`.** Preview measured:
-`0.16.0+preview.20260903.gb61aca7`. Source tree: `1.3.0`, runtime contract 43.
+`0.16.0+preview.20260903.gb61aca7`. Source tree: `1.3.0`, runtime contract 44.
 The released and source-tree columns were both rerun on 2026-11-08, after
 `v1.3.0` was published, each on its own fresh fixture: the released column from
 `pip install agents-shipgate==1.3.0` in a clean virtualenv outside any checkout
@@ -137,6 +137,17 @@ output is identical apart from the fixture's paths and commit ids; the rest
 differs only in the launcher in printed commands, `init --json`'s contract
 version and the input id that carries it, and `contract --json`'s
 `exit_code_policy`.
+
+#1071 then moved it to 44, advertising verifier `0.22`, which types the
+no-base and manifest-removed stops. The source-tree column was rerun on
+2026-11-29 the same way, beside the #1045 tree at `cfef44fc2a` (runtime
+contract 43). The two returned identical cells except the runtime
+contract, 43 against 44; no command on this fixture reaches either typed
+stop. Against that tree, every output is identical apart from the
+fixture's paths and commit ids, the launcher in printed commands,
+`init --json`'s contract version and the input id that carries it, and
+the verifier and contract versions in `contract --json`, `verify` and
+`verify --preview`.
 
 The paragraphs below record the earlier runs, on 2026-10-01 and 2026-10-02,
 while `1.2.0` was the newest release.
@@ -254,7 +265,7 @@ expansion signals. It shipped as a qualified release.
 
 | | Released `v1.3.0` (`pip install`) | Preview `0.16.0+preview.20260903` (`gh release download`) | Source tree |
 | --- | --- | --- | --- |
-| Runtime contract | 42 | 29 | 43 |
+| Runtime contract | 42 | 29 | 44 |
 | Host-grant inventory schema | 0.9 | 0.2 | 0.10 |
 | `check` on the fixture | `block` / `critical`, **4 violations** | `block` / `critical`, **4 violations** | `block` / `critical`, **4 violations** |
 | Coverage limit visible (`host_coverage`, `excluded_scopes`) | yes | yes | yes |

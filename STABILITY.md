@@ -23,6 +23,12 @@ every published copy of the exit-code table is now one table (#1045). No
 command's exit code moves; `minimum_control_contract_version` stays `21`. See
 [the migration note](#exit-code-table-1045).
 
+Unreleased, verifier `0.22` and runtime contract v44: the no-base stop
+publishes `base_status: "base_unresolved"` and the manifest-removal stop
+`diff_status.reason: "manifest_removed"` (#1071). No route, permission or exit
+code moves, and a `0.21` verifier reads as it was published. See
+[the migration note](#verifier-typed-stops-1071).
+
 What agents and CI integrations can rely on across versions of Agents Shipgate.
 
 New in 1.3.0, runtime contract v42: an empty preflight plan no longer mints
@@ -376,6 +382,59 @@ defaults. The stable/provisional inventory, the `1.x` rules and the migration
 from the shipped `v0.15.0` contract are in
 [`docs/report-1-0-contract.md`](docs/report-1-0-contract.md). Pin a version (or
 the Action tag) for reproducible CI.
+
+---
+
+<a id="verifier-typed-stops-1071"></a>
+
+## Migration Note: Unreleased — the no-base and manifest-removed stops are typed (verifier `0.22`, contract v44, #1071)
+
+**What was wrong.** Verifier `0.21` shipped in 1.2.0 with closed enums, so the
+two fail-closed stops `verify` gained in 1.3.0
+([migration note](#verify-base-unresolved-1023)) reused existing values. A run
+with neither `--base` nor `--no-base` whose base detection found nothing
+published `base_status: "ref_missing"` and `diff_status.reason:
+"refs_missing"`, exactly as a run whose named `--head` or `--base` is not
+available locally does; only the `base_unresolved` token at the start of
+`diff_status.detail` told the two apart. A change that removes the configured
+manifest published `diff_status.reason: "not_attempted"`, the reason a run that
+never reached a diff for any other cause publishes, and only the sentence in
+`detail` said why.
+
+**What changes.**
+
+- `verifier.json` is `verifier_schema_version: "0.22"`
+  ([`docs/verifier-schema.v0.22.json`](docs/verifier-schema.v0.22.json)).
+- `base_status` gains `"base_unresolved"`. The no-base stop publishes it, on
+  `verify` and on `verify --preview` (which published `"not_requested"`). Its
+  `diff_status` stays `unavailable`/`refs_missing` with `fetch_repairable:
+  true`, and `detail` still begins with `base_unresolved` for one cycle, for
+  consumers written against `0.21`. A named ref that is not available locally
+  stays `"ref_missing"`.
+- `diff_status.reason` gains `"manifest_removed"`. The manifest-removal stop
+  publishes it in place of `"not_attempted"`, with `fetch_repairable: false`.
+- Every consumer in this engine that routes on `base_status` treats
+  `"base_unresolved"` as an unavailable base, as it treated `"ref_missing"`:
+  the `fetch_base` route, the withheld repair task and the compact agent
+  result's `verify_base_base_unresolved` diagnostic. None reads `detail`.
+- Runtime contract v44 advertises verifier `0.22`. It follows v43 (#1045) in
+  the same unreleased cycle because the contract names the verifier version.
+
+**Who must act.** A consumer that told the no-base stop apart by the
+`base_unresolved` prefix of `diff_status.detail` switches to
+`base_status == "base_unresolved"` before the prefix is dropped. A consumer
+that branches on `diff_status.reason` adds `"manifest_removed"`; until it
+does, it reads the value as it reads any unrecognized reason: the diff was not
+read in full. A consumer validating against the published `0.21` schema
+validates `0.22` artifacts against `0.22`.
+
+**What does not change.** No control state, permission, next action,
+headline, exit code or other field moves, and no other schema document
+changes. `docs/verifier-schema.v0.21.json` keeps its bytes, and a `0.21`
+artifact reads as it was published: its no-base stop keeps `"ref_missing"`
+and its removal keeps `"not_attempted"`; the reader does not parse `detail` to
+upgrade either. A `0.21` or earlier artifact that claims either new value is
+refused. `minimum_control_contract_version` stays `21`.
 
 ---
 
@@ -7432,11 +7491,13 @@ With neither `--base` nor `--no-base`, verify detects the base: `origin/HEAD`,
 head; otherwise, as `check` does, a default branch already at the head (an
 empty comparison) or, in a repository with no remote, a local `main` or
 `master`. When nothing resolves, verify runs no scan and exits 2 with
-`base_status: "ref_missing"`, a `diff_status` of `unavailable`/`refs_missing`
-whose `detail` begins `base_unresolved`, a `fetch_base` next action naming
+`base_status: "base_unresolved"` (verifier `0.22`; `"ref_missing"` through
+`0.21`), a `diff_status` of `unavailable`/`refs_missing` whose `detail` still
+begins `base_unresolved` for one cycle, a `fetch_base` next action naming
 `--base` and `--no-base`, and every permission denied; it never publishes an
 unread change set as complete
-([migration note](#verify-base-unresolved-1023)).
+([migration note](#verify-base-unresolved-1023),
+[typed in `0.22`](#verifier-typed-stops-1071)).
 
 The change under review never supplies its own comparison or exit policy
 ([migration note](#verify-pr-controlled-inputs-1024)). With a base, an
@@ -7472,7 +7533,8 @@ resolves the base as above and asks whether the compared commit — the merge
 base with the base, or `HEAD` for a working-tree run without one — holds the
 configured manifest. If it does, the change removes the gate: verify exits 2
 with `control.state: "human_review_required"`, a human `stop` naming the
-removal, and no `configure` or `initialize` action. If base detection finds
+removal, `diff_status.reason: "manifest_removed"` (verifier `0.22`;
+`"not_attempted"` through `0.21`), and no `configure` or `initialize` action. If base detection finds
 nothing, verify fails closed with the base-unresolved stop, and if the base
 holds the manifest but its merge base cannot be read, or a named `--base` is
 not available locally, with the diff-input stop, instead of routing to setup.
@@ -7541,7 +7603,9 @@ fields a consumer may read:
 - `diff_status` (v0.7+) — how completely the compared change set was read, and
   why not when it was not. `completeness` is `"complete" | "partial" |
   "unavailable"`; `reason` is `null` exactly when `completeness` is
-  `"complete"`, and otherwise one of `not_attempted`, `refs_missing`,
+  `"complete"`, and otherwise one of `not_attempted`, `manifest_removed`
+  (v0.22: verify stopped at a change that removes the configured
+  manifest), `refs_missing`,
   `merge_base_missing`, `unrelated_histories`, `objects_missing`,
   `metadata_limit_exceeded`, `body_limit_exceeded`, `git_timeout`,
   `git_failed`. `merge_base_missing` and `unrelated_histories` are
@@ -7550,9 +7614,11 @@ fields a consumer may read:
   roots with no common ancestor, which no fetch can create — `fetch_repairable`
   is the field to branch on. `detail` is a bounded, path-redacted excerpt of
   Git's own diagnostic; when base detection found nothing it instead begins
-  with the token `base_unresolved`, which is what tells that `refs_missing`
-  stop apart from a head ref missing locally
-  ([migration note](#verify-base-unresolved-1023)). `remediation` names the
+  with the token `base_unresolved`, kept for one cycle. Since v0.22,
+  `base_status: "base_unresolved"` is what tells that `refs_missing` stop
+  apart from a named ref missing locally (`base_status: "ref_missing"`);
+  through v0.21 only the token did
+  ([migration note](#verifier-typed-stops-1071)). `remediation` names the
   repair; `fetch_repairable` says whether making refs or objects available
   locally can fix it.
   **`"complete"` is the only value that licenses reading a negative `trigger`

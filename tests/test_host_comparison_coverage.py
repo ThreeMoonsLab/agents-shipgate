@@ -254,7 +254,7 @@ def _all_routes(repo: Path, tmp_path: Path, *, head: bool = True) -> tuple[str, 
     verifier, comment, verify_text = _verify_with_text(repo, tmp_path / "out", head=head)
     comparison = verifier["host_comparison"]
     assert payload["capability_diff_schema_version"] == "0.4"
-    assert verifier["verifier_schema_version"] == "0.21"
+    assert verifier["verifier_schema_version"] == "0.22"
     for key in ("comparison_status", "incomparable_reasons", "rows", "unchanged_limits", "coverage"):
         assert comparison[key] == payload[key], key
     if HEADING in text.splitlines():
@@ -1068,7 +1068,7 @@ def test_the_list_is_capped_with_the_changed_source_first(tmp_path: Path) -> Non
         ".github/workflows/w00.yml, .github/workflows/w01.yml and 9 more",
     ]
     assert "and 9 more" in comment
-    schema = json.loads((ROOT / "docs/verifier-schema.v0.21.json").read_text(encoding="utf-8"))
+    schema = json.loads((ROOT / "docs/verifier-schema.v0.22.json").read_text(encoding="utf-8"))
     Draft202012Validator(schema).validate(json.loads((tmp_path / "out/verifier.json").read_text("utf-8")))
 
 
@@ -1708,7 +1708,7 @@ def test_a_v0_19_verifier_reads_with_coverage_not_recorded(tmp_path: Path) -> No
     _commit(repo, "env")
     verifier, _comment = _verify(repo, tmp_path / "out")
     assert verifier["host_comparison"]["coverage"]["items"]
-    current = json.loads((ROOT / "docs/verifier-schema.v0.21.json").read_text(encoding="utf-8"))
+    current = json.loads((ROOT / "docs/verifier-schema.v0.22.json").read_text(encoding="utf-8"))
     Draft202012Validator(current).validate(verifier)
 
     # A strict 0.19 reader rejects the new member: the reason the version moved.
@@ -1727,7 +1727,7 @@ def test_a_v0_19_verifier_reads_with_coverage_not_recorded(tmp_path: Path) -> No
     legacy["host_comparison"].pop("review")
     assert not list(Draft202012Validator(frozen).iter_errors(legacy))
     read = VerifierArtifact.model_validate(legacy)
-    assert read.verifier_schema_version == "0.21"
+    assert read.verifier_schema_version == "0.22"
     assert read.host_comparison is not None and read.host_comparison.coverage is None
     # Not recorded prints no block, never an invented one.
     assert coverage_lines(read.host_comparison) == []

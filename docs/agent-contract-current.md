@@ -1,5 +1,16 @@
 # Current Agent Contract
 
+Runtime contract v44, unreleased, advertises verifier `0.22`, which types the
+two stops `verify` added in 1.3.0 (#1071). A run with neither `--base` nor
+`--no-base` whose base detection finds nothing publishes
+`base_status: "base_unresolved"` instead of `"ref_missing"`, so it no longer
+reads like a named ref missing locally; its `diff_status.detail` still begins
+with the `base_unresolved` token for one cycle. A change that removes the
+configured manifest publishes `diff_status.reason: "manifest_removed"` instead
+of `"not_attempted"`. Every route, permission, headline and exit code is
+unchanged, a `0.21` verifier reads as it was published, and
+`minimum_control_contract_version` stays `21`.
+
 Runtime contract v43, unreleased, adds exit code `5` to `exit_code_policy`
 (#1045). `apply-patches` already exited `5` when it refused a requested write,
 and the contract had no row for it. The map is now a projection of one
@@ -825,11 +836,11 @@ Downstream repos generated with
 
 - Latest release: `v1.3.0`
 - In-tree runtime: `1.3.0` — see [pyproject.toml](../pyproject.toml)
-- Runtime contract: `43` (minimum control contract: `21`)
+- Runtime contract: `44` (minimum control contract: `21`)
 - Current report schema: `1.0`, frozen, superseding `0.43` — [`docs/report-schema.v1.0.json`](report-schema.v1.0.json); the `1.x` rules are in [`docs/report-1-0-contract.md`](report-1-0-contract.md)
 - Current packet schema: `0.18` — [`docs/packet-schema.v0.18.json`](packet-schema.v0.18.json)
 - Current shared agent result schema: `agent_result_v3` — [`docs/agent-result-schema.v3.json`](agent-result-schema.v3.json)
-- Current verifier schema: `0.21` — [`docs/verifier-schema.v0.21.json`](verifier-schema.v0.21.json) (`0.20` and earlier stay frozen; `0.20` says what each host comparison established, source by source, and `0.21` also names the changed inputs it does not read)
+- Current verifier schema: `0.22` — [`docs/verifier-schema.v0.22.json`](verifier-schema.v0.22.json) (`0.21` and earlier stay frozen; `0.20` says what each host comparison established, source by source, `0.21` also names the changed inputs it does not read, and `0.22` types the no-base and manifest-removed stops)
 - Current verify-run schema: `shipgate.verify_run/v5` — [`docs/verify-run-schema.v5.json`](verify-run-schema.v5.json)
 - Current verification identity schemas: [`plan v1`](verification-plan-schema.v1.json), [`unit result v1`](verification-unit-result-schema.v1.json), [`artifact manifest v1`](verification-artifact-manifest-schema.v1.json), and [`terminal receipt v1`](verification-receipt-schema.v1.json)
 - Current control pointer schema: `shipgate.current_control/v1` — [`docs/current-control-schema.v1.json`](current-control-schema.v1.json)
@@ -1392,7 +1403,7 @@ agents-shipgate agent handoff --from agents-shipgate-reports/verifier.json --jso
 ```
 
 In `agents-shipgate-reports/verifier.json`, read the fields below (full
-schema [`docs/verifier-schema.v0.21.json`](verifier-schema.v0.21.json)). **Lead
+schema [`docs/verifier-schema.v0.22.json`](verifier-schema.v0.22.json)). **Lead
 with `control.state`.** Every release and merge field below is a mirror or
 deterministic projection of `report.json`; the authorization evaluation is an
 operational overlay and cannot change those fields.
@@ -1407,12 +1418,17 @@ operational overlay and cannot change those fields.
 - `execution` — `"not_run" | "succeeded" | "skipped" | "failed"`.
 - `diff_status` — whether the compared change set was read at all.
   `completeness` is `"complete"` / `"partial"` / `"unavailable"`; `reason` is
-  `null` only when complete, and otherwise `not_attempted`, `refs_missing`,
+  `null` only when complete, and otherwise `not_attempted`, `manifest_removed`
+  (v0.22: verify stopped because the change removes the configured manifest),
+  `refs_missing`,
   `merge_base_missing` (shallow checkout — deepening restores the merge base),
   `unrelated_histories` (no common ancestor exists; no fetch can create one),
   `objects_missing`, `metadata_limit_exceeded`, `body_limit_exceeded`,
   `git_timeout`, or `git_failed`. `remediation` names
   the repair and `fetch_repairable` says whether fetching can perform it.
+  A `refs_missing` stop with `base_status: "base_unresolved"` (v0.22) found no
+  base to compare against; with `base_status: "ref_missing"` a named ref is
+  not available locally.
   **Only `"complete"` licenses reading a negative `trigger` result**; anything
   else means the diff was not read, which is never evidence that a PR is
   unrelated to agent capabilities. `null` means a pre-v0.7 artifact — unknown,
