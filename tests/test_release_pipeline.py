@@ -17,12 +17,15 @@ verifiable rather than merely automated:
 from __future__ import annotations
 
 import base64
+import email.message
 import hashlib
+import io
 import itertools
 import json
 import re
 import urllib.error
 import urllib.request
+import urllib.response
 import zipfile
 from pathlib import Path
 from typing import Any
@@ -30,6 +33,7 @@ from typing import Any
 import pytest
 import yaml
 
+from scripts import release_publication
 from scripts._release_support import ReleaseError
 from scripts.release_cadence import (
     INTERVAL_DAYS,
@@ -1148,49 +1152,93 @@ def _check(provenance: dict[str, Any], **overrides: Any) -> dict[str, Any]:
     return check_provenance(provenance, **arguments)
 
 
-class _Response:
-    def __init__(self, body: bytes) -> None:
-        self._body = body
+class _Served:
+    """One answer from the fake index: a status, a body, headers, and the URL
+    the response says it came from (the requested one unless given)."""
 
-    def __enter__(self) -> _Response:
-        return self
+    def __init__(
+        self,
+        status: int = 200,
+        body: Any = b"",
+        *,
+        location: str | None = None,
+        url: str | None = None,
+    ) -> None:
+        self.status = status
+        self.body = body if isinstance(body, bytes) else json.dumps(body).encode("utf-8")
+        self.location = location
+        self.url = url
 
-    def __exit__(self, *_exc: object) -> None:
-        return None
+    def response(self, request: urllib.request.Request) -> urllib.response.addinfourl:
+        headers = email.message.Message()
+        if self.location is not None:
+            headers["Location"] = self.location
+        response = urllib.response.addinfourl(
+            io.BytesIO(self.body), headers, self.url or request.full_url, self.status
+        )
+        response.msg = "served"  # read by urllib's error processor
+        return response
 
-    def read(self) -> bytes:
-        return self._body
+
+def _as_served(answer: Any) -> _Served:
+    if isinstance(answer, _Served):
+        return answer
+    if isinstance(answer, int):
+        return _Served(answer)
+    return _Served(200, answer)
+
+
+def _install_index(
+    monkeypatch: pytest.MonkeyPatch,
+    answer: Any,
+    *,
+    plain_http: Any = None,
+) -> tuple[list[urllib.request.Request], list[urllib.request.Request]]:
+    """Serve reads through the module's real redirect-refusing opener.
+
+    `answer(request)` gives each https answer: an `int` status, a `_Served`,
+    an exception to raise, or a body (`bytes` raw, anything else as JSON). A
+    plain-http request is answered by `plain_http` and recorded, so a test can
+    prove a redirect was never followed. Nothing reaches the network.
+    """
+
+    https_requests: list[urllib.request.Request] = []
+    http_requests: list[urllib.request.Request] = []
+
+    class _HTTPS(urllib.request.HTTPSHandler):
+        def https_open(self, req: urllib.request.Request) -> Any:
+            https_requests.append(req)
+            served = answer(req)
+            if isinstance(served, BaseException):
+                raise served
+            return _as_served(served).response(req)
+
+    class _HTTP(urllib.request.HTTPHandler):
+        def http_open(self, req: urllib.request.Request) -> Any:
+            http_requests.append(req)
+            return _as_served(plain_http if plain_http is not None else 404).response(req)
+
+    opener = urllib.request.build_opener(release_publication._RefuseRedirects, _HTTPS, _HTTP)
+    monkeypatch.setattr(release_publication, "_OPENER", opener)
+    return https_requests, http_requests
 
 
 def _serve_integrity(
-    monkeypatch: pytest.MonkeyPatch, answers: list[Any]
+    monkeypatch: pytest.MonkeyPatch, answers: list[Any], *, plain_http: Any = None
 ) -> tuple[_Clock, list[float], list[urllib.request.Request]]:
-    """Answer each Integrity API read with the next answer, repeating the last.
-
-    An `int` is an HTTP status raised as `HTTPError`, an exception is raised,
-    `bytes` is the raw body and anything else is served as JSON. Nothing
-    reaches the network, and the clock is fake.
-    """
+    """Answer each Integrity API read with the next answer, repeating the last,
+    on a fake clock."""
 
     clock = _Clock()
     reads: list[float] = []
-    requests: list[urllib.request.Request] = []
 
-    def _urlopen(request: urllib.request.Request, timeout: float) -> _Response:
+    def _answer(_request: urllib.request.Request) -> Any:
         reads.append(clock.now)
-        requests.append(request)
-        answer = answers[min(len(reads), len(answers)) - 1]
-        if isinstance(answer, int):
-            raise urllib.error.HTTPError(request.full_url, answer, "status", None, None)  # type: ignore[arg-type]
-        if isinstance(answer, BaseException):
-            raise answer
-        if isinstance(answer, bytes):
-            return _Response(answer)
-        return _Response(json.dumps(answer).encode("utf-8"))
+        return answers[min(len(reads), len(answers)) - 1]
 
-    monkeypatch.setattr(urllib.request, "urlopen", _urlopen)
-    monkeypatch.setattr("scripts.release_publication._monotonic", clock.monotonic)
-    monkeypatch.setattr("scripts.release_publication._sleep", clock.sleep)
+    requests, _ = _install_index(monkeypatch, _answer, plain_http=plain_http)
+    monkeypatch.setattr(release_publication, "_monotonic", clock.monotonic)
+    monkeypatch.setattr(release_publication, "_sleep", clock.sleep)
     return clock, reads, requests
 
 
@@ -1298,6 +1346,98 @@ def test_only_a_404_is_waited_out(
     assert len(clock.sleeps) == absent_reads
 
 
+@pytest.mark.parametrize("status", [301, 302, 303, 307, 308])
+@pytest.mark.parametrize(
+    "location",
+    [
+        pytest.param(
+            "http://pypi.org/integrity/agents-shipgate/9.9.9/x/provenance", id="down-to-plain-http"
+        ),
+        pytest.param("https://elsewhere.example/provenance", id="to-another-https-host"),
+    ],
+)
+def test_a_provenance_redirect_is_refused_not_followed(
+    monkeypatch: pytest.MonkeyPatch, status: int, location: str
+) -> None:
+    """Review of #1245 reproduced a redirect from the https endpoint to plain
+    http that served matching provenance: the check printed OK and exited 0,
+    naming the URL it had asked. Here every target would serve matching
+    provenance, so only refusing the redirect fails the read."""
+
+    def _answer(request: urllib.request.Request) -> Any:
+        if request.full_url == PROVENANCE_URL:
+            return _Served(status, _provenance(), location=location)
+        return _provenance()
+
+    https_requests, http_requests = _install_index(
+        monkeypatch, _answer, plain_http=_provenance()
+    )
+    clock = _Clock()
+    monkeypatch.setattr(release_publication, "_monotonic", clock.monotonic)
+    monkeypatch.setattr(release_publication, "_sleep", clock.sleep)
+
+    with pytest.raises(ReleaseError, match=rf"HTTP {status} redirect to {re.escape(location)} refused"):
+        _require()
+
+    assert [request.full_url for request in https_requests] == [PROVENANCE_URL]
+    assert http_requests == []
+    assert clock.sleeps == []
+
+
+def test_an_answer_from_another_url_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Belt and braces for a handler that one day follows a redirect anyway."""
+
+    _install_index(
+        monkeypatch, lambda _request: _Served(200, _provenance(), url="http://elsewhere.example/")
+    )
+
+    with pytest.raises(ReleaseError, match="was answered from http://elsewhere.example/"):
+        _require(absent_retry_seconds=0)
+
+
+def test_the_index_read_refuses_redirects_too(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`pypi-state` decides whether to upload. A redirect answered with an empty
+    file list must not read as `absent`, and one answered with the right wheel
+    must not read as `published_identical`."""
+
+    wheel = _write_wheel(tmp_path / WHEEL_FILENAME)
+    index_url = "https://pypi.org/pypi/agents-shipgate/9.9.9/json"
+    listed = {"urls": _resolve_placeholders([_record()], _digest(wheel))}
+
+    https_requests, _ = _install_index(monkeypatch, lambda _request: listed)
+    assert pypi_state(wheel_path=wheel)["state"] == "published_identical"
+    assert [request.full_url for request in https_requests] == [index_url]
+    _install_index(monkeypatch, lambda _request: 404)
+    assert pypi_state(wheel_path=wheel)["state"] == "absent"
+
+    for target in ({"urls": []}, listed):
+        https_requests, http_requests = _install_index(
+            monkeypatch,
+            lambda _request: _Served(302, location="http://pypi.org/pypi/agents-shipgate/9.9.9/json"),
+            plain_http=target,
+        )
+        with pytest.raises(ReleaseError, match="HTTP 302 redirect to http://.* refused"):
+            pypi_state(wheel_path=wheel)
+        assert len(https_requests) == 1
+        assert http_requests == []
+
+
+def test_no_index_read_can_follow_a_redirect() -> None:
+    opener = release_publication._OPENER
+    redirect_handlers = [
+        type(handler)
+        for handler in opener.handlers
+        if isinstance(handler, urllib.request.HTTPRedirectHandler)
+    ]
+
+    assert redirect_handlers == [release_publication._RefuseRedirects]
+    source = Path(release_publication.__file__).read_text(encoding="utf-8")
+    assert "urlopen(" not in source
+    assert source.count("_open_exact(request)") == 2
+
+
 def _foreign_bundle(provenance: dict[str, Any]) -> None:
     provenance["attestation_bundles"].append(
         {"publisher": _publisher(repository="someone/else"), "attestations": [_attestation()]}
@@ -1328,6 +1468,21 @@ def _set_publisher(**overrides: Any) -> Any:
         ),
         pytest.param(_set_publisher(kind="GitLab"), "not GitHub", id="another-publisher-kind"),
         pytest.param(_set_publisher(environment="staging"), "names environment", id="another-environment"),
+        # PyPI fills `environment` from the Trusted Publisher it stores, so an
+        # empty one means no environment's reviewers gated the upload.
+        pytest.param(
+            _set_publisher(environment=""), "names environment '', not 'pypi'", id="no-environment-empty"
+        ),
+        pytest.param(
+            _set_publisher(environment=None),
+            "names environment None, not 'pypi'",
+            id="no-environment-null",
+        ),
+        pytest.param(
+            lambda p: p["attestation_bundles"][0]["publisher"].pop("environment"),
+            "names environment None, not 'pypi'",
+            id="no-environment-key",
+        ),
         pytest.param(
             lambda p: p["attestation_bundles"][0].update(publisher=None),
             "names no publisher",
@@ -1410,17 +1565,15 @@ def test_provenance_that_does_not_tie_this_wheel_to_this_workflow_is_refused(
     [
         pytest.param({"repository": "threemoonslab/AGENTS-SHIPGATE"}, "pypi", "pypi", id="repository-case"),
         pytest.param({"environment": "PyPI"}, "pypi", "PyPI", id="environment-case"),
-        pytest.param({"environment": ""}, "pypi", None, id="no-environment-named-empty"),
-        pytest.param({"environment": None}, "pypi", None, id="no-environment-named-null"),
         pytest.param({"environment": "staging"}, None, "staging", id="no-environment-required"),
+        pytest.param({"environment": None}, None, None, id="none-named-none-required"),
     ],
 )
 def test_spellings_github_and_pypi_treat_as_the_same_publisher_pass(
     publisher: dict[str, Any], environment: str | None, reported: str | None
 ) -> None:
-    """GitHub resolves names without regard to case, and a Trusted Publisher
-    need not be scoped to an environment; the OK line then says none was
-    named, which is the owner's configuration to review."""
+    """GitHub resolves names without regard to case. Without `--environment`
+    nothing is required of the field; the workflow always passes it."""
 
     result = _check(_provenance(publisher=_publisher(**publisher)), environment=environment)
 
@@ -1606,6 +1759,30 @@ def test_the_publication_lock_carries_the_signer() -> None:
         assert re.search(rf"\b{name}\b", action.split("Install the locked toolchain")[0]), name
     # `packaging` now sits in both locks `dependency-floors` installs together.
     assert ("constraints/release-publish.txt", "constraints/build-backend.txt") in CO_INSTALLED
+    # Refreshing one of the pair alone moves `packaging` past the other, which
+    # the co-installed check refuses, so the header says how to refresh both
+    # and records the cutoff this lock was compiled at.
+    header = lockfile.split(DECLARATION_SENTINEL)[0]
+    assert (
+        "python scripts/update_locks.py constraints/release-publish.txt "
+        "constraints/build-backend.txt"
+    ) in header
+    assert "UV_EXCLUDE_NEWER=2026-11-06T00:00:00Z" in header
+
+
+def test_pull_request_ci_loads_the_attestation_signer_from_the_lock() -> None:
+    """The release's `publish` job runs `pypi-attestations` only once a tag is
+    pushed; pull-request CI loads it from the same lock first, so a signer that
+    cannot import beside the pinned sigstore fails before any tag exists."""
+
+    floors = _load_workflow("ci.yml")["jobs"]["dependency-floors"]
+    install = _step_index(floors, "--requirement constraints/release-publish.txt")
+    smoke = _step_index(floors, "pypi-attestations")
+
+    assert install < smoke
+    run = floors["steps"][smoke]["run"]
+    assert run == '"${RUNNER_TEMP}/tools/bin/pypi-attestations" sign --help'
+    assert "id-token" not in yaml.safe_dump(floors)
 
 
 def test_the_provenance_check_runs_after_the_upload_without_publication_authority() -> None:

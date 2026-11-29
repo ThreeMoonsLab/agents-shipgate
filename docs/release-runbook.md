@@ -142,9 +142,11 @@ python tools/release_publication.py pypi-provenance \
 **What a pass proves.**
 `https://pypi.org/integrity/agents-shipgate/<version>/<wheel>/provenance`
 serves a version-1 provenance object. Every bundle in it names the GitHub
-Trusted Publisher `ThreeMoonsLab/agents-shipgate` with workflow `release.yml`,
-and the `pypi` environment when the publisher names one. Every attestation's
-statement is about exactly the wheel filename and the SHA-256 that
+Trusted Publisher `ThreeMoonsLab/agents-shipgate` with workflow `release.yml`
+and environment `pypi`. PyPI fills the publisher from the Trusted Publisher it
+stores, not from the signer, so a publisher naming no environment fails: the
+`pypi` environment's reviewers did not gate the upload it made. Every
+attestation's statement is about exactly the wheel filename and the SHA-256 that
 verification approved, and at least one is of type
 `https://docs.pypi.org/attestations/publish/v1`. PyPI accepts attestations only
 from the publisher making the upload and only about the uploaded file, so a
@@ -161,15 +163,17 @@ pypi-attestations verify pypi \
   pypi:agents_shipgate-<version>-py3-none-any.whl
 ```
 
-If the job's OK line says `environment (none named)`, the Trusted Publisher on
-PyPI is not scoped to the `pypi` environment, so its required reviewers do not
-gate the upload; see [Deployment prerequisites](#deployment-prerequisites).
+A publisher with no environment, like any other mismatch, is found only after
+the upload. That is why the PyPI publisher's settings are an owner pre-flight
+item; see [Deployment prerequisites](#deployment-prerequisites).
 
 Only a 404 is waited out, with the same five-minute bound and the same 10 s to
 60 s backoff as `finalize`'s index read, because PyPI's answers have lagged an
 upload before (#1132). A 403 (PyPI has switched attestations off), any other
-status, an unreachable endpoint, a malformed answer, or provenance that names
-anything else fails on the read that sees it.
+status, a redirect, an unreachable endpoint, a malformed answer, or provenance
+that names anything else fails on the read that sees it. Redirects are refused
+rather than followed, here and in every `pypi-state` read: an answer must come
+from the URL that was asked, never from another host or over plain http.
 
 The job runs beside `finalize`, never in front of it. By the time it runs PyPI
 serves the wheel, and PyPI accepts an attestation only with the upload. Holding
@@ -657,6 +661,11 @@ The shape that holds:
    rehearsal is green: `release-rehearsal.yml` for a qualified release; for an
    advisory one, Release Engine Smoke and then `release-advisory-rehearsal.yml`
    on the same commit.
+   The owner also confirms on PyPI that the Trusted Publisher is
+   `ThreeMoonsLab/agents-shipgate`, spelled exactly so, with workflow
+   `release.yml` and environment `pypi`. No check in this repository can read
+   that setting, and a wrong one fails only once the tag is pushed; see
+   [Deployment prerequisites](#deployment-prerequisites).
    The change that sets the version regenerates with
    `python scripts/generate_schemas.py` and then runs
    `python scripts/generate_schemas.py --pin`, which pins in
@@ -928,6 +937,12 @@ how the job failed:
   them back on; a 404 then means the case above.
 - **Any other HTTP status, an unreachable endpoint or a malformed answer.**
   Not waited out, by design. Re-run the job later.
+- **A publisher that names no environment.** The upload went through a PyPI
+  Trusted Publisher with no environment, so the `pypi` environment's reviewers
+  did not gate it. This is a configuration gap, not a compromise. Scope the
+  publisher to `pypi` on PyPI (see
+  [Deployment prerequisites](#deployment-prerequisites)) before the next tag.
+  This version keeps provenance that names no environment.
 - **Provenance that names another repository, workflow, environment, file or
   digest.** This is not lag, and not a defect in this workflow. PyPI accepts
   attestations only from the publisher making the upload and only about the
@@ -944,6 +959,31 @@ tracking issue and in the next release's changelog instead.
 
 Nothing was uploaded. Fix the cause and re-run the `publish` job; the state
 check returns `absent` and the upload proceeds normally.
+
+That holds only when the cause is outside the tagged commit: an approval, a
+transient Sigstore, GitHub or PyPI outage, or a PyPI-side setting. **A failure
+whose fix is a change to the workflow or a lock cannot be retried**, because a
+re-run executes the same `release.yml` and installs the same
+`constraints/release-publish.txt` from the tagged commit. Two such failures are
+new with the publish attestation:
+
+- the `Sign the PEP 740 publish attestation` step erroring (the signer, its
+  lock or its invocation); or
+- the upload answered HTTP 400 `Invalid attestations supplied during upload`.
+
+There is deliberately no switch to upload without an attestation. Fix it on the
+branch, then cut the next version and tag it, as under
+[Verification failed](#verification-failed). Nothing reached PyPI, so the
+failed version number is not consumed there, but its tag is protected and stays
+where it is. Delete or clearly mark its draft release.
+
+A 400 can also come from PyPI's side of the comparison. PyPI checks the
+attestation's identity against the Trusted Publisher it stores, and
+`pypi-attestations` compares the workflow URI it builds from that publisher
+case-sensitively. A publisher whose repository is stored as anything but
+`ThreeMoonsLab/agents-shipgate`, spelled exactly so, fails every upload that
+carries an attestation. Correct the publisher on PyPI, then re-run `publish`:
+the tagged commit was not the cause.
 
 ### The index holds different bytes for this version
 
@@ -983,7 +1023,8 @@ the fact rather than prevention.
 | **Restricted release-write authority** (few actors, protected environment) | Concurrent mutation during finalisation | Remote verification and undrafting are two API calls. Another writer can replace an asset or add one in between, and the undraft publishes the changed server-side set |
 | Protected `.github/workflows/**` and `.github/release-trust-roots.json` (CODEOWNERS or ruleset) | Changes to the pipeline and its trust roots landing unreviewed | Workflow logic is candidate-controlled at the tag, so review is the control that makes it trustworthy |
 | `pypi` environment reviewers, independent of the release initiator | Unattended publication | Approval becomes a formality |
-| PyPI Trusted Publisher scoped to the `pypi` environment | An upload, with or without an attestation, from a job of `release.yml` that skipped the environment's reviewers | The `provenance` check accepts a publisher that names no environment, and its OK line says `environment (none named)` |
+| PyPI Trusted Publisher scoped to the `pypi` environment — **owner pre-flight: confirm on PyPI before tagging** | An upload, with or without an attestation, from a job of `release.yml` that skipped the environment's reviewers | The `provenance` check fails, but only after the version is public on PyPI; see [Publication succeeded, provenance check failed](#publication-succeeded-provenance-check-failed) |
+| PyPI Trusted Publisher repository stored as exactly `ThreeMoonsLab/agents-shipgate`, workflow `release.yml` — **owner pre-flight: confirm on PyPI before tagging** | An attestation that cannot match the publisher | `pypi-attestations` compares the workflow URI case-sensitively, so a different spelling fails the upload with HTTP 400 and nothing is published; see [Publication failed](#publication-failed) |
 
 ### Effective configuration observed — 2026-09-09
 

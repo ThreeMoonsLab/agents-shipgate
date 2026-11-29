@@ -70,13 +70,20 @@ attestation only with the upload, and only when its signing identity is the
 Trusted Publisher doing the upload, so a pass means the upload carried one
 and PyPI verified it. The check reads PyPI's Integrity API and requires a
 version-1 provenance object whose every bundle names the GitHub publisher
-``--repository`` / ``--workflow`` (and ``--environment``, when the publisher
-names one), and whose every attestation's statement names this wheel and
-digest, with at least one of the publish/v1 type. It does not re-verify the
-signatures: PyPI did that at upload, and ``pypi-attestations verify pypi``
-does it offline. Only a 404 is waited out, with the same budget and backoff as
-``--require-published``; any other status, an unreachable endpoint or a
-malformed answer is final on the read that sees it.
+``--repository`` / ``--workflow`` and, when given, ``--environment`` — PyPI
+fills that field from the Trusted Publisher it stores, so a publisher with no
+environment fails a required one — and whose every attestation's statement
+names this wheel and digest, with at least one of the publish/v1 type. It does
+not re-verify the signatures: PyPI did that at upload, and
+``pypi-attestations verify pypi`` does it offline. Only a 404 is waited out,
+with the same budget and backoff as ``--require-published``; any other status,
+an unreachable endpoint or a malformed answer is final on the read that sees
+it.
+
+Every index read refuses redirects and requires the answer to come from the
+URL it asked (``_open_exact``). Requiring ``https://`` of the first URL alone
+proved nothing while the opener would follow a redirect to any host, plain
+http included.
 
 Run from the repo root:
 
@@ -149,6 +156,55 @@ ABSENT_RETRY_MAX_DELAY_SECONDS = 60.0
 # Looked up on every call, so the tests can substitute a clock for waiting.
 _sleep = time.sleep
 _monotonic = time.monotonic
+
+
+class _RefuseRedirects(urllib.request.HTTPRedirectHandler):
+    """Answer a redirect with its own status instead of following it.
+
+    The default handler follows a redirect to any host and from https down to
+    plain http, so asserting the scheme of the URL a read starts from proved
+    nothing about where the answer came from. Returning no new request makes
+    the opener raise ``HTTPError`` with the 3xx status, which every caller
+    here already treats as a failed read.
+    """
+
+    def redirect_request(
+        self,
+        req: urllib.request.Request,
+        fp: Any,
+        code: int,
+        msg: str,
+        headers: Any,
+        newurl: str,
+    ) -> None:
+        return None
+
+
+#: Every index read goes through this opener, never ``urllib.request.urlopen``.
+#: Looked up on every call, so the tests can serve answers without a network.
+_OPENER = urllib.request.build_opener(_RefuseRedirects)
+
+
+def _open_exact(request: urllib.request.Request) -> Any:
+    """Open ``request`` and require the answer to come from exactly its URL."""
+
+    response = _OPENER.open(request, timeout=_NETWORK_TIMEOUT_SECONDS)
+    served = response.geturl()
+    if served != request.full_url:
+        # Unreachable while redirects are refused; kept so that a handler
+        # added to the opener later cannot quietly widen where answers come from.
+        response.close()
+        raise ReleaseError(f"{request.full_url} was answered from {served}; refusing it.")
+    return response
+
+
+def _redirect_refused(url: str, exc: urllib.error.HTTPError) -> ReleaseError:
+    location = exc.headers.get("Location") if exc.headers is not None else None
+    return ReleaseError(
+        f"Unable to query {url}: HTTP {exc.code} redirect to {location or '<no location>'} "
+        "refused; an index answer must come from the URL that was asked."
+    )
+
 
 QUALIFIED = "qualified"
 ADVISORY = "advisory"
@@ -378,13 +434,14 @@ def _fetch_release_files(distribution: str, version: str, index: str) -> list[di
         raise ReleaseError(f"Index URL must use HTTPS: {url}")
     request = urllib.request.Request(url, headers={"Accept": "application/json"})
     try:
-        with urllib.request.urlopen(  # noqa: S310 - scheme asserted https above
-            request, timeout=_NETWORK_TIMEOUT_SECONDS
-        ) as response:
+        with _open_exact(request) as response:
             payload = json.loads(response.read().decode("utf-8"))
     except urllib.error.HTTPError as exc:
         if exc.code == 404:
             return []
+        if 300 <= exc.code < 400:
+            # Not "absent" either: an answer from elsewhere is no answer.
+            raise _redirect_refused(url, exc) from exc
         raise ReleaseError(f"Unable to query {url}: HTTP {exc.code}") from exc
     except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, UnicodeError) as exc:
         # Deliberately not treated as "absent": an unreachable index must not
@@ -514,13 +571,13 @@ def _fetch_provenance(url: str) -> dict[str, Any] | None:
         raise ReleaseError(f"Integrity URL must use HTTPS: {url}")
     request = urllib.request.Request(url, headers={"Accept": INTEGRITY_MEDIA_TYPE})
     try:
-        with urllib.request.urlopen(  # noqa: S310 - scheme asserted https above
-            request, timeout=_NETWORK_TIMEOUT_SECONDS
-        ) as response:
+        with _open_exact(request) as response:
             payload = json.loads(response.read().decode("utf-8"))
     except urllib.error.HTTPError as exc:
         if exc.code == 404:
             return None
+        if 300 <= exc.code < 400:
+            raise _redirect_refused(url, exc) from exc
         raise ReleaseError(f"Unable to query {url}: HTTP {exc.code}") from exc
     except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, UnicodeError) as exc:
         raise ReleaseError(f"Unable to query {url}: {exc}") from exc
@@ -553,14 +610,17 @@ def _require_publisher(
     if named_workflow != workflow:
         raise ReleaseError(f"{where} names workflow {named_workflow!r}, not {workflow!r}.")
     named_environment = publisher.get("environment")
-    if environment is not None and named_environment not in (None, ""):
-        if (
-            not isinstance(named_environment, str)
-            or named_environment.casefold() != environment.casefold()
-        ):
-            raise ReleaseError(
-                f"{where} names environment {named_environment!r}, not {environment!r}."
-            )
+    # PyPI fills this from the Trusted Publisher it stores, not from the
+    # signer: no environment there means no environment's reviewers gated the
+    # upload. So a required environment must be named, not merely not contradicted.
+    if environment is not None and (
+        not isinstance(named_environment, str)
+        or named_environment.casefold() != environment.casefold()
+    ):
+        raise ReleaseError(
+            f"{where} names environment {named_environment!r}, not {environment!r}; "
+            "PyPI's Trusted Publisher must be scoped to it."
+        )
     return publisher
 
 
@@ -856,7 +916,10 @@ def _parser() -> argparse.ArgumentParser:
     )
     provenance.add_argument(
         "--environment",
-        help="when the publisher names a GitHub environment, it must be this one",
+        help=(
+            "require the publisher to name this GitHub environment; one that names "
+            "none fails"
+        ),
     )
     provenance.add_argument("--integrity", default=DEFAULT_INTEGRITY)
     provenance.add_argument(

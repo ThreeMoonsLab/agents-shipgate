@@ -905,13 +905,15 @@ jobs:
 
       - name: Require PEP 740 provenance from this workflow
         # PyPI's Integrity API must answer with provenance whose every bundle
-        # names this repository's release.yml as its GitHub Trusted Publisher
-        # (and the `pypi` environment, if the publisher names one), and whose
-        # every attestation is about exactly the verified wheel digest. A 404
-        # is the one answer waited out, for the same five minutes and with the
-        # same backoff as `finalize`'s index read, because PyPI can serve one
-        # for a file it has only just accepted. Anything else fails on the
-        # read that sees it.
+        # names this repository's release.yml, in the `pypi` environment, as
+        # its GitHub Trusted Publisher, and whose every attestation is about
+        # exactly the verified wheel digest. PyPI fills the publisher from the
+        # Trusted Publisher it stores, so one naming no environment fails: the
+        # environment's reviewers did not gate that upload. A 404 is the one
+        # answer waited out, for the same five minutes and with the same
+        # backoff as `finalize`'s index read, because PyPI can serve one for a
+        # file it has only just accepted. Anything else, a redirect included,
+        # fails on the read that sees it.
         env:
           WHEEL_FILENAME: ${{ needs.candidate.outputs.wheel_filename }}
           WHEEL_SHA256: ${{ needs.candidate.outputs.wheel_sha256 }}
