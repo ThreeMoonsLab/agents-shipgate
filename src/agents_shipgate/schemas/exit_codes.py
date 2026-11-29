@@ -94,8 +94,8 @@ EXIT_CODES: tuple[ExitCode, ...] = (
             "among them `apply-patches --from`, `evidence-packet --from` (an "
             "invalid one too), `init --agent-instructions-kit`, `mcp audit "
             "--diff`, `preflight --host-baseline`, `registry report --control-map`, "
-            "`scan --changed-files` and `trigger --changed-files`/`--diff`/"
-            "`--detect-json`."
+            "`scan --changed-files`, `scan`/`verify --policy-pack` and `trigger "
+            "--changed-files`/`--diff`/`--detect-json`."
         ),
         agent_mode_error="config_error",
         agent_mode_message="The command rejected its arguments or configuration.",

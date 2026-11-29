@@ -125,7 +125,7 @@ def test_error_catalog_is_the_table() -> None:
     catalog = json.loads(_read("docs/errors.json"))
     assert catalog["exit_codes"] == exit_codes.error_catalog_exit_codes()
     assert catalog["exit_codes"] == {str(row.code): row.detail.replace("**", "") for row in EXIT_CODES}
-    kinds ={entry["id"]: entry["exit_code"] for entry in catalog["errors"]}
+    kinds = {entry["id"]: entry["exit_code"] for entry in catalog["errors"]}
     for entry in catalog["errors"]:
         assert entry["exit_code"] in exit_codes.contract_codes(), entry["id"]
     for row in EXIT_CODES:
@@ -363,9 +363,18 @@ DYNAMIC_EXIT_SITES: dict[ExitSite, DynamicSite] = {
         reason=(
             "`bootstrap` exits with the return code of the last child step that "
             "failed, `python -P -m agents_shipgate <detect|init|scan|apply-patches>` "
-            "(`_run_step` records `completed.returncode`). The child's codes are "
-            "this walk's other sites; a child that dies on an uncaught error passes "
-            "its `1` through, as the table's closing note says of exit `1`."
+            "(`_run_step` records it in the step dict, the `_run_step` site "
+            "below). The child's codes are this walk's other sites; a child that "
+            "dies on an uncaught error passes its `1` through, as the table's "
+            "closing note says of exit `1`."
+        ),
+    ),
+    ExitSite("agents_shipgate/cli/bootstrap.py", "_run_step", "completed.returncode"): DynamicSite(
+        leaves=frozenset({"attribute: completed.returncode"}),
+        reason=(
+            "The `\"exit_code\"` of a step dict: the return code of the child "
+            "`agents-shipgate` process `bootstrap` ran (`subprocess.run`), whose "
+            "own exit codes are this walk's other sites."
         ),
     ),
     ExitSite(
@@ -942,6 +951,19 @@ def _module_exit_sites(module: _Module, resolver: _Resolver, rel: str):
             if code is not None:
                 yield ExitSite(rel, scope, ast.unparse(exc)), _codes(code)
             continue
+        if isinstance(node, ast.Dict):
+            # ``{"exit_code": ...}``: a code recorded in a mapping a caller
+            # reads back, as ``bootstrap`` does with each step's result.
+            for key, value in zip(node.keys, node.values, strict=True):
+                if (
+                    isinstance(key, ast.Constant)
+                    and isinstance(key.value, str)
+                    and (key.value == "exit_code" or key.value.endswith("_exit_code"))
+                ):
+                    yield ExitSite(rel, scope, ast.unparse(value)), resolver.resolve(
+                        value, module, fn
+                    )
+            continue
         if not isinstance(node, ast.Call):
             continue
         is_exit, expression = _exit_call_code(node, module)
@@ -1242,10 +1264,13 @@ def test_the_walk_finds_every_spelling_of_an_exit() -> None:
             raise click.ClickException("no")
             raise typer.Abort()
             raise typer.Exit
+            return {"label": "step", "exit_code": 7, "head_exit_code": 8}
         """
     )
     assert sites == {
         "one: 9": _codes(9),
+        "one: 7": _codes(7),
+        "one: 8": _codes(8),
         "one: RefusedError('no')": _codes(9),
         "one: QuietRefusal('no')": _codes(9),
         "one: typer.BadParameter('no')": _codes(2),
