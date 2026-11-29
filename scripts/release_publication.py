@@ -642,6 +642,29 @@ def _attestation_statement(attestation: object, *, where: str) -> dict[str, Any]
     return statement
 
 
+def _require_attestation_subject(
+    statement: dict[str, Any],
+    *,
+    wheel_filename: str,
+    wheel_sha256: str,
+    where: str,
+) -> None:
+    """Require every subject in a statement to identify the verified wheel."""
+
+    subjects = statement.get("subject")
+    if not isinstance(subjects, list) or not subjects:
+        raise ReleaseError(f"{where} names no subject.")
+    for item in subjects:
+        digests = item.get("digest") if isinstance(item, dict) else None
+        named = item.get("name") if isinstance(item, dict) else None
+        digest = digests.get("sha256") if isinstance(digests, dict) else None
+        if named != wheel_filename or digest != wheel_sha256:
+            raise ReleaseError(
+                f"{where} is about {named!r} with sha256 {digest!r}, not "
+                f"{wheel_filename} with sha256 {wheel_sha256}."
+            )
+
+
 def _require_environment_name(environment: str | None) -> None:
     """``None`` requires nothing; anything else must name an environment.
 
@@ -704,18 +727,12 @@ def check_provenance(
         for attestation_number, attestation in enumerate(attestations, start=1):
             at = f"{subject}, bundle {bundle_number} attestation {attestation_number},"
             statement = _attestation_statement(attestation, where=at)
-            subjects = statement.get("subject")
-            if not isinstance(subjects, list) or not subjects:
-                raise ReleaseError(f"{at} names no subject.")
-            for item in subjects:
-                digests = item.get("digest") if isinstance(item, dict) else None
-                named = item.get("name") if isinstance(item, dict) else None
-                digest = digests.get("sha256") if isinstance(digests, dict) else None
-                if named != wheel_filename or digest != wheel_sha256:
-                    raise ReleaseError(
-                        f"{at} is about {named!r} with sha256 {digest!r}, not "
-                        f"{wheel_filename} with sha256 {wheel_sha256}."
-                    )
+            _require_attestation_subject(
+                statement,
+                wheel_filename=wheel_filename,
+                wheel_sha256=wheel_sha256,
+                where=at,
+            )
             if statement.get("predicateType") == PUBLISH_ATTESTATION_TYPE:
                 publish_attestations += 1
     if not publish_attestations:
