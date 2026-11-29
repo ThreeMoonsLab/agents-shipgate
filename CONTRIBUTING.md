@@ -205,9 +205,11 @@ merged as-is. To act on it, move any exact toolchain pin it changes in a
 `constraints/release-publish.in` pinned before the PR. A recompile refreshes
 that lock's whole closure, not only the bumped pin, so check its diff for
 unrelated movement, dropped environment markers and extras-qualified pins
-before pushing. `constraints/harness.txt`, the adoption harness's lock, is
-compiled against `constraints/dev.txt` and `constraints/build-backend.txt`, so
-recompile it after either of them, in the same command:
+before pushing. One that moves ruff in `constraints/dev.txt` also needs the
+[complexity baseline](#complexity-ratchet) rewritten with the new ruff installed.
+`constraints/harness.txt`, the adoption harness's lock, is compiled against
+`constraints/dev.txt` and `constraints/build-backend.txt`, so recompile it
+after either of them, in the same command:
 `python scripts/update_locks.py constraints/dev.txt constraints/harness.txt`.
 `scripts/verify_dependency_lock.py` fails while the three disagree.
 
@@ -217,6 +219,57 @@ Entries go under `## Unreleased`. Cutting a release renames that heading to
 `## <version> - <date>`, and **that section becomes the GitHub Release body** —
 release verification refuses a tag with no matching section, so the changelog is
 part of the release, not documentation about it.
+
+## Complexity ratchet
+
+Two ruff rules limit how large a function may grow, and the reason is a defect
+class, not style. The defect this repository keeps producing is **two branches
+of one long function disagreeing about the same fact**: in #424 two branches of
+the 613-line `_assess_effect` disagreed about what a reviewed risk tag is; in
+#436 `_verifier_headline` reached the function that names the blocking cause
+from only two of its branches; in #460 one route into a dimension excluded
+declaration sources and its sibling did not. People found each by reading
+carefully, and no test that did not already suspect the bug could have.
+
+- **`C901`**, McCabe cyclomatic complexity: at most 10
+  (`[tool.ruff.lint.mccabe] max-complexity` in `pyproject.toml`).
+- **`PLR0915`**, statements in one function, as ruff counts them: at most 50
+  (`[tool.ruff.lint.pylint] max-statements`).
+
+The functions over a limit when the rules arrived are listed in
+`scripts/lint_baseline.json` with what they measured, keyed by file, qualified
+name and rule, never by line. `tests/test_lint_baseline.py` runs
+`scripts/check_lint_baseline.py`, which fails on a new function over a limit
+and on a listed function that grows, and on a listed one that shrinks or is
+gone until the file records it. Plain `ruff check .` does not select the two
+rules: the baseline stands in for the `# noqa` comment each listed function
+would otherwise need. The check reads only a few settings from the root
+`pyproject.toml`, and no other ruff configuration:
+- the two limits;
+- `target-version`;
+- `include` and `extend-include`, which can only add files.
+
+It refuses an `extend`. For every tracked file ruff would select, nothing else
+exempts a function: not a `# noqa`, not `per-file-ignores`, not an `exclude`
+and not a nested `ruff.toml`. The check reads `git ls-files` and refuses when
+ruff did not lint a tracked source file, as happens when an ignore file or one
+of ruff's default exclusions hides it. So it runs only at the top of a git
+checkout. For a copy made with `git archive`, run `git init -q && git add -A`
+in it first.
+
+When it fails, prefer splitting the function. Otherwise run
+
+```bash
+python scripts/check_lint_baseline.py --update
+```
+
+and commit the file. A removed or lowered entry needs nothing more. An added or
+raised entry needs a sentence in the pull request saying why the function could
+not be split; the diff is what shows it to the reviewer. On a merge conflict in
+the file, keep either side and run the command again. The check runs only
+the ruff `constraints/dev.txt` pins, because `C901` counts can change between
+ruff versions, so a ruff bump in that lock comes with a rewritten baseline.
+Moving a limit does too.
 
 ## Useful Commands
 
