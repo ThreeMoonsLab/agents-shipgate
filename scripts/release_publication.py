@@ -64,6 +64,20 @@ to at most a minute, until the budget is spent. Nothing else is waited out:
 on the first read that sees it, and the answer that ends the wait is
 classified exactly as above, so waiting never widens what passes.
 
+``pypi-provenance`` asks the question after that (#573): does PyPI hold PEP 740
+provenance for this exact wheel, from this workflow? PyPI accepts a publish
+attestation only with the upload, and only when its signing identity is the
+Trusted Publisher doing the upload, so a pass means the upload carried one
+and PyPI verified it. The check reads PyPI's Integrity API and requires a
+version-1 provenance object whose every bundle names the GitHub publisher
+``--repository`` / ``--workflow`` (and ``--environment``, when the publisher
+names one), and whose every attestation's statement names this wheel and
+digest, with at least one of the publish/v1 type. It does not re-verify the
+signatures: PyPI did that at upload, and ``pypi-attestations verify pypi``
+does it offline. Only a 404 is waited out, with the same budget and backoff as
+``--require-published``; any other status, an unreachable endpoint or a
+malformed answer is final on the read that sees it.
+
 Run from the repo root:
 
     python scripts/release_publication.py manifest --tag v0.16.0 \\
@@ -76,12 +90,19 @@ Run from the repo root:
     python scripts/release_publication.py pypi-state \\
         --wheel dist/agents_shipgate-0.16.0-py3-none-any.whl \\
         --require-published --absent-retry-seconds 300
+    python scripts/release_publication.py pypi-provenance \\
+        --wheel-filename agents_shipgate-0.16.0-py3-none-any.whl \\
+        --wheel-sha256 "$WHEEL_SHA256" --repository ThreeMoonsLab/agents-shipgate \\
+        --workflow release.yml --environment pypi --absent-retry-seconds 300
 """
 
 from __future__ import annotations
 
 import argparse
+import base64
+import binascii
 import json
+import re
 import sys
 import time
 import urllib.error
@@ -91,21 +112,33 @@ from typing import Any
 
 if __package__:
     from scripts._release_support import (
+        DISTRIBUTION_NAME,
         SHA256_PATTERN,
         ReleaseError,
         inspect_wheel,
+        parse_wheel_filename,
         sha256_file,
     )
 else:  # ``python scripts/release_publication.py``
     from _release_support import (
+        DISTRIBUTION_NAME,
         SHA256_PATTERN,
         ReleaseError,
         inspect_wheel,
+        parse_wheel_filename,
         sha256_file,
     )
 
 DEFAULT_INDEX = "https://pypi.org/pypi"
 _NETWORK_TIMEOUT_SECONDS = 30
+
+#: PyPI's PEP 740 Integrity API. ``<project>/<version>/<filename>/provenance``
+#: answers 404 until the file has provenance, which it can only gain with its
+#: upload.
+DEFAULT_INTEGRITY = "https://pypi.org/integrity"
+INTEGRITY_MEDIA_TYPE = "application/vnd.pypi.integrity.v1+json"
+PUBLISH_ATTESTATION_TYPE = "https://docs.pypi.org/attestations/publish/v1"
+_GITHUB_REPOSITORY = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
 
 #: How ``--absent-retry-seconds`` backs off between reads of an index that
 #: does not list the upload yet. Doubling from 10 s to a 60 s cap reads a
@@ -468,6 +501,237 @@ def require_published(
         delay = min(delay * 2, ABSENT_RETRY_MAX_DELAY_SECONDS)
 
 
+def _fetch_provenance(url: str) -> dict[str, Any] | None:
+    """One read of the Integrity API: the provenance object, or ``None`` on 404.
+
+    A 404 is the only answer lag explains — PyPI answers it both before it
+    lists the file and for a file with no provenance — so it is the only one
+    returned rather than raised. Every other status, including 403 (PyPI has
+    attestations switched off), is an error here.
+    """
+
+    if not url.startswith("https://"):
+        raise ReleaseError(f"Integrity URL must use HTTPS: {url}")
+    request = urllib.request.Request(url, headers={"Accept": INTEGRITY_MEDIA_TYPE})
+    try:
+        with urllib.request.urlopen(  # noqa: S310 - scheme asserted https above
+            request, timeout=_NETWORK_TIMEOUT_SECONDS
+        ) as response:
+            payload = json.loads(response.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        if exc.code == 404:
+            return None
+        raise ReleaseError(f"Unable to query {url}: HTTP {exc.code}") from exc
+    except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, UnicodeError) as exc:
+        raise ReleaseError(f"Unable to query {url}: {exc}") from exc
+    if not isinstance(payload, dict):
+        raise ReleaseError(f"Malformed provenance response for {url}")
+    return payload
+
+
+def _require_publisher(
+    publisher: object,
+    *,
+    repository: str,
+    workflow: str,
+    environment: str | None,
+    where: str,
+) -> dict[str, Any]:
+    if not isinstance(publisher, dict):
+        raise ReleaseError(f"{where} names no publisher.")
+    kind = publisher.get("kind")
+    if kind != "GitHub":
+        raise ReleaseError(f"{where} was published by a {kind!r} Trusted Publisher, not GitHub.")
+    named_repository = publisher.get("repository")
+    # GitHub resolves owner and repository names without regard to case.
+    if (
+        not isinstance(named_repository, str)
+        or named_repository.casefold() != repository.casefold()
+    ):
+        raise ReleaseError(f"{where} names repository {named_repository!r}, not {repository!r}.")
+    named_workflow = publisher.get("workflow")
+    if named_workflow != workflow:
+        raise ReleaseError(f"{where} names workflow {named_workflow!r}, not {workflow!r}.")
+    named_environment = publisher.get("environment")
+    if environment is not None and named_environment not in (None, ""):
+        if (
+            not isinstance(named_environment, str)
+            or named_environment.casefold() != environment.casefold()
+        ):
+            raise ReleaseError(
+                f"{where} names environment {named_environment!r}, not {environment!r}."
+            )
+    return publisher
+
+
+def _attestation_statement(attestation: object, *, where: str) -> dict[str, Any]:
+    """The in-toto statement an attestation signs, decoded from its envelope."""
+
+    envelope = attestation.get("envelope") if isinstance(attestation, dict) else None
+    encoded = envelope.get("statement") if isinstance(envelope, dict) else None
+    if not isinstance(encoded, str):
+        raise ReleaseError(f"{where} carries no statement.")
+    try:
+        statement = json.loads(base64.b64decode(encoded).decode("utf-8"))
+    except (binascii.Error, ValueError) as exc:
+        # `UnicodeDecodeError` and `json.JSONDecodeError` are `ValueError`s.
+        raise ReleaseError(f"{where} carries a statement that does not decode: {exc}") from exc
+    if not isinstance(statement, dict):
+        raise ReleaseError(f"{where} carries a statement that is not an object.")
+    return statement
+
+
+def check_provenance(
+    provenance: dict[str, Any],
+    *,
+    wheel_filename: str,
+    wheel_sha256: str,
+    repository: str,
+    workflow: str,
+    environment: str | None = None,
+) -> dict[str, Any]:
+    """Require provenance that ties exactly this wheel to this workflow.
+
+    Closed over what it reads: every bundle must name the expected publisher
+    and every attestation must be about this file. PyPI accepts attestations
+    only from the publisher doing the upload, so a bundle naming anything else
+    is not lag or noise; it means someone else uploaded this file.
+    """
+
+    subject = f"Provenance for {wheel_filename}"
+    if provenance.get("version") != 1:
+        raise ReleaseError(
+            f"{subject} has version {provenance.get('version')!r}; only version 1 is understood."
+        )
+    bundles = provenance.get("attestation_bundles")
+    if not isinstance(bundles, list) or not bundles:
+        raise ReleaseError(f"{subject} lists no attestation bundles.")
+    publishers: list[dict[str, Any]] = []
+    publish_attestations = 0
+    for bundle_number, bundle in enumerate(bundles, start=1):
+        where = f"{subject}, bundle {bundle_number},"
+        if not isinstance(bundle, dict):
+            raise ReleaseError(f"{where} is not an object.")
+        publishers.append(
+            _require_publisher(
+                bundle.get("publisher"),
+                repository=repository,
+                workflow=workflow,
+                environment=environment,
+                where=where,
+            )
+        )
+        attestations = bundle.get("attestations")
+        if not isinstance(attestations, list) or not attestations:
+            raise ReleaseError(f"{where} holds no attestations.")
+        for attestation_number, attestation in enumerate(attestations, start=1):
+            at = f"{subject}, bundle {bundle_number} attestation {attestation_number},"
+            statement = _attestation_statement(attestation, where=at)
+            subjects = statement.get("subject")
+            if not isinstance(subjects, list) or not subjects:
+                raise ReleaseError(f"{at} names no subject.")
+            for item in subjects:
+                digests = item.get("digest") if isinstance(item, dict) else None
+                named = item.get("name") if isinstance(item, dict) else None
+                digest = digests.get("sha256") if isinstance(digests, dict) else None
+                if named != wheel_filename or digest != wheel_sha256:
+                    raise ReleaseError(
+                        f"{at} is about {named!r} with sha256 {digest!r}, not "
+                        f"{wheel_filename} with sha256 {wheel_sha256}."
+                    )
+            if statement.get("predicateType") == PUBLISH_ATTESTATION_TYPE:
+                publish_attestations += 1
+    if not publish_attestations:
+        raise ReleaseError(f"{subject} holds no {PUBLISH_ATTESTATION_TYPE} attestation.")
+    environments = sorted({str(item.get("environment") or "") for item in publishers})
+    return {
+        "bundles": len(bundles),
+        "publish_attestations": publish_attestations,
+        "environment": ", ".join(name for name in environments if name) or None,
+    }
+
+
+def require_provenance(
+    *,
+    wheel_filename: str,
+    wheel_sha256: str,
+    repository: str,
+    workflow: str,
+    environment: str | None = None,
+    absent_retry_seconds: float = 0,
+    integrity: str = DEFAULT_INTEGRITY,
+) -> dict[str, Any]:
+    """Require PEP 740 provenance for this wheel, waiting out a 404 that lags.
+
+    Shaped like ``require_published``: a 404 is read again, with the same
+    backoff, until ``absent_retry_seconds`` have passed since the first read;
+    with ``0`` there is one read. Anything else is final on the read that sees
+    it — a provenance object that does not pass ``check_provenance``, another
+    HTTP status, an unreachable endpoint or a malformed answer.
+    """
+
+    # Compared whenever given, as `verify_manifest` compares its digest: a
+    # missing or redacted job output arrives as "" and must not pass as one.
+    if not SHA256_PATTERN.fullmatch(wheel_sha256):
+        raise ReleaseError(
+            f"Expected wheel digest is not a 64-character lowercase SHA-256 ({wheel_sha256!r}); "
+            "the verification job output was missing or redacted."
+        )
+    if not _GITHUB_REPOSITORY.fullmatch(repository):
+        raise ReleaseError(f"Repository must be owner/name, not {repository!r}.")
+    if not workflow or "/" in workflow:
+        raise ReleaseError(f"Workflow must be a bare workflow filename, not {workflow!r}.")
+    if not 0 <= absent_retry_seconds < float("inf"):
+        raise ReleaseError(
+            "The absent retry budget must be a finite, non-negative number of seconds, "
+            f"not {absent_retry_seconds!r}."
+        )
+    distribution, version, _build, _tags = parse_wheel_filename(wheel_filename)
+    if distribution != DISTRIBUTION_NAME:
+        raise ReleaseError(f"{wheel_filename} is not an {DISTRIBUTION_NAME} wheel.")
+    url = f"{integrity.rstrip('/')}/{distribution}/{version}/{wheel_filename}/provenance"
+
+    started = _monotonic()
+    deadline = started + absent_retry_seconds
+    delay = ABSENT_RETRY_FIRST_DELAY_SECONDS
+    reads = 0
+    while True:
+        provenance = _fetch_provenance(url)
+        reads += 1
+        now = _monotonic()
+        elapsed = f"{now - started:.0f} s"
+        if provenance is not None:
+            result = check_provenance(
+                provenance,
+                wheel_filename=wheel_filename,
+                wheel_sha256=wheel_sha256,
+                repository=repository,
+                workflow=workflow,
+                environment=environment,
+            )
+            if reads > 1:
+                # Logged so the budget can be re-derived from measured lag.
+                sys.stderr.write(
+                    f"PyPI served provenance for {wheel_filename} on read {reads}, at {elapsed}.\n"
+                )
+            return {**result, "url": url, "reads": reads}
+        remaining = deadline - now
+        if remaining <= 0:
+            raise ReleaseError(
+                f"PyPI still serves no provenance for {wheel_filename} after {elapsed} and "
+                f"{reads} read(s) of {url}. PyPI accepts an attestation only with the upload, "
+                "so if the upload carried none this version never will; see "
+                "docs/release-runbook.md § Publication succeeded, provenance check failed."
+            )
+        pause = min(delay, remaining)
+        sys.stderr.write(
+            f"PyPI serves no provenance for {wheel_filename} on read {reads}, at {elapsed}; "
+            f"reading again in {pause:.0f} s.\n"
+        )
+        _sleep(pause)
+        delay = min(delay * 2, ABSENT_RETRY_MAX_DELAY_SECONDS)
+
+
 def _emit_github_output(values: dict[str, Any], output_path: str | None) -> None:
     if not output_path:
         return
@@ -576,6 +840,36 @@ def _parser() -> argparse.ArgumentParser:
         ),
     )
 
+    provenance = subparsers.add_parser(
+        "pypi-provenance",
+        help="require PyPI's PEP 740 provenance for the published wheel",
+    )
+    provenance.add_argument("--wheel-filename", required=True)
+    provenance.add_argument(
+        "--wheel-sha256",
+        required=True,
+        help="the digest verification approved; every attestation must name it",
+    )
+    provenance.add_argument("--repository", required=True, help="the GitHub repository, owner/name")
+    provenance.add_argument(
+        "--workflow", required=True, help="the publishing workflow's filename, e.g. release.yml"
+    )
+    provenance.add_argument(
+        "--environment",
+        help="when the publisher names a GitHub environment, it must be this one",
+    )
+    provenance.add_argument("--integrity", default=DEFAULT_INTEGRITY)
+    provenance.add_argument(
+        "--absent-retry-seconds",
+        type=_retry_seconds,
+        default=0,
+        metavar="SECONDS",
+        help=(
+            "read again while PyPI answers 404, backing off, for at most SECONDS; "
+            "no other answer is waited out"
+        ),
+    )
+
     return parser
 
 
@@ -618,6 +912,23 @@ def main(argv: list[str] | None = None) -> int:
             )
             sys.stdout.write(
                 f"OK: all {len(manifest['assets'])} candidate assets match the verified digests.\n"
+            )
+        elif args.command == "pypi-provenance":
+            result = require_provenance(
+                wheel_filename=args.wheel_filename,
+                wheel_sha256=args.wheel_sha256,
+                repository=args.repository,
+                workflow=args.workflow,
+                environment=args.environment,
+                absent_retry_seconds=args.absent_retry_seconds,
+                integrity=args.integrity,
+            )
+            sys.stdout.write(
+                f"OK: PyPI holds PEP 740 provenance for {args.wheel_filename}: "
+                f"{result['publish_attestations']} publish attestation(s) in "
+                f"{result['bundles']} bundle(s) from the GitHub Trusted Publisher "
+                f"{args.repository}, workflow {args.workflow}, environment "
+                f"{result['environment'] or '(none named)'}; {result['url']}\n"
             )
         else:
             if args.require_published:
