@@ -42,6 +42,7 @@ from agents_shipgate.cli.application_evidence import (
 from agents_shipgate.cli.application_scope import derive_scopes
 from agents_shipgate.cli.application_summary import (
     DETAIL_ROW_LIMIT,
+    _as_binding_reason,
     build_summary,
     effect_phrase,
     summary_lines,
@@ -2117,14 +2118,7 @@ def _answer_stops(
     a whole file or scope) one of whose doubts was answered or replaced.
     """
 
-    def kinds_of(gap: dict[str, Any]) -> frozenset[str]:
-        return side.doubts.get((gap["source"], gap["agent"], gap["tool"], gap["reason"]), frozenset())
-
-    stops: dict[int, Stop] = {}
-    for position, gap in enumerate(side.coverage_gaps):
-        stop = parse_stop(gap["reason"]) if reason_class(gap["reason"], kinds_of(gap)) == ELSEWHERE else None
-        if stop is not None:
-            stops[position] = stop
+    stops = _stops(side)
     if not stops:
         return 0, set()
     evidence = index()
@@ -2135,35 +2129,12 @@ def _answer_stops(
         )
         return 0, set()
     repository_scope = "" if scope in {"", "."} else scope
-    for position, stop in list(stops.items()):
-        if stop.consumer_at is not None and not _consumer_at(root, *stop.consumer_at, evidence.local_roots):
-            del stops[position]  # The framework escapes there, or a value goes to unread code: it stays.
-        elif stop.escape_at is not None and (
-            not _escape_at(root, *stop.escape_at)
-            or (f"{repository_scope}/{stop.escape_at[0]}" if repository_scope else stop.escape_at[0])
-            in evidence.imported_paths
-        ):
-            del stops[position]  # The value goes to other code, or its module is imported: it stays.
+    _keep_escaping_stops(stops, root, evidence, repository_scope)
     if not stops:
         return 0, set()
     stop_reasons = {side.coverage_gaps[position]["reason"] for position in stops}
     # Where the framework import is resolved without any sys.path change.
     roots = {"", evidence.import_root(repository_scope)}
-    framework = {item["path"]: item["type"] for item in side.sources}
-
-    def family(gap: dict[str, Any]) -> set[str]:
-        if gap["source"] in framework:
-            return {framework[gap["source"]]}
-        reason = gap["reason"]
-        if reason.startswith("Google ADK"):
-            return {ADK}
-        if reason.startswith("OpenAI Agents SDK"):
-            return {SDK}
-        return {SDK, ADK}
-
-    def repository_path(path: str) -> str:
-        return path if not repository_scope else f"{repository_scope}/{path}"
-
     answered = 0
     touched: set[tuple[str | None, str | None]] = set()
     kept: list[dict[str, Any]] = []
@@ -2173,33 +2144,123 @@ def _answer_stops(
             kept.append(gap)
             continue
         stop = stops[position]
-        found = [
-            item
-            for kind in sorted(family(gap))
-            for item in evidence.rebinding(kind, roots, path_changed="import_search" in stop.kinds)
-        ]
-        if stop.definition is not None:
-            for other in evidence.same_module_elsewhere(repository_path(stop.definition), stop.definition):
-                found.append(
-                    Interference("shadow", other, 1, f"is another module an import of {stop.definition} can find")
-                )
+        found = _interference(side, gap, stop, evidence, roots, repository_scope)
         touched.add((gap["source"], gap["agent"]))
         if found:
-            # The stop stands, now as a statement of what was found and where.
-            found = sorted(set(found), key=lambda item: (item.path, item.line, item.text))
-            lead = (
-                "The definition read is not established as the one bound: import search identity is unread"
-                if "definition" in stop.kinds
-                else "The constructor identity is not established"
-            )
-            item = {**gap, "reason": f"{lead}: the repository shows interference: {_places(found, scope)}."}
-            # It doubts what the stop it replaces doubted.
-            side.doubts[(item["source"], item["agent"], item["tool"], item["reason"])] = kinds_of(gap)
-            replaced.append(item)
+            replaced.append(_shown_interference(side, gap, stop, found, scope))
         else:
             answered += 1
     if not answered and not replaced:
         return 0, set()
+    _settle_answered(side, kept, replaced, touched, stop_reasons)
+    return answered, touched
+
+
+def _stops(side: Observations) -> dict[int, Stop]:
+    """The position of every gap that only names where a proof stopped, and its stop.
+
+    A cause a reader also recorded as doubting which definition one of the
+    agent's bindings is on this side (#1146: code that can rebind names in
+    the agent's module, such as a caller's write into its namespace, #1217)
+    is not a stop for that agent anywhere on this side: its agent-level
+    statement stands for the bindings that statement covers, and answering it
+    would drop what withholds a tool the other side adds or removes.
+    """
+
+    def kinds_of(gap: dict[str, Any]) -> frozenset[str]:
+        return side.doubts.get((gap["source"], gap["agent"], gap["tool"], gap["reason"]), frozenset())
+
+    rebinding = {
+        (source, agent, _as_binding_reason(reason))
+        for (source, agent, tool, reason), kinds in side.doubts.items()
+        if tool is not None and DOUBT_DEFINITION_IDENTITY in kinds
+    }
+    stops: dict[int, Stop] = {}
+    for position, gap in enumerate(side.coverage_gaps):
+        if reason_class(gap["reason"], kinds_of(gap)) != ELSEWHERE:
+            continue
+        if (gap["source"], gap["agent"], _as_binding_reason(gap["reason"])) in rebinding:
+            continue
+        stop = parse_stop(gap["reason"])
+        if stop is not None:
+            stops[position] = stop
+    return stops
+
+
+def _keep_escaping_stops(stops: dict[int, Stop], root: Path, evidence: EvidenceIndex, repository_scope: str) -> None:
+    """Drop from ``stops`` each consumer or escape stop whose use the search cannot answer: it stays as read."""
+
+    for position, stop in list(stops.items()):
+        if stop.consumer_at is not None and not _consumer_at(root, *stop.consumer_at, evidence.local_roots):
+            del stops[position]  # The framework escapes there, or a value goes to unread code: it stays.
+        elif stop.escape_at is not None and (
+            not _escape_at(root, *stop.escape_at)
+            or (f"{repository_scope}/{stop.escape_at[0]}" if repository_scope else stop.escape_at[0])
+            in evidence.imported_paths
+        ):
+            del stops[position]  # The value goes to other code, or its module is imported: it stays.
+
+
+def _interference(
+    side: Observations,
+    gap: dict[str, Any],
+    stop: Stop,
+    evidence: EvidenceIndex,
+    roots: set[str],
+    repository_scope: str,
+) -> list[Interference]:
+    """What the repository shows that bears on one stop: rebinding of its framework, or a shadowing module."""
+
+    framework = {item["path"]: item["type"] for item in side.sources}
+    if gap["source"] in framework:
+        families = {framework[gap["source"]]}
+    elif gap["reason"].startswith("Google ADK"):
+        families = {ADK}
+    elif gap["reason"].startswith("OpenAI Agents SDK"):
+        families = {SDK}
+    else:
+        families = {SDK, ADK}
+    found = [
+        item
+        for kind in sorted(families)
+        for item in evidence.rebinding(kind, roots, path_changed="import_search" in stop.kinds)
+    ]
+    if stop.definition is not None:
+        path = stop.definition if not repository_scope else f"{repository_scope}/{stop.definition}"
+        for other in evidence.same_module_elsewhere(path, stop.definition):
+            found.append(
+                Interference("shadow", other, 1, f"is another module an import of {stop.definition} can find")
+            )
+    return found
+
+
+def _shown_interference(
+    side: Observations, gap: dict[str, Any], stop: Stop, found: list[Interference], scope: str
+) -> dict[str, Any]:
+    """The stop, now a statement of what was found and where; it doubts what the stop doubted."""
+
+    found = sorted(set(found), key=lambda item: (item.path, item.line, item.text))
+    lead = (
+        "The definition read is not established as the one bound: import search identity is unread"
+        if "definition" in stop.kinds
+        else "The constructor identity is not established"
+    )
+    item = {**gap, "reason": f"{lead}: the repository shows interference: {_places(found, scope)}."}
+    side.doubts[(item["source"], item["agent"], item["tool"], item["reason"])] = side.doubts.get(
+        (gap["source"], gap["agent"], gap["tool"], gap["reason"]), frozenset()
+    )
+    return item
+
+
+def _settle_answered(
+    side: Observations,
+    kept: list[dict[str, Any]],
+    replaced: list[dict[str, Any]],
+    touched: set[tuple[str | None, str | None]],
+    stop_reasons: set[str],
+) -> None:
+    """Keep the gaps no stop answered, add the replaced ones, and drop what restated an answered cause."""
+
     side.coverage_gaps = kept + [gap for gap in replaced if gap not in kept]
     # A derived statement about an agent whose every recorded cause is gone.
     for source, agent in touched:
@@ -2226,7 +2287,6 @@ def _answer_stops(
     side.limits.extend(gap["reason"] for gap in replaced if gap["reason"] not in side.limits)
     if side.status == "partial" and not side.coverage_gaps:
         side.status = "complete"
-    return answered, touched
 
 
 def _raise_writes(
@@ -2953,9 +3013,7 @@ def _print_comparison(payload: dict[str, Any], base_commit: str, head_commit: st
                 typer.echo(f"Scope {item['head']['scope']}: {item['comparison_status']}")
             _print_rows(item, _one_line)
     _print_excluded_tests(payload, _one_line)
-    for assumption in payload.get("assumptions", []):
-        # Stated once per answer, never per row (#1147, part 2).
-        typer.echo(f"Assumed: {_one_line(assumption)}")
+    _print_assumptions(payload, _one_line)
     typer.echo(payload["limits"][-1])
 
 
@@ -3035,6 +3093,12 @@ def _print_caveats(row: dict[str, Any], _one_line: Any) -> None:
 
     for caveat in row.get("caveats", []):
         typer.echo(f"  {caveat['side']} caveat: {_one_line(caveat['reason'])}")
+
+
+def _print_assumptions(payload: dict[str, Any], _one_line: Any) -> None:
+    # Stated once per answer, never per row (#1147, part 2).
+    for assumption in payload.get("assumptions", []):
+        typer.echo(f"Assumed: {_one_line(assumption)}")
 
 
 def _print_excluded_tests(payload: dict[str, Any], _one_line: Any) -> None:

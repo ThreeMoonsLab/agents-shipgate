@@ -254,7 +254,12 @@ that only names where such a proof stopped is answered by one syntax-tree pass
 over every Python file of each side's repository — the whole repository, not
 only the compared scope, and never test code (#1147, part 2). It answers five
 stops, each read from the reason's whole text; a reason it does not read in
-full is not one of them and stays as read:
+full is not one of them and stays as read. Nor is a cause a reader also
+records, on that side, as doubting which definition one of the agent's
+bindings is (#1146): code that can rebind names in the agent's module, such as
+another module's write into its namespace (`vars(agent_module).update(…)`,
+`agent_module.lookup = f`, #1217). It stays for that agent wherever it is
+stated, so a tool the other side adds or removes stays withheld:
 
 | Stop | Answered by |
 | --- | --- |

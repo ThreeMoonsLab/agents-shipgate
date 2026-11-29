@@ -31,6 +31,13 @@ import pytest
 from test_application_diff import commit, run
 from test_application_diff import repo as repo
 from test_application_observed_rows import SCOPEIQ, SYNTHESIZER, _rows
+from test_application_read_same import (
+    _CALLER_ADK_AGENT,
+    _CALLER_SDK_AGENT,
+    _CALLER_WRITES,
+    _MORE_NAMESPACE_WRITES,
+    _NAMESPACE_WRITES,
+)
 from typer.testing import CliRunner
 
 from agents_shipgate.cli.application_evidence import (
@@ -482,3 +489,36 @@ def test_a_module_imported_by_other_repository_code_is_recorded():
 def test_a_construction_dunder_write_is_evidence_only_where_it_can_reach_a_framework_class(source, evidence):
     index = _index({"patch.py": source})
     assert [item.place for item in index.items if item.kind == "framework_name"] == evidence
+
+
+#: #1217's caller writes into the agent module's namespace, one of each kind:
+#: each can rebind any name there, so every tool of that agent is a
+#: definition doubt on the side that has it.
+_NAMESPACE_WRITE_FORMS = ("attribute", "aliased-vars", "vars-passed", "sys-modules", "dunder-import-package", "map-setattr")
+
+
+@pytest.mark.parametrize("change", ["added", "removed"])
+@pytest.mark.parametrize("form", _NAMESPACE_WRITE_FORMS)
+@pytest.mark.parametrize("framework", ["google_adk", "openai_agents_sdk"])
+def test_a_namespace_write_keeps_a_tool_the_other_side_adds_or_removes_withheld(repo, framework, form, change):
+    # The write is on the side that does not bind ``describe``. Its census
+    # doubt is a definition doubt on that side's bindings; answering the
+    # agent-level statement of the same cause there dropped the binding
+    # graph's derived reason with it, and ``+describe`` was stated with no
+    # doubt at all, although the write can put it in that side's list
+    # (#1217 with #1147, part 2).
+    agent = _CALLER_ADK_AGENT if framework == "google_adk" else _CALLER_SDK_AGENT
+    decorator = "" if framework == "google_adk" else "@function_tool\n"
+    both = agent.replace(
+        "def build():", f"{decorator}def describe(q: str) -> str:\n    return q\n\n\ndef build():"
+    ).replace("tools=[lookup]", "tools=[lookup, describe]")
+    write = {**_NAMESPACE_WRITES, **_MORE_NAMESPACE_WRITES}[form]
+    written = "base" if change == "added" else "head"
+    base = commit(repo, _CALLER_WRITES(agent, write) if change == "added" else _CALLER_WRITES(both, ""))
+    head = commit(repo, _CALLER_WRITES(both, "") if change == "added" else _CALLER_WRITES(agent, write))
+
+    result = run(repo, base, head, "--scope", ".")
+
+    [row] = [row for row in result["rows"] if row["tool"] == "describe"]
+    assert (row["change"], row["candidate_change"], row["caveats"]) == ("not_established", change, [])
+    assert row["uncertainty"][written]
