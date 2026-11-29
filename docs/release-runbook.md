@@ -939,10 +939,22 @@ how the job failed:
   Not waited out, by design. Re-run the job later.
 - **A publisher that names no environment.** The upload went through a PyPI
   Trusted Publisher with no environment, so the `pypi` environment's reviewers
-  did not gate it. This is a configuration gap, not a compromise. Scope the
-  publisher to `pypi` on PyPI (see
-  [Deployment prerequisites](#deployment-prerequisites)) before the next tag.
-  This version keeps provenance that names no environment.
+  did not gate it. Whether that is only a configuration gap depends on who
+  uploaded, so read the `publish` log of every attempt of this run first:
+  - If an attempt ran `uv publish` and uploaded, **and** PyPI has no
+    environment-scoped publisher for this project, it is a configuration gap,
+    not a compromise. This run's gated `publish` job made the upload through
+    the only publisher there is. Scope the publisher to `pypi` on PyPI (see
+    [Deployment prerequisites](#deployment-prerequisites)) before the next tag.
+    This version keeps provenance that names no environment.
+  - If no attempt uploaded, the file was already on PyPI when `publish` ran:
+    every attempt logged "Index already holds these exact bytes" instead of
+    running `uv publish`. Handle it as the next case: someone other than this
+    run's `publish` job uploaded it.
+  - If PyPI also has a publisher scoped to `pypi`, handle it as the next case.
+    PyPI prefers the environment-scoped publisher when the token's environment
+    matches, so an upload from the gated `publish` job would have named
+    `pypi`. One that names none came from somewhere else.
 - **Provenance that names another repository, workflow, environment, file or
   digest.** This is not lag, and not a defect in this workflow. PyPI accepts
   attestations only from the publisher making the upload and only about the

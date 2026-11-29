@@ -641,6 +641,20 @@ def _attestation_statement(attestation: object, *, where: str) -> dict[str, Any]
     return statement
 
 
+def _require_environment_name(environment: str | None) -> None:
+    """``None`` requires nothing; anything else must name an environment.
+
+    An empty value would otherwise require an *empty* environment, which is
+    the one answer meaning no environment gated the upload.
+    """
+
+    if environment is not None and not environment.strip():
+        raise ReleaseError(
+            f"Environment must name a GitHub environment, not {environment!r}; "
+            "omit it to require none."
+        )
+
+
 def check_provenance(
     provenance: dict[str, Any],
     *,
@@ -658,6 +672,7 @@ def check_provenance(
     is not lag or noise; it means someone else uploaded this file.
     """
 
+    _require_environment_name(environment)
     subject = f"Provenance for {wheel_filename}"
     if provenance.get("version") != 1:
         raise ReleaseError(
@@ -741,6 +756,7 @@ def require_provenance(
         raise ReleaseError(f"Repository must be owner/name, not {repository!r}.")
     if not workflow or "/" in workflow:
         raise ReleaseError(f"Workflow must be a bare workflow filename, not {workflow!r}.")
+    _require_environment_name(environment)
     if not 0 <= absent_retry_seconds < float("inf"):
         raise ReleaseError(
             "The absent retry budget must be a finite, non-negative number of seconds, "

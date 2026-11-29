@@ -1580,6 +1580,14 @@ def test_spellings_github_and_pypi_treat_as_the_same_publisher_pass(
     assert result["environment"] == reported
 
 
+def test_an_empty_required_environment_is_refused_even_against_an_empty_one() -> None:
+    """Called directly, the check refuses an empty requirement rather than
+    matching it to the publisher's empty environment."""
+
+    with pytest.raises(ReleaseError, match="must name a GitHub environment"):
+        _check(_provenance(publisher=_publisher(environment="")), environment="")
+
+
 @pytest.mark.parametrize(
     ("overrides", "message"),
     [
@@ -1595,6 +1603,10 @@ def test_spellings_github_and_pypi_treat_as_the_same_publisher_pass(
         pytest.param(
             {"workflow": ".github/workflows/release.yml"}, "bare workflow filename", id="workflow-path"
         ),
+        # An empty requirement would be met by exactly the empty environment
+        # that means no environment gated the upload.
+        pytest.param({"environment": ""}, "must name a GitHub environment", id="empty-environment"),
+        pytest.param({"environment": "  "}, "must name a GitHub environment", id="blank-environment"),
         pytest.param(
             {"wheel_filename": "other_pkg-9.9.9-py3-none-any.whl"},
             "not an agents-shipgate wheel",
