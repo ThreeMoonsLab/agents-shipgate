@@ -247,7 +247,8 @@ python scripts/check_lint_baseline.py --update
 
 and commit the file. A removed or lowered entry needs nothing more. An added or
 raised entry needs a sentence in the pull request saying why the function could
-not be split; the diff is what shows it to the reviewer. The check runs only
+not be split; the diff is what shows it to the reviewer. On a merge conflict in
+the file, keep either side and run the command again. The check runs only
 the ruff `constraints/dev.txt` pins, because `C901` counts can change between
 ruff versions, so a ruff bump in that lock comes with a rewritten baseline.
 Moving a limit does too.

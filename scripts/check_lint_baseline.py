@@ -20,9 +20,9 @@ Plain ``ruff check .`` does not select them. Ruff can exempt a function that is
 over a limit today only with a ``# noqa`` comment on its line, and hundreds of
 those would touch nearly every module an open pull request edits. This script
 runs the two rules instead and compares what they report with
-``scripts/lint_baseline.json``: one entry per function over a limit, keyed by
-its file, its qualified name as ``__qualname__`` spells it and the rule, never
-by line number, with the measured value. A second definition with the same
+``scripts/lint_baseline.json``: one entry per function and rule it is over the
+limit of, keyed by its file, its qualified name as ``__qualname__`` spells it
+and the rule, never by line number, with the measured value. A second definition with the same
 qualified name in a file, such as a property's setter, is keyed ``name[2]``.
 
     python scripts/check_lint_baseline.py           # compare: exit 0, 1 or 2
@@ -31,7 +31,7 @@ qualified name in a file, such as a property's setter, is keyed ``name[2]``.
 The comparison is exact in both directions, like the ratchets in
 ``tests/test_import_layers.py``. A function over a limit with no entry fails
 (``new``), and so does an entry whose function now measures more (``grew``):
-the issue's own evidence is long functions growing longer. An entry whose
+#495's own evidence is long functions growing longer. An entry whose
 function measures less (``shrank``), or is under the limit, renamed or deleted
 (``gone``), fails too until it is recorded, so the recorded value is always
 the current one and growing back to the old size is caught as growth.
@@ -90,6 +90,18 @@ REMEDY = (
     "Complexity ratchet."
 )
 
+#: When every difference only lowers or removes an entry.
+TIGHTENING_REMEDY = (
+    f"Each of these only tightens the baseline. Run `{UPDATE_COMMAND}` and commit "
+    f"{BASELINE_NAME}; nothing more is needed."
+)
+
+#: When ``pyproject.toml`` moved a limit.
+MOVED_LIMITS_REMEDY = (
+    f"The baseline must be measured at the limits in force. Run `{UPDATE_COMMAND}`, "
+    f"commit {BASELINE_NAME}, and say in the pull request why the limit moved."
+)
+
 _COMMENT = (
     "Functions over the C901 and PLR0915 limits in pyproject.toml, keyed by path, "
     "qualified name and rule, with the value ruff measured. Written by "
@@ -117,7 +129,8 @@ _MESSAGES = {
     "PLR0915": re.compile(r"Too many statements \((?P<value>\d+) > (?P<limit>\d+)\)"),
 }
 _MEASURES = {"C901": "complexity", "PLR0915": "statements"}
-_VERSION = re.compile(r"ruff (\d+\.\d+\.\d+\S*)")
+#: ``ruff 0.17.4``, or a development build's ``ruff 0.17.4+12 (abc123 2026-11-01)``.
+_VERSION = re.compile(r"ruff (\d+\.\d+\.\d+\S*)(?: \([^)]*\))?")
 _LOCK_PIN = re.compile(r"^ruff==([^\s\\;]+)", re.MULTILINE)
 _FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef)
 _TIMEOUT_SECONDS = 300
@@ -194,6 +207,15 @@ class Comparison:
             recorded, configured = self.moved_limits
             return [f"pyproject.toml sets {configured}; the baseline was measured at {recorded}"]
         return [difference.describe(self.limits) for difference in self.differences]
+
+    def remedy(self) -> str:
+        """What to do about a failed comparison."""
+
+        if self.moved_limits is not None:
+            return MOVED_LIMITS_REMEDY
+        if all(difference.kind in {"shrank", "gone"} for difference in self.differences):
+            return TIGHTENING_REMEDY
+        return REMEDY
 
 
 # --- configuration ----------------------------------------------------------------
@@ -641,7 +663,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
     for line in comparison.report():
         print(line)
-    print(REMEDY)
+    print(comparison.remedy())
     return 1
 
 

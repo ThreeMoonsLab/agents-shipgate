@@ -44,7 +44,7 @@ LONG = "def long(x):\n" + "".join(f"    x{i} = x\n" for i in range(9)) + "    re
 
 def test_every_function_over_a_limit_is_in_the_baseline_as_measured() -> None:
     comparison = ratchet.compare_tree(REPO_ROOT, REPO_ROOT / ratchet.BASELINE_NAME, RUFF)
-    assert comparison.ok, "\n".join([*comparison.report(), ratchet.REMEDY])
+    assert comparison.ok, "\n".join([*comparison.report(), comparison.remedy()])
 
 
 def test_the_baseline_is_measured_with_the_locked_ruff() -> None:
@@ -151,15 +151,19 @@ def test_a_new_function_over_a_limit_fails(
     assert _main(root) == 1
     out = capsys.readouterr().out
     assert f"new: pkg/b.py::{expected[1]} {expected[2]}" in out
-    assert ratchet.UPDATE_COMMAND in out
+    assert ratchet.REMEDY in out
 
 
-def test_deleting_a_listed_function_needs_one_update(root: Path) -> None:
+def test_deleting_a_listed_function_needs_one_update(
+    root: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
     _plant(root, {"pkg/a.py": BRANCHY + "\n\n" + LONG, "pkg/b.py": BRANCHY})
     _update(root)
     before = _entries(root)
     _plant(root, {"pkg/a.py": LONG})
     assert _differences(root) == [("gone", "branchy", "C901", 4, None)]
+    assert _main(root) == 1
+    assert ratchet.TIGHTENING_REMEDY in capsys.readouterr().out
     assert _main(root, "--update") == 0
     assert _compare(root).ok
     assert _entries(root) == {
@@ -172,6 +176,7 @@ def test_a_listed_function_that_grows_fails(root: Path) -> None:
     _update(root)
     _plant(root, {"pkg/a.py": BRANCHY.replace("return 1", "if a:\n                    return 1")})
     assert _differences(root) == [("grew", "branchy", "C901", 4, 5)]
+    assert _compare(root).remedy() == ratchet.REMEDY
     _update(root)
     assert _entries(root) == {("pkg/a.py", "branchy", "C901"): 5}
     assert _compare(root).ok
@@ -183,6 +188,7 @@ def test_a_listed_function_that_shrinks_fails_until_it_is_recorded(root: Path) -
     _update(root)
     _plant(root, {"pkg/a.py": BRANCHY})
     assert _differences(root) == [("shrank", "branchy", "C901", 5, 4)]
+    assert _compare(root).remedy() == ratchet.TIGHTENING_REMEDY
     _update(root)
     assert _compare(root).ok
 
@@ -210,6 +216,8 @@ def test_a_rename_is_a_gone_key_and_a_new_one(root: Path) -> None:
         ("gone", "branchy", "C901", 4, None),
         ("new", "renamed", "C901", None, 4),
     ]
+    # The new key needs the reviewer's note, so this is not only a tightening.
+    assert _compare(root).remedy() == ratchet.REMEDY
 
 
 NESTED = """\
@@ -331,6 +339,7 @@ def test_moving_a_limit_is_reported_until_the_baseline_is_rewritten(root: Path) 
     assert not comparison.ok
     assert comparison.moved_limits == (LIMITS, ratchet.Limits(4, 6))
     assert "max-complexity 4" in comparison.report()[0]
+    assert comparison.remedy() == ratchet.MOVED_LIMITS_REMEDY
     _update(root)
     assert _compare(root).ok
     assert _entries(root) == {}
@@ -468,6 +477,20 @@ def test_output_the_script_cannot_read_is_refused(
 def test_a_ruff_that_cannot_be_started_is_refused(root: Path) -> None:
     with pytest.raises(ratchet.RatchetError, match="could not run"):
         ratchet.ruff_version((str(root / "no-such-ruff"),), root)
+
+
+@pytest.mark.parametrize(
+    ("printed", "version"),
+    [("ruff 0.17.4", "0.17.4"), ("ruff 0.17.4+3 (abc123 2026-11-01)", "0.17.4+3")],
+)
+def test_the_ruff_version_is_read_from_a_release_or_a_development_build(
+    root: Path, printed: str, version: str
+) -> None:
+    fake = root / "fake_ruff.py"
+    fake.write_text(FAKE_RUFF)
+    (root / "output.txt").write_text("[]")
+    fake_ruff = (sys.executable, str(fake), printed, str(root / "output.txt"), "0")
+    assert ratchet.ruff_version(fake_ruff, root) == version
 
 
 @pytest.mark.parametrize(
