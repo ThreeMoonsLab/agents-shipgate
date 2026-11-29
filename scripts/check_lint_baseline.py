@@ -39,29 +39,45 @@ the current one and growing back to the old size is caught as growth.
 the direction, and its diff is what review reads: an added or raised entry
 needs a reason in the pull request.
 
-The baseline is the only exemption. Ruff runs with ``--isolated``, so it reads
-no configuration file: a nested ``ruff.toml`` or ``pyproject.toml``, an
-``exclude``, ``lint.exclude`` or ``per-file-ignores`` exempts nothing. This
-script passes ruff what it needs from the root ``pyproject.toml`` instead: the
-two limits, ``target-version`` and ``extend-include``. The files checked are
-therefore ruff's default selection under the root, which honours ignore files
-such as ``.gitignore``, plus that ``extend-include``. With ``--ignore-noqa``, a
-``# noqa`` comment exempts nothing either.
+For every file git tracks that ruff would select, the baseline is the only
+exemption. Those are ``*.py``, ``*.pyi`` and ``*.ipynb`` files, plus the root's
+``include`` and ``extend-include`` patterns.
 
-Exit ``2`` means no comparison was made, and is never a pass: ruff did not run
-or failed, printed output this script cannot read, could not read a file
-(``E902``), is not the version the baseline was measured with (``C901`` counts
-can change between ruff versions), or reported something this script cannot
-attribute to one function definition. So does a listed file that still exists
-but that ruff no longer lints, because an ignore file now hides it: its entries
-would otherwise read as ``gone``. ``tests/test_lint_baseline.py`` runs the
-comparison in the test suite.
+- Ruff runs with ``--isolated``, so it reads no configuration file. A nested
+  ``ruff.toml`` or ``pyproject.toml``, an ``exclude``, a ``lint.exclude`` or a
+  ``per-file-ignores`` exempts nothing.
+- This script passes ruff what it needs from the root ``pyproject.toml``: the
+  two limits, ``target-version``, and ``include`` and ``extend-include``, both
+  passed as ``extend-include``, so the selection can only widen. A root
+  ``extend`` names a configuration file this script does not read, so it is
+  refused.
+- With ``--ignore-noqa``, a ``# noqa`` comment exempts nothing either.
+- Ruff still skips files that an ignore file hides (a ``.gitignore``
+  entry for a file added anyway, or a ``.ignore``) and files in its default
+  exclusions. So the check reads ``git ls-files`` and refuses when ruff did not
+  lint a tracked file it would select. It refuses outside a git work tree,
+  where it cannot tell.
+- Untracked files are not held to this: CI checks a commit, and an untracked
+  file is not in one. For the same reason a listed file that is no longer
+  tracked reads as ``gone``.
+
+Exit ``2`` means no comparison was made, and is never a pass:
+- ruff did not run, failed, or printed output this script cannot read;
+- ruff could not read a file (``E902``);
+- ruff is not the version the baseline was measured with (``C901`` counts can
+  change between ruff versions);
+- ruff reported something this script cannot attribute to one function
+  definition;
+- ruff left a tracked file unlinted, or the root is not a git work tree.
+
+``tests/test_lint_baseline.py`` runs the comparison in the test suite.
 """
 
 from __future__ import annotations
 
 import argparse
 import ast
+import fnmatch
 import io
 import json
 import os
@@ -250,13 +266,43 @@ def _table(document: object, name: str) -> dict:
     return value if isinstance(value, dict) else {}
 
 
+#: Ruff's default ``include`` for linting, less ``pyproject.toml``, which holds no
+#: function.
+DEFAULT_INCLUDE = ("*.py", "*.pyi", "*.ipynb")
+
+
+def include_patterns(root: Path) -> list[str]:
+    """The root's ``include`` and ``extend-include``, which the check adds to ruff's.
+
+    ``include`` replaces ruff's default selection in ``ruff check .``; adding it
+    instead only widens what the check reads. ``extend`` would pull settings
+    from another file, which this script does not read, so it is refused.
+    """
+
+    ruff = _ruff_table(root)
+    path = root / "pyproject.toml"
+    if "extend" in ruff:
+        raise RatchetError(
+            f"{path}: [tool.ruff] extend names another configuration file, which this "
+            "check does not read; keep the ruff configuration in pyproject.toml"
+        )
+    patterns: list[str] = []
+    for option in ("include", "extend-include"):
+        value = ruff.get(option, [])
+        if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
+            raise RatchetError(f"{path}: [tool.ruff] {option} is not a list of strings")
+        patterns += [item for item in value if item not in patterns]
+    return patterns
+
+
 def ruff_check_args(root: Path, limits: Limits) -> list[str]:
     """``ruff check`` reading no configuration file, given what the root records.
 
     ``--isolated`` keeps every ruff configuration out, nested ones included, so
     the limits are passed explicitly, with the root's ``target-version`` (which
-    decides what parses) and ``extend-include`` (which adds files, such as the
-    repository launcher). Nothing that removes a file or a rule is passed.
+    decides what parses) and its ``include`` and ``extend-include`` (which add
+    files, such as the repository launcher). Nothing that removes a file or a
+    rule is passed.
     """
 
     ruff = _ruff_table(root)
@@ -276,11 +322,7 @@ def ruff_check_args(root: Path, limits: Limits) -> list[str]:
                 f"{root / 'pyproject.toml'}: [tool.ruff] target-version is {target!r}"
             )
         args += ["--target-version", target]
-    include = ruff.get("extend-include", [])
-    if not isinstance(include, list) or not all(isinstance(item, str) for item in include):
-        raise RatchetError(
-            f"{root / 'pyproject.toml'}: [tool.ruff] extend-include is not a list of strings"
-        )
+    include = include_patterns(root)
     if include:
         args += ["--config", f"extend-include = {json.dumps(include)}"]
     return args
@@ -303,11 +345,14 @@ def locked_ruff_version(root: Path) -> str:
 # --- ruff -------------------------------------------------------------------------
 
 
-def _run(argv: Sequence[str], root: Path) -> subprocess.CompletedProcess[str]:
+def _run(
+    argv: Sequence[str], root: Path, env: Mapping[str, str] | None = None
+) -> subprocess.CompletedProcess[str]:
     try:
         return subprocess.run(
             list(argv),
             cwd=root,
+            env=None if env is None else dict(env),
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -394,6 +439,39 @@ def _relative(filename: str, resolved_root: Path) -> str:
     raise RatchetError(f"ruff reported a file outside {resolved_root}: {filename}")
 
 
+def tracked_sources(root: Path) -> set[str]:
+    """The files git tracks under ``root`` that ruff would select, relative and POSIX.
+
+    A pattern is matched against the whole root-relative path, as ruff anchors
+    it at the project root, where ``*`` also crosses ``/``; a leading ``**/``
+    matches no directory too. Outside a git work tree this is a refusal: then
+    nothing says which files the check must see.
+    """
+
+    # An inherited GIT_DIR (from a hook or an alias) would point git elsewhere.
+    env = {name: value for name, value in os.environ.items() if not name.startswith("GIT_")}
+    probe = _run(["git", "rev-parse", "--is-inside-work-tree"], root, env)
+    if probe.returncode != 0 or probe.stdout.strip() != "true":
+        raise RatchetError(
+            f"{root} is not in a git work tree ({_tail(probe.stderr)}). The check reads "
+            "`git ls-files` to know that ruff linted every tracked source file, so it "
+            "runs only in a checkout."
+        )
+    listing = _run(["git", "ls-files", "-z"], root, env)
+    if listing.returncode != 0:
+        raise RatchetError(f"git ls-files exited {listing.returncode}: {_tail(listing.stderr)}")
+    patterns = [*DEFAULT_INCLUDE, *include_patterns(root)]
+    return {path for path in listing.stdout.split("\0") if path and _selected(path, patterns)}
+
+
+def _selected(path: str, patterns: Sequence[str]) -> bool:
+    for pattern in patterns:
+        spellings = (pattern, pattern[3:]) if pattern.startswith("**/") else (pattern,)
+        if any(fnmatch.fnmatchcase(path, spelling) for spelling in spellings):
+            return True
+    return False
+
+
 # --- attributing a diagnostic to a function ---------------------------------------
 
 
@@ -411,7 +489,9 @@ def function_index(source: bytes) -> dict[tuple[int, int], tuple[str, str]]:
     try:
         tree = ast.parse(source)
         names = _def_names(source)
-    except (SyntaxError, ValueError, RecursionError, tokenize.TokenError) as exc:
+    # A source too deeply nested for the parser raises RecursionError, or
+    # MemoryError ("Parser stack overflowed"), rather than SyntaxError.
+    except (SyntaxError, ValueError, RecursionError, MemoryError, tokenize.TokenError) as exc:
         raise RatchetError(f"cannot parse: {exc!r}") from exc
     functions = sorted(_functions(tree))
     if [function[3] for function in functions] != [name for *_, name in names]:
@@ -674,31 +754,26 @@ def compare(recorded: Mapping[Key, int], measured: Mapping[Key, int]) -> tuple[D
     return tuple(differences)
 
 
-def _refuse_hidden_files(
-    ruff: Sequence[str],
-    root: Path,
-    limits: Limits,
-    recorded: Mapping[Key, int],
-    measured: Mapping[Key, int],
-) -> None:
-    """Refuse when a listed file that still exists is one ruff no longer lints.
+def _refuse_unlinted_files(ruff: Sequence[str], root: Path, limits: Limits) -> None:
+    """Refuse when ruff did not lint a tracked source file.
 
-    Its functions would read as ``gone``, which only tightens, when nothing in
-    them changed: an ignore file such as ``.gitignore`` or ``.ignore`` now
-    hides the file from ruff, and from ``ruff check .`` with it.
+    Ruff skips a file that an ignore file hides (a ``.gitignore`` entry for a
+    file added anyway, or a ``.ignore``) or that sits in one of its default
+    exclusions, and so does ``ruff check .``. Its functions would go
+    unmeasured: a new one over a limit would pass, and a listed one would read
+    as ``gone``, which only tightens. What git tracks is what CI checks out, so
+    a listed file that is no longer tracked is gone in CI too, and is read so.
     """
 
-    paths = {key.path for key in recorded.keys() - measured.keys() if (root / key.path).is_file()}
-    if not paths:
-        return
-    hidden = sorted(paths - linted_files(ruff, root, limits))
-    if hidden:
+    expected = {path for path in tracked_sources(root) if (root / path).is_file()}
+    missing = sorted(expected - linted_files(ruff, root, limits))
+    if missing:
+        shown = ", ".join(missing[:10]) + (f" and {len(missing) - 10} more" if missing[10:] else "")
         raise RatchetError(
-            f"ruff no longer lints {', '.join(hidden)}, which {BASELINE_NAME} lists and which "
-            "still exist, so their entries would read as gone; an ignore file such as "
-            ".gitignore or .ignore, or one of ruff's default exclusions, now hides them. If a "
-            f"file is meant to leave the check, delete its entries from {BASELINE_NAME} by "
-            "hand and say why in the pull request."
+            f"ruff did not lint {shown}, which git tracks, so its functions would go "
+            "unmeasured. An ignore file (a .gitignore entry for a file added anyway, or a "
+            ".ignore) or one of ruff's default exclusions hides it. Remove that entry or move "
+            "the file; a file not meant to be checked should not be tracked."
         )
 
 
@@ -721,7 +796,7 @@ def compare_tree(root: Path, baseline_path: Path, ruff: Sequence[str] | None = N
     if limits != baseline.limits:
         return Comparison(limits, (baseline.limits, limits), ())
     measured = measure(root, run_ruff(ruff, root, limits), limits)
-    _refuse_hidden_files(ruff, root, limits, baseline.entries, measured)
+    _refuse_unlinted_files(ruff, root, limits)
     return Comparison(limits, None, compare(baseline.entries, measured))
 
 
@@ -749,8 +824,7 @@ def update_tree(
         previous: Baseline | None = load_baseline(baseline_path)
     except RatchetError:
         previous = None
-    if previous is not None:
-        _refuse_hidden_files(ruff, root, limits, previous.entries, measured)
+    _refuse_unlinted_files(ruff, root, limits)
     baseline = Baseline(version, limits, measured)
     _write(baseline_path, render_baseline(baseline))
     if previous is None or previous.limits != limits:

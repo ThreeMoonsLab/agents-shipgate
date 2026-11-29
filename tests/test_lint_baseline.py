@@ -11,6 +11,7 @@ script cannot read is a refusal rather than a pass.
 from __future__ import annotations
 
 import json
+import subprocess
 import sys
 import textwrap
 from pathlib import Path
@@ -66,11 +67,18 @@ def test_the_baseline_file_is_in_the_form_update_writes() -> None:
 # --- planted trees ----------------------------------------------------------------
 
 
-def _pyproject(limits: ratchet.Limits, extra: str = "", *, ruff: str = "", lint: str = "") -> str:
+def _pyproject(
+    limits: ratchet.Limits,
+    extra: str = "",
+    *,
+    ruff: str = "",
+    lint: str = "",
+    target: str = '"py312"',
+) -> str:
     """A root ``pyproject.toml``: ``ruff`` and ``lint`` go in those tables, ``extra`` at the end."""
 
     return (
-        f'[tool.ruff]\ntarget-version = "py312"\n{ruff}\n'
+        f"[tool.ruff]\ntarget-version = {target}\n{ruff}\n"
         f'[tool.ruff.lint]\nselect = ["F"]\n{lint}\n'
         f"[tool.ruff.lint.mccabe]\nmax-complexity = {limits.max_complexity}\n\n"
         f"[tool.ruff.lint.pylint]\nmax-statements = {limits.max_statements}\n" + extra
@@ -82,14 +90,25 @@ def ruff_version() -> str:
     return ratchet.ruff_version(RUFF, REPO_ROOT)
 
 
-@pytest.fixture
-def root(tmp_path: Path, ruff_version: str) -> Path:
-    (tmp_path / "pyproject.toml").write_text(_pyproject(LIMITS))
-    (tmp_path / "constraints").mkdir()
-    (tmp_path / "constraints" / "dev.txt").write_text(
+def _git(root: Path, *args: str) -> None:
+    subprocess.run(["git", *args], cwd=root, check=True, capture_output=True)
+
+
+def _tree(path: Path, ruff_version: str) -> Path:
+    (path / "pyproject.toml").write_text(_pyproject(LIMITS))
+    (path / "constraints").mkdir()
+    (path / "constraints" / "dev.txt").write_text(
         f"ruff=={ruff_version} \\\n    --hash=sha256:{'0' * 64}\n"
     )
-    return tmp_path
+    return path
+
+
+@pytest.fixture
+def root(tmp_path: Path, ruff_version: str) -> Path:
+    """A planted tree in a git work tree; the helpers stage it before each check."""
+
+    _git(tmp_path, "init", "-q")
+    return _tree(tmp_path, ruff_version)
 
 
 def _plant(root: Path, files: dict[str, str]) -> None:
@@ -99,12 +118,21 @@ def _plant(root: Path, files: dict[str, str]) -> None:
         path.write_text(textwrap.dedent(text))
 
 
+def _stage(root: Path) -> None:
+    """Track what is planted, as a commit would, unless a .gitignore leaves it out."""
+
+    if (root / ".git").exists():
+        _git(root, "add", "-A")
+
+
 def _update(root: Path) -> ratchet.Baseline:
+    _stage(root)
     baseline, _ = ratchet.update_tree(root, root / ratchet.BASELINE_NAME, RUFF)
     return baseline
 
 
 def _compare(root: Path) -> ratchet.Comparison:
+    _stage(root)
     return ratchet.compare_tree(root, root / ratchet.BASELINE_NAME, RUFF)
 
 
@@ -121,6 +149,7 @@ def _entries(root: Path) -> dict[tuple[str, str, str], int]:
 
 
 def _main(root: Path, *args: str) -> int:
+    _stage(root)
     return ratchet.main(["--root", str(root), *args])
 
 
@@ -484,20 +513,156 @@ def test_a_file_ruff_cannot_read_is_refused(root: Path, content: bytes) -> None:
     assert _main(root, "--update") == 2
 
 
-def test_a_listed_file_an_ignore_file_hides_is_refused(root: Path) -> None:
+@pytest.mark.parametrize(
+    ("hidden", "ignore_file", "pattern"),
+    [
+        # A listed file: its entry would read as gone.
+        ("pkg/a.py", ".ignore", "pkg/a.py"),
+        # A new file over the limit: it would pass unseen.
+        ("pkg/new.py", ".ignore", "pkg/new.py"),
+        ("pkg/gen/new.py", ".ignore", "pkg/gen/"),
+        # A .gitignore entry for a file added anyway, as `git add -f` does.
+        ("pkg/new.py", ".gitignore", "pkg/new.py"),
+        ("pkg/a.py", ".gitignore", "pkg/a.py"),
+        # A file the root's include selects; `**/` also matches no directory.
+        ("tool.pyw", ".ignore", "tool.pyw"),
+        ("launcher", ".ignore", "launcher"),
+    ],
+)
+def test_a_tracked_file_an_ignore_file_hides_is_refused(
+    root: Path, hidden: str, ignore_file: str, pattern: str
+) -> None:
+    ruff_extra = 'extend-include = ["**/*.pyw", "launcher"]\n'
+    (root / "pyproject.toml").write_text(_pyproject(LIMITS, ruff=ruff_extra))
     _plant(root, {"pkg/a.py": BRANCHY, "pkg/b.py": BRANCHY})
     _update(root)
     before = (root / ratchet.BASELINE_NAME).read_text(encoding="utf-8")
-    (root / ".ignore").write_text("pkg/a.py\n")
-    with pytest.raises(ratchet.RatchetError, match="no longer lints pkg/a.py"):
-        _compare(root)
-    with pytest.raises(ratchet.RatchetError, match="no longer lints pkg/a.py"):
-        _update(root)
+    _plant(root, {hidden: BRANCHY.replace("def branchy", "def other"), ignore_file: pattern + "\n"})
+    _stage(root)
+    _git(root, "add", "-f", hidden)
+    message = f"ruff did not lint {hidden}, which git tracks"
+    with pytest.raises(ratchet.RatchetError, match=message):
+        ratchet.compare_tree(root, root / ratchet.BASELINE_NAME, RUFF)
+    with pytest.raises(ratchet.RatchetError, match=message):
+        ratchet.update_tree(root, root / ratchet.BASELINE_NAME, RUFF)
     assert (root / ratchet.BASELINE_NAME).read_text(encoding="utf-8") == before
-    assert _main(root) == 2
-    # A deleted file is gone, and that only tightens.
-    (root / "pkg" / "a.py").unlink()
+    assert ratchet.main(["--root", str(root)]) == 2
+
+
+def test_an_inherited_git_dir_does_not_redirect_the_listing(
+    root: Path, tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A hook or an alias hands git GIT_DIR; the listing must still be this tree's."""
+
+    _plant(root, {"pkg/a.py": BRANCHY})
+    _update(root)
+    _stage(root)
+    elsewhere = tmp_path_factory.mktemp("elsewhere")
+    _git(elsewhere, "init", "-q")
+    monkeypatch.setenv("GIT_DIR", str(elsewhere / ".git"))
+    assert ratchet.tracked_sources(root) == {"pkg/a.py"}
+    assert ratchet.compare_tree(root, root / ratchet.BASELINE_NAME, RUFF).ok
+
+
+def test_a_listed_file_git_no_longer_tracks_is_gone(root: Path) -> None:
+    """CI checks out the commit, where the file is not, so it is gone there too."""
+
+    _plant(root, {"pkg/a.py": BRANCHY, "pkg/b.py": BRANCHY})
+    _update(root)
+    _plant(root, {".gitignore": "pkg/a.py\n"})
+    _git(root, "rm", "-q", "--cached", "pkg/a.py")
+    assert (root / "pkg" / "a.py").is_file()
     assert _differences(root) == [("gone", "branchy", "C901", 4, None)]
+
+
+def test_a_deleted_listed_file_is_gone(root: Path) -> None:
+    _plant(root, {"pkg/a.py": BRANCHY, "pkg/b.py": BRANCHY})
+    _update(root)
+    (root / "pkg" / "a.py").unlink()
+    # Deleted but not yet staged: git still lists it, and it is still gone.
+    unstaged = ratchet.compare_tree(root, root / ratchet.BASELINE_NAME, RUFF)
+    assert [(d.kind, d.key.path) for d in unstaged.differences] == [("gone", "pkg/a.py")]
+    assert _differences(root) == [("gone", "branchy", "C901", 4, None)]
+    assert _compare(root).remedy() == ratchet.TIGHTENING_REMEDY
+
+
+def test_a_tree_outside_a_git_work_tree_is_refused(tmp_path: Path, ruff_version: str) -> None:
+    root = _tree(tmp_path, ruff_version)
+    _plant(root, {"pkg/a.py": BRANCHY})
+    with pytest.raises(ratchet.RatchetError, match="not in a git work tree"):
+        _update(root)
+    assert not (root / ratchet.BASELINE_NAME).exists()
+    assert _main(root, "--update") == 2
+    # A baseline written elsewhere does not make the comparison possible.
+    (root / ratchet.BASELINE_NAME).parent.mkdir(parents=True)
+    baseline = ratchet.Baseline(ruff_version, LIMITS, {})
+    (root / ratchet.BASELINE_NAME).write_text(ratchet.render_baseline(baseline))
+    with pytest.raises(ratchet.RatchetError, match="not in a git work tree"):
+        _compare(root)
+    assert _main(root) == 2
+
+
+@pytest.mark.parametrize(
+    ("ruff_extra", "path"),
+    [
+        # The repository launcher is selected this way: a file with no suffix.
+        ('extend-include = ["launcher"]\n', "launcher"),
+        ('extend-include = ["**/*.pyw"]\n', "pkg/tool.pyw"),
+        # `include` replaces ruff's selection in `ruff check .`; the check adds it.
+        ('include = ["*.py", "**/*.pyw"]\n', "pkg/tool.pyw"),
+        ('include = ["pkg/keep.py"]\n', "pkg/a.py"),
+    ],
+)
+def test_the_root_include_patterns_widen_the_files_checked(
+    root: Path, ruff_extra: str, path: str
+) -> None:
+    (root / "pyproject.toml").write_text(_pyproject(LIMITS, ruff=ruff_extra))
+    _plant(root, {path: BRANCHY})
+    _update(root)
+    assert _entries(root) == {(path, "branchy", "C901"): 4}
+    _plant(root, {path: BRANCHY.replace("return 1", "if a:\n                    return 1")})
+    assert _differences(root) == [("grew", "branchy", "C901", 4, 5)]
+
+
+def test_a_root_extend_is_refused(root: Path) -> None:
+    (root / "pyproject.toml").write_text(_pyproject(LIMITS, ruff='extend = "base.toml"\n'))
+    _plant(root, {"base.toml": 'extend-include = ["**/*.pyw"]\n', "pkg/a.py": BRANCHY})
+    with pytest.raises(ratchet.RatchetError, match="extend names another configuration file"):
+        _update(root)
+    assert _main(root, "--update") == 2
+
+
+def test_the_root_target_version_decides_what_parses(root: Path) -> None:
+    """At py310, as `ruff check .` would read it, 3.12 syntax is an error, not a pass."""
+
+    (root / "pyproject.toml").write_text(_pyproject(LIMITS, target='"py310"'))
+    _plant(root, {"pkg/a.py": "type Alias = int\n\n\n" + BRANCHY})
+    with pytest.raises(ratchet.RatchetError, match="invalid-syntax"):
+        _update(root)
+    (root / "pyproject.toml").write_text(_pyproject(LIMITS, target='"py312"'))
+    _update(root)
+    assert _entries(root) == {("pkg/a.py", "branchy", "C901"): 4}
+
+
+@pytest.mark.parametrize("target", ["312", '"3.12"', '"py3"'])
+def test_a_target_version_that_is_not_one_is_refused(root: Path, target: str) -> None:
+    (root / "pyproject.toml").write_text(_pyproject(LIMITS, target=target))
+    _plant(root, {"pkg/a.py": BRANCHY})
+    with pytest.raises(ratchet.RatchetError, match="target-version is"):
+        _update(root)
+
+
+def test_a_source_too_deep_for_the_parser_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    # CPython reports a source nested too deeply as MemoryError, or RecursionError.
+    with pytest.raises(ratchet.RatchetError, match="MemoryError"):
+        ratchet.function_index(b"x = " + b"-" * 100_000 + b"1\n")
+
+    def recurse(*_args: object, **_kwargs: object) -> None:
+        raise RecursionError("maximum recursion depth exceeded during compilation")
+
+    monkeypatch.setattr(ratchet.ast, "parse", recurse)
+    with pytest.raises(ratchet.RatchetError, match="RecursionError"):
+        ratchet.function_index(b"def f():\n    return 1\n")
 
 
 def test_a_file_ruff_cannot_parse_is_refused(root: Path) -> None:

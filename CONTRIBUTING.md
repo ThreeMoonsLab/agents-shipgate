@@ -236,11 +236,17 @@ name and rule, never by line. `tests/test_lint_baseline.py` runs
 and on a listed function that grows, and on a listed one that shrinks or is
 gone until the file records it. Plain `ruff check .` does not select the two
 rules: the baseline stands in for the `# noqa` comment each listed function
-would otherwise need. The check reads no ruff configuration except, from the
-root `pyproject.toml`, the two limits, `target-version` and `extend-include`.
-Nothing else exempts a function: not a `# noqa`, not `per-file-ignores`, not
-an `exclude` and not a nested `ruff.toml`. A listed file that an ignore file
-starts hiding is refused, rather than its entries being read as gone.
+would otherwise need. The check reads only a few settings from the root
+`pyproject.toml`, and no other ruff configuration:
+- the two limits;
+- `target-version`;
+- `include` and `extend-include`, which can only add files.
+
+It refuses an `extend`. For every tracked file ruff would select, nothing else
+exempts a function: not a `# noqa`, not `per-file-ignores`, not an `exclude`
+and not a nested `ruff.toml`. The check reads `git ls-files` and refuses when
+ruff did not lint a tracked source file, as happens when an ignore file or one
+of ruff's default exclusions hides it. So it runs only in a git checkout.
 
 When it fails, prefer splitting the function. Otherwise run
 
