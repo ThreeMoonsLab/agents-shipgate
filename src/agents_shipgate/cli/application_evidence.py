@@ -188,6 +188,20 @@ def _issue(issue: str) -> tuple[str, re.Match[str]] | None:
     return None
 
 
+def _definition_stop(tool: re.Match[str], text: str) -> Stop | str | None:
+    """A tool's definition read through an import search: its stop, the rest of ``text`` to read, or None."""
+
+    found = _issue(tool.group("search"))
+    if found is None or found[0] != "import_search":
+        return None
+    rest = text[tool.end():]
+    if not rest:
+        return Stop(frozenset({"definition", "import_search"}), definition=tool.group("definition"))
+    if not rest.startswith("; "):
+        return None
+    return rest[2:]
+
+
 def parse_stop(reason: str) -> Stop | None:
     """The proof stop ``reason`` states, or None when it states anything else.
 
@@ -202,17 +216,12 @@ def parse_stop(reason: str) -> Stop | None:
     text = reason
     tool = _DEFINITION.match(text)
     if tool is not None:
-        found = _issue(tool.group("search"))
-        if found is None or found[0] != "import_search":
-            return None
+        read = _definition_stop(tool, text)
+        if read is None or isinstance(read, Stop):
+            return read
         kinds |= {"definition", "import_search"}
         definition = tool.group("definition")
-        text = text[tool.end():]
-        if not text:
-            return Stop(frozenset(kinds), definition=definition)
-        if not text.startswith("; "):
-            return None
-        text = text[2:]
+        text = read
     constructor = _CONSTRUCTOR.fullmatch(text)
     if constructor is not None:
         prefix = constructor.group("prefix")
@@ -261,6 +270,14 @@ def consumer_line(tree: ast.Module, line: int, local_roots: frozenset[str] | set
     used = [node for node in ast.walk(tree) if isinstance(node, ast.Name) and node.id in scan.framework]
     if not all(_owned_use(scan, parents, name) for name in used):
         return False
+    if not _line_calls_owned(scan, tree, line):
+        return False
+    return bool(used) or any(isinstance(node, ast.Call) and node.lineno == line for node in ast.walk(tree))
+
+
+def _line_calls_owned(scan: _ModuleScan, tree: ast.Module, line: int) -> bool:
+    """Every call on ``line`` is of the framework, of code the repository holds, or a built-in."""
+
     defined = {
         node.name for node in ast.walk(tree) if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef)
     }
@@ -278,7 +295,7 @@ def consumer_line(tree: ast.Module, line: int, local_roots: frozenset[str] | set
             return False
         if root not in _BUILTIN_NAMES:
             return False
-    return bool(used) or any(isinstance(node, ast.Call) and node.lineno == line for node in ast.walk(tree))
+    return True
 
 
 def escape_line(tree: ast.Module, line: int, name: str) -> bool:
@@ -502,15 +519,8 @@ def build_index(
     product = [item for item in files if not is_test(item[0])]
     index.files = len(product)
     index.paths = sorted(path for path, _, _ in product)
-    if len(product) > MAX_FILES:
-        index.incomplete = f"the repository holds more than {MAX_FILES} Python files"
-        return index
-    if sum(size for _, _, size in product) > MAX_BYTES:
-        index.incomplete = f"the repository's Python files exceed {MAX_BYTES // (1024 * 1024)} MB"
-        return index
-    large = next((path for path, _, size in product if size > MAX_FILE_BYTES), None)
-    if large is not None:
-        index.incomplete = f"{large} exceeds {MAX_FILE_BYTES} bytes"
+    index.incomplete = _over_bounds(product)
+    if index.incomplete is not None:
         return index
     for path, _, _ in product:
         _note_module_name(index, path)
@@ -519,8 +529,30 @@ def build_index(
     if missing is not None:
         index.incomplete = f"{missing} could not be read"
         return index
-    exporters: dict[str, list[tuple[str, int, str]]] = {}
-    star_imported: set[str] = set()
+    scans = _scan_modules(index, product, texts)
+    if scans is not None:
+        _link_modules(index, scans)
+    return index
+
+
+def _over_bounds(product: list[tuple[str, str, int]]) -> str | None:
+    """Why the search would read more than its bounds allow, or None."""
+
+    if len(product) > MAX_FILES:
+        return f"the repository holds more than {MAX_FILES} Python files"
+    if sum(size for _, _, size in product) > MAX_BYTES:
+        return f"the repository's Python files exceed {MAX_BYTES // (1024 * 1024)} MB"
+    large = next((path for path, _, size in product if size > MAX_FILE_BYTES), None)
+    if large is not None:
+        return f"{large} exceeds {MAX_FILE_BYTES} bytes"
+    return None
+
+
+def _scan_modules(
+    index: EvidenceIndex, product: list[tuple[str, str, int]], texts: dict[str, str]
+) -> dict[str, _ModuleScan] | None:
+    """Parse and scan every module once; None, with ``index.incomplete`` set, when one does not parse."""
+
     scans: dict[str, _ModuleScan] = {}
     for path, _, _ in sorted(product):
         try:
@@ -530,21 +562,36 @@ def build_index(
                 tree = ast.parse(texts[path])
         except (SyntaxError, ValueError, RecursionError):
             index.incomplete = f"{path} could not be parsed"
-            return index
+            return None
         scan = _ModuleScan(path, tree, index.local_roots)
         scan.run()
         scans[path] = scan
         index.items.extend(scan.items)
         index.path_writes.extend(scan.path_writes)
-        for name, line in scan.local_exports:
-            exporters.setdefault(_module_tail(path), []).append((path, line, name))
-        star_imported.update(scan.star_imports)
+    return scans
+
+
+def _link_modules(index: EvidenceIndex, scans: dict[str, _ModuleScan]) -> None:
+    """What the modules do to each other: imports, writes into re-exported framework names, star imports."""
+
     # Which names each module binds to a framework name, through any chain of
     # repository re-exports; a write into one is a write to the framework.
     modules = _Modules(index.paths)
     for path, scan in scans.items():
         for module in scan.import_names:
             index.imported_paths.update(other for other in modules(module, path) if other != path)
+    reexported = _reexported_names(scans, modules)
+    for path, scan in scans.items():
+        for module, name, line, text in scan.reexport_writes:
+            if any(name in reexported.get(other, ()) for other in modules(module, path)):
+                index.items.append(Interference("framework_name", path, line, f"{text}, a re-exported framework name"))
+    _star_exports(index, scans)
+    index.path_writes.sort()
+
+
+def _reexported_names(scans: dict[str, _ModuleScan], modules: _Modules) -> dict[str, set[str]]:
+    """``path -> names that module binds to a framework name``, through repository re-export chains."""
+
     reexported = {path: set(scan.framework) for path, scan in scans.items()}
     grown = True
     while grown:
@@ -556,19 +603,23 @@ def build_index(
                 ):
                     reexported[path].add(bound)
                     grown = True
+    return reexported
+
+
+def _star_exports(index: EvidenceIndex, scans: dict[str, _ModuleScan]) -> None:
+    """A module that binds a framework constructor name rebinds it wherever it is star-imported."""
+
+    exporters: dict[str, list[tuple[str, int, str]]] = {}
+    star_imported: set[str] = set()
     for path, scan in scans.items():
-        for module, name, line, text in scan.reexport_writes:
-            if any(name in reexported.get(other, ()) for other in modules(module, path)):
-                index.items.append(Interference("framework_name", path, line, f"{text}, a re-exported framework name"))
-    # A module that binds a framework constructor name rebinds it wherever
-    # it is star-imported.
+        for name, line in scan.local_exports:
+            exporters.setdefault(_module_tail(path), []).append((path, line, name))
+        star_imported.update(scan.star_imports)
     for tail in sorted(star_imported & exporters.keys()):
         for path, line, name in exporters[tail]:
             index.items.append(
                 Interference("framework_name", path, line, f"binds {name}, and is star-imported", _EXPORTS[name])
             )
-    index.path_writes.sort()
-    return index
 
 
 class _Modules:
@@ -675,41 +726,47 @@ class _ModuleScan:
     def _bind_imports(self) -> None:
         for node in ast.walk(self.tree):
             if isinstance(node, ast.Import):
-                self.import_names.extend(alias.name for alias in node.names)
-                for alias in node.names:
-                    top = alias.name.split(".", 1)[0]
-                    bound = alias.asname or top
-                    if top in _FRAMEWORK_ROOTS:
-                        self.framework[bound] = (_FRAMEWORK_ROOTS[top], alias.name if alias.asname else top)
-                    elif alias.name.startswith("google.adk") or (top == "google" and not alias.asname):
-                        self.framework[bound] = (ADK, alias.name if alias.asname else top)
-                    elif alias.name == "sys":
-                        self.sys_names.add(bound)
-                    elif alias.name == "builtins":
-                        self.builtins_names.add(bound)
-                    else:
-                        self.imported[bound] = (alias.name, "", top in self.local_roots)
+                self._bind_import(node)
             elif isinstance(node, ast.ImportFrom):
-                module = node.module or ""
-                top = module.split(".", 1)[0]
-                self.import_names.append(module)
-                self.import_names.extend(f"{module}.{alias.name}" if module else alias.name for alias in node.names)
-                local = bool(node.level) or top in self.local_roots
-                for alias in node.names:
-                    if alias.name == "*":
-                        self.star_imports.add(module.rsplit(".", 1)[-1] if module else "")
-                        continue
-                    bound = alias.asname or alias.name
-                    if not node.level and top in _FRAMEWORK_ROOTS:
-                        self.framework[bound] = (_FRAMEWORK_ROOTS[top], f"{module}.{alias.name}")
-                    elif not node.level and module.startswith("google.adk"):
-                        self.framework[bound] = (ADK, f"{module}.{alias.name}")
-                    elif not node.level and module == "sys":
-                        self.sys_attrs[bound] = alias.name
-                    else:
-                        self.imported[bound] = (module, alias.name, local)
-                        if local:
-                            self.local_imports.append((bound, module, alias.name))
+                self._bind_import_from(node)
+
+    def _bind_import(self, node: ast.Import) -> None:
+        self.import_names.extend(alias.name for alias in node.names)
+        for alias in node.names:
+            top = alias.name.split(".", 1)[0]
+            bound = alias.asname or top
+            if top in _FRAMEWORK_ROOTS:
+                self.framework[bound] = (_FRAMEWORK_ROOTS[top], alias.name if alias.asname else top)
+            elif alias.name.startswith("google.adk") or (top == "google" and not alias.asname):
+                self.framework[bound] = (ADK, alias.name if alias.asname else top)
+            elif alias.name == "sys":
+                self.sys_names.add(bound)
+            elif alias.name == "builtins":
+                self.builtins_names.add(bound)
+            else:
+                self.imported[bound] = (alias.name, "", top in self.local_roots)
+
+    def _bind_import_from(self, node: ast.ImportFrom) -> None:
+        module = node.module or ""
+        top = module.split(".", 1)[0]
+        self.import_names.append(module)
+        self.import_names.extend(f"{module}.{alias.name}" if module else alias.name for alias in node.names)
+        local = bool(node.level) or top in self.local_roots
+        for alias in node.names:
+            if alias.name == "*":
+                self.star_imports.add(module.rsplit(".", 1)[-1] if module else "")
+                continue
+            bound = alias.asname or alias.name
+            if not node.level and top in _FRAMEWORK_ROOTS:
+                self.framework[bound] = (_FRAMEWORK_ROOTS[top], f"{module}.{alias.name}")
+            elif not node.level and module.startswith("google.adk"):
+                self.framework[bound] = (ADK, f"{module}.{alias.name}")
+            elif not node.level and module == "sys":
+                self.sys_attrs[bound] = alias.name
+            else:
+                self.imported[bound] = (module, alias.name, local)
+                if local:
+                    self.local_imports.append((bound, module, alias.name))
 
     def _family_of(self, name: str | None) -> frozenset[str] | None:
         if name in self.framework:
@@ -877,28 +934,7 @@ class _ModuleScan:
         """Every statement or node in this module that binds ``name``."""
 
         if self._binding_sites is None:
-            sites: dict[str, list[ast.AST]] = {}
-            parents: dict[int, ast.AST] = {}
-            for parent in ast.walk(self.tree):
-                for child in ast.iter_child_nodes(parent):
-                    parents[id(child)] = parent
-            for node in ast.walk(self.tree):
-                if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
-                    sites.setdefault(node.name, []).append(node)
-                elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store | ast.Del):
-                    owner = parents.get(id(node))
-                    direct = isinstance(owner, ast.Assign | ast.AnnAssign) and node in (
-                        owner.targets if isinstance(owner, ast.Assign) else [owner.target]
-                    )
-                    sites.setdefault(node.id, []).append(owner if direct else node)  # type: ignore[arg-type]
-                elif isinstance(node, ast.arg):
-                    sites.setdefault(node.arg, []).append(node)
-                elif isinstance(node, ast.ExceptHandler | ast.MatchAs | ast.MatchStar) and node.name:
-                    sites.setdefault(node.name, []).append(node)
-                elif isinstance(node, ast.Global | ast.Nonlocal):
-                    for bound in node.names:
-                        sites.setdefault(bound, []).append(node)
-            self._binding_sites = sites
+            self._binding_sites = _binding_sites(self.tree)
         return self._binding_sites.get(name, [])
 
     def _plain_binding(self, site: ast.AST) -> bool:
@@ -937,101 +973,113 @@ class _ModuleScan:
     def _target(self, statement: ast.stmt, target: ast.expr, classes: dict[int, str]) -> None:
         verb = "deletes" if isinstance(statement, ast.Delete) else "assigns"
         if isinstance(target, ast.Attribute):
-            root = _root_name(target.value)
-            if root in self.framework:
-                # Any attribute of a framework name: ``agents.Agent = …``,
-                # ``Agent.__pydantic_validator__ = …``.
-                self._add("framework_name", statement, f"{verb} {_short(target)}", self._family_of(root) or BOTH)
-            elif target.attr in _EXPORTS:
-                # ``builders.Agent = Fake``: whatever the receiver, a module
-                # that imported the constructor now names something else.
-                self._add("framework_name", statement, f"{verb} {_short(target)}", _EXPORTS[target.attr])
-            elif target.attr in _CONSTRUCTION_DUNDERS:
-                # ``B.__init__ = …`` through an alias, ``value.__class__.__init__
-                # = …`` through an instance: evidence unless the receiver is
-                # proven to be neither a framework class nor an agent.
-                if self._may_be_framework(target.value, classes.get(id(statement))):
-                    self._add("framework_name", statement, f"{verb} {_short(target)}")
-            elif root is not None:
-                # ``Carrier.x = …`` where ``Carrier`` may be another module's
-                # re-export of a framework name: resolved once every module
-                # is read.
-                self._reexported_write(statement, target.value, target.attr, f"{verb} {_short(target)}")
-            if target.attr == "__import__" and isinstance(target.value, ast.Name) and target.value.id in self.builtins_names:
-                self._add("import_table", statement, f"{verb} {_short(target)}")
-            if any(self._is_sys(target, attr) for attr in ("modules", "meta_path", "path_hooks")):
-                self._add("import_table", statement, f"{verb} {_short(target)}")
-            if self._is_sys(target, "path"):
-                self.path_writes.append((self.path, statement.lineno))
-            if target.attr in _CAPABILITIES:
-                self._capability(statement, target.value, f"{verb} {_short(target)}", classes)
+            self._attribute_target(statement, target, classes, verb)
         elif isinstance(target, ast.Subscript):
-            holder = target.value
-            if self._is_sys(holder, "modules"):
-                if not _own_or_foreign_key(target.slice):
-                    self._add("import_table", statement, f"{verb} {_short(target)}")
-            elif self._is_sys(holder, "path"):
-                self.path_writes.append((self.path, statement.lineno))
-            elif _is_namespace(holder):
-                owner = holder.value if isinstance(holder, ast.Attribute) else (holder.args[0] if isinstance(holder, ast.Call) and holder.args else None)
-                key = target.slice.value if isinstance(target.slice, ast.Constant) else None
-                if (owner is not None and _root_name(owner) in self.framework) or key in _EXPORTS:
-                    families = _EXPORTS.get(key) if isinstance(key, str) else None
-                    self._add("framework_name", statement, f"{verb} {_short(target)}", families or BOTH)
-            elif isinstance(holder, ast.Attribute) and holder.attr in _CAPABILITIES:
-                self._capability(statement, holder.value, f"{verb} {_short(target)}", classes)
-            elif isinstance(target.slice, ast.Constant) and target.slice.value in _EXPORTS:
-                # ``carrier["Agent"] = …`` into whatever mapping: a namespace
-                # the search did not recognise is still named by its key.
-                self._add("framework_name", statement, f"{verb} {_short(target)}", _EXPORTS[target.slice.value])
+            self._subscript_target(statement, target, classes, verb)
+
+    def _attribute_target(self, statement: ast.stmt, target: ast.Attribute, classes: dict[int, str], verb: str) -> None:
+        root = _root_name(target.value)
+        if root in self.framework:
+            # Any attribute of a framework name: ``agents.Agent = …``,
+            # ``Agent.__pydantic_validator__ = …``.
+            self._add("framework_name", statement, f"{verb} {_short(target)}", self._family_of(root) or BOTH)
+        elif target.attr in _EXPORTS:
+            # ``builders.Agent = Fake``: whatever the receiver, a module
+            # that imported the constructor now names something else.
+            self._add("framework_name", statement, f"{verb} {_short(target)}", _EXPORTS[target.attr])
+        elif target.attr in _CONSTRUCTION_DUNDERS:
+            # ``B.__init__ = …`` through an alias, ``value.__class__.__init__
+            # = …`` through an instance: evidence unless the receiver is
+            # proven to be neither a framework class nor an agent.
+            if self._may_be_framework(target.value, classes.get(id(statement))):
+                self._add("framework_name", statement, f"{verb} {_short(target)}")
+        elif root is not None:
+            # ``Carrier.x = …`` where ``Carrier`` may be another module's
+            # re-export of a framework name: resolved once every module
+            # is read.
+            self._reexported_write(statement, target.value, target.attr, f"{verb} {_short(target)}")
+        if target.attr == "__import__" and isinstance(target.value, ast.Name) and target.value.id in self.builtins_names:
+            self._add("import_table", statement, f"{verb} {_short(target)}")
+        if any(self._is_sys(target, attr) for attr in ("modules", "meta_path", "path_hooks")):
+            self._add("import_table", statement, f"{verb} {_short(target)}")
+        if self._is_sys(target, "path"):
+            self.path_writes.append((self.path, statement.lineno))
+        if target.attr in _CAPABILITIES:
+            self._capability(statement, target.value, f"{verb} {_short(target)}", classes)
+
+    def _subscript_target(self, statement: ast.stmt, target: ast.Subscript, classes: dict[int, str], verb: str) -> None:
+        holder = target.value
+        if self._is_sys(holder, "modules"):
+            if not _own_or_foreign_key(target.slice):
+                self._add("import_table", statement, f"{verb} {_short(target)}")
+        elif self._is_sys(holder, "path"):
+            self.path_writes.append((self.path, statement.lineno))
+        elif _is_namespace(holder):
+            owner = holder.value if isinstance(holder, ast.Attribute) else (holder.args[0] if isinstance(holder, ast.Call) and holder.args else None)
+            key = target.slice.value if isinstance(target.slice, ast.Constant) else None
+            if (owner is not None and _root_name(owner) in self.framework) or key in _EXPORTS:
+                families = _EXPORTS.get(key) if isinstance(key, str) else None
+                self._add("framework_name", statement, f"{verb} {_short(target)}", families or BOTH)
+        elif isinstance(holder, ast.Attribute) and holder.attr in _CAPABILITIES:
+            self._capability(statement, holder.value, f"{verb} {_short(target)}", classes)
+        elif isinstance(target.slice, ast.Constant) and target.slice.value in _EXPORTS:
+            # ``carrier["Agent"] = …`` into whatever mapping: a namespace
+            # the search did not recognise is still named by its key.
+            self._add("framework_name", statement, f"{verb} {_short(target)}", _EXPORTS[target.slice.value])
 
     def _call(self, node: ast.Call, classes: dict[int, str]) -> None:
         func = node.func
         if isinstance(func, ast.Name) and func.id in {"setattr", "delattr"} and node.args:
-            owner = node.args[0]
-            key = node.args[1].value if len(node.args) > 1 and isinstance(node.args[1], ast.Constant) else None
-            if _root_name(owner) in self.framework:
-                self._add("framework_name", node, f"calls {_short(node)}", self._family_of(_root_name(owner)) or BOTH)
-            elif isinstance(key, str) and key in _EXPORTS:
-                self._add("framework_name", node, f"calls {_short(node)}", _EXPORTS[key])
-            elif isinstance(key, str) and key in _CONSTRUCTION_DUNDERS:
-                if self._may_be_framework(owner, classes.get(id(node))):
-                    self._add("framework_name", node, f"calls {_short(node)}")
-            elif key == "__import__" and _root_name(owner) in self.builtins_names:
-                self._add("import_table", node, f"calls {_short(node)}")
-            elif isinstance(owner, ast.Name | ast.Attribute):
-                self._reexported_write(node, owner, key if isinstance(key, str) else None, f"calls {_short(node)}")
-            if isinstance(key, str) and key in _CAPABILITIES:
-                self._capability(node, owner, f"calls {_short(node)}", classes)
+            self._setattr_call(node, classes)
             return
         if isinstance(func, ast.Attribute):
-            holder = func.value
-            if _is_namespace(holder) and func.attr in {"update", "setdefault", "__setitem__"}:
-                owner = holder.value if isinstance(holder, ast.Attribute) else (holder.args[0] if isinstance(holder, ast.Call) and holder.args else None)
-                keys = {keyword.arg for keyword in node.keywords} | {
-                    key.value
-                    for argument in node.args
-                    if isinstance(argument, ast.Dict)
-                    for key in argument.keys
-                    if isinstance(key, ast.Constant)
-                } | {argument.value for argument in node.args[:1] if isinstance(argument, ast.Constant)}
-                if (owner is not None and _root_name(owner) in self.framework) or keys & _EXPORTS.keys():
-                    self._add("framework_name", node, f"calls {_short(node)}")
-            if any(self._is_sys(holder, attr) for attr in ("modules", "meta_path", "path_hooks")) and func.attr in _TABLE_MUTATORS:
-                key = node.args[0] if node.args else None
-                if not (self._is_sys(holder, "modules") and key is not None and _own_or_foreign_key(key)):
-                    self._add("import_table", node, f"calls {_short(node)}")
-            elif self._is_sys(holder, "path") and func.attr in _MUTATORS:
-                self.path_writes.append((self.path, node.lineno))
-            elif isinstance(holder, ast.Name) and holder.id == "site" and func.attr == "addsitedir":
-                self.path_writes.append((self.path, node.lineno))
-            elif isinstance(holder, ast.Attribute) and holder.attr in _CAPABILITIES and func.attr in _MUTATORS:
-                self._capability(node, holder.value, f"calls {_short(node)}", classes)
-            elif func.attr in {"clone", "model_copy"} and _copies_capabilities(node):
-                self._capability(node, holder, f"copies with new capabilities: {_short(node)}", classes, copy=True)
+            self._method_call(node, func, classes)
         if _is_replace(func) and node.args and any(keyword.arg in _CAPABILITIES for keyword in node.keywords):
             self._capability(node, node.args[0], f"copies with new capabilities: {_short(node)}", classes, copy=True)
         self._escapes(node)
+
+    def _setattr_call(self, node: ast.Call, classes: dict[int, str]) -> None:
+        owner = node.args[0]
+        key = node.args[1].value if len(node.args) > 1 and isinstance(node.args[1], ast.Constant) else None
+        if _root_name(owner) in self.framework:
+            self._add("framework_name", node, f"calls {_short(node)}", self._family_of(_root_name(owner)) or BOTH)
+        elif isinstance(key, str) and key in _EXPORTS:
+            self._add("framework_name", node, f"calls {_short(node)}", _EXPORTS[key])
+        elif isinstance(key, str) and key in _CONSTRUCTION_DUNDERS:
+            if self._may_be_framework(owner, classes.get(id(node))):
+                self._add("framework_name", node, f"calls {_short(node)}")
+        elif key == "__import__" and _root_name(owner) in self.builtins_names:
+            self._add("import_table", node, f"calls {_short(node)}")
+        elif isinstance(owner, ast.Name | ast.Attribute):
+            self._reexported_write(node, owner, key if isinstance(key, str) else None, f"calls {_short(node)}")
+        if isinstance(key, str) and key in _CAPABILITIES:
+            self._capability(node, owner, f"calls {_short(node)}", classes)
+
+    def _method_call(self, node: ast.Call, func: ast.Attribute, classes: dict[int, str]) -> None:
+        holder = func.value
+        if _is_namespace(holder) and func.attr in {"update", "setdefault", "__setitem__"}:
+            owner = holder.value if isinstance(holder, ast.Attribute) else (holder.args[0] if isinstance(holder, ast.Call) and holder.args else None)
+            keys = {keyword.arg for keyword in node.keywords} | {
+                key.value
+                for argument in node.args
+                if isinstance(argument, ast.Dict)
+                for key in argument.keys
+                if isinstance(key, ast.Constant)
+            } | {argument.value for argument in node.args[:1] if isinstance(argument, ast.Constant)}
+            if (owner is not None and _root_name(owner) in self.framework) or keys & _EXPORTS.keys():
+                self._add("framework_name", node, f"calls {_short(node)}")
+        if any(self._is_sys(holder, attr) for attr in ("modules", "meta_path", "path_hooks")) and func.attr in _TABLE_MUTATORS:
+            key = node.args[0] if node.args else None
+            if not (self._is_sys(holder, "modules") and key is not None and _own_or_foreign_key(key)):
+                self._add("import_table", node, f"calls {_short(node)}")
+        elif self._is_sys(holder, "path") and func.attr in _MUTATORS:
+            self.path_writes.append((self.path, node.lineno))
+        elif isinstance(holder, ast.Name) and holder.id == "site" and func.attr == "addsitedir":
+            self.path_writes.append((self.path, node.lineno))
+        elif isinstance(holder, ast.Attribute) and holder.attr in _CAPABILITIES and func.attr in _MUTATORS:
+            self._capability(node, holder.value, f"calls {_short(node)}", classes)
+        elif func.attr in {"clone", "model_copy"} and _copies_capabilities(node):
+            self._capability(node, holder, f"copies with new capabilities: {_short(node)}", classes, copy=True)
 
     def _capability(
         self, node: ast.AST, receiver: ast.expr, text: str, classes: dict[int, str], *, copy: bool = False
@@ -1086,6 +1134,33 @@ class _ModuleScan:
                 target=original or name,
                 module=module,
             )
+
+
+def _binding_sites(tree: ast.Module) -> dict[str, list[ast.AST]]:
+    """``name -> every statement or node in the module that binds it``."""
+
+    sites: dict[str, list[ast.AST]] = {}
+    parents: dict[int, ast.AST] = {}
+    for parent in ast.walk(tree):
+        for child in ast.iter_child_nodes(parent):
+            parents[id(child)] = parent
+    for node in ast.walk(tree):
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
+            sites.setdefault(node.name, []).append(node)
+        elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store | ast.Del):
+            owner = parents.get(id(node))
+            direct = isinstance(owner, ast.Assign | ast.AnnAssign) and node in (
+                owner.targets if isinstance(owner, ast.Assign) else [owner.target]
+            )
+            sites.setdefault(node.id, []).append(owner if direct else node)  # type: ignore[arg-type]
+        elif isinstance(node, ast.arg):
+            sites.setdefault(node.arg, []).append(node)
+        elif isinstance(node, ast.ExceptHandler | ast.MatchAs | ast.MatchStar) and node.name:
+            sites.setdefault(node.name, []).append(node)
+        elif isinstance(node, ast.Global | ast.Nonlocal):
+            for bound in node.names:
+                sites.setdefault(bound, []).append(node)
+    return sites
 
 
 def _is_namespace(node: ast.expr) -> bool:
