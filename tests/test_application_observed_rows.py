@@ -975,6 +975,36 @@ def test_a_namespace_write_on_one_side_withholds_a_changed_tool(repo, form, writ
     )
 
 
+def test_a_definition_doubt_recorded_on_one_side_only_withholds_that_side():
+    # #1249 re-review: with the same reason text on both sides, classing the
+    # base's reasons with the head's kinds went unnoticed. Here each side has
+    # its own text: the base's is a definition doubt (a caller's write), the
+    # head's a constructor doubt. Swapping the sides states the row.
+    written = (
+        "the constructor identity is not established: the constructor caller census is not established: 'build' "
+        "(app.py:3)'s module attribute 'lookup' is written at loader.py:3"
+    )
+    read = (
+        "the constructor identity is not established: the constructor caller census is not established: 'build' "
+        "(app.py:3) may be reached through dynamic import machinery at loader.py:1"
+    )
+    for written_side in ("base", "head"):
+        base, head = _sides()
+        base.bindings[("app.py", "a", "t")] = _binding("t", "a" * 64)
+        head.bindings[("app.py", "a", "t")] = _binding("t", "b" * 64)
+        sides = {"base": base, "head": head}
+        other = "head" if written_side == "base" else "base"
+        sides[written_side].gap(
+            written, source="app.py", agent="a", tool="t", doubts=(DOUBT_CONSTRUCTION, DOUBT_DEFINITION_IDENTITY)
+        )
+        sides[other].gap(read, source="app.py", agent="a", tool="t", doubts=(DOUBT_CONSTRUCTION,))
+
+        [row], _ = compare(base, head)
+
+        assert (row["change"], row["caveats"]) == ("not_established", []), written_side
+        assert row["uncertainty"][written_side] == [written]
+
+
 def _sides() -> tuple[Observations, Observations]:
     base, head = Observations(scope="."), Observations(scope=".")
     for side in (base, head):

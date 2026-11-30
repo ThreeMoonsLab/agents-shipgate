@@ -55,6 +55,9 @@ ELSEWHERE = "elsewhere"
 UNREAD_MARKERS = (
     "Structural binding for",
     "binds unresolved tool",
+    # Not in the reference: Google ADK's spelling of an unresolved tool, which
+    # the unknown-reason fallback classed unread already (#1249 review).
+    "references unresolved tool",
     "has no statically resolvable function",
     "constructed more than once",
     "no supported agent construction was observed",
