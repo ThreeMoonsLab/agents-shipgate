@@ -7,8 +7,10 @@ changed". Such a binding is not a row. What is not established about it is
 said once, for its agent (``read_same``), and the comparison stays
 ``partial``. These tests hold that:
 
-- the OpenAI Agents SDK README shape yields one row, the added tool, and one
-  agent-level statement naming the two bindings that read the same and why;
+- the OpenAI Agents SDK README shape, with its ``Agent`` class also handed to
+  a function the reader does not follow so that a constructor doubt stands,
+  yields one row, the added tool, and one agent-level statement naming the two
+  bindings that read the same and why;
 - the one test of a difference is ``_differs`` (the engine's ``_meaning``),
   and every row the engine emits for a change says what changed;
 - equal meanings that are no reading stay a candidate row, as on ``main``: an
@@ -26,7 +28,7 @@ import json
 from pathlib import Path
 
 import pytest
-from application_doubts import candidate
+from application_doubts import candidate, doubted
 from test_application_diff import SDK, assert_every_change_says_what, commit, run
 from test_application_diff import repo as repo
 from typer.testing import CliRunner
@@ -77,6 +79,10 @@ async def main() -> None:
 if __name__ == "__main__":
     asyncio.run(main())
 '''
+#: #1147 part 2 answers the README's own doubt, ``Runner.run(support_agent,
+#: …)``: the framework's consumer. Handing the ``Agent`` class to a function
+#: the reader does not follow keeps one, named at app.py:44.
+DOUBTED = README + "\n\ndef describe(kind):\n    return kind.__name__\n\n\nKIND = describe(Agent)\n"
 BASE_TOOLS = "[lookup_order, track_shipment]"
 HEAD_TOOLS = "[lookup_order, track_shipment, issue_refund]"
 
@@ -90,8 +96,8 @@ def _text(repo, base: str, head: str) -> str:
 
 
 def test_the_readme_shape_is_one_row_and_one_statement_about_the_agent(repo):
-    base = commit(repo, {"app.py": README.replace("TOOLS", BASE_TOOLS)})
-    head = commit(repo, {"app.py": README.replace("TOOLS", HEAD_TOOLS)})
+    base = commit(repo, {"app.py": DOUBTED.replace("TOOLS", BASE_TOOLS)})
+    head = commit(repo, {"app.py": DOUBTED.replace("TOOLS", HEAD_TOOLS)})
     result = run(repo, base, head)
 
     assert result["comparison_status"] == "partial"
@@ -107,14 +113,14 @@ def test_the_readme_shape_is_one_row_and_one_statement_about_the_agent(repo):
     )
     assert sorted(same["uncertainty"]) == ["base", "head"]
     reasons = [reason for items in same["uncertainty"].values() for reason in items]
-    assert reasons and all("app.py:32" in reason for reason in reasons)
+    assert reasons and all("app.py:44" in reason for reason in reasons)
 
     [finding] = result["summary"]["findings"]
     assert finding["status"] == "partial"
     assert [tool["tool"] for tool in finding["tools"]] == ["issue_refund"]
     assert finding["read_same"]["count"] == 2
     assert finding["read_same"]["tools"] == ["lookup_order", "track_shipment"]
-    assert finding["read_same"]["at"] == "app.py:32"
+    assert finding["read_same"]["at"] == "app.py:44"
     assert "read_same" not in result["summary"]
     assert result["summary"]["counts"]["total"] == 1
     assert_every_change_says_what(result)
@@ -125,7 +131,7 @@ def test_the_readme_shape_is_one_row_and_one_statement_about_the_agent(repo):
     assert (
         "  2 bindings read the same on both sides (lookup_order, track_shipment); whether "
         "support_agent holds them is not established: the constructor identity is not "
-        "established: a framework constructor or namespace is retained or used opaquely in app.py:32\n"
+        "established: a framework constructor or namespace is retained or used opaquely in app.py:44\n"
     ) in text
     # The statement is made once, and no unchanged tool is a row or a candidate.
     assert text.count("read the same on both sides") == 1
@@ -135,10 +141,10 @@ def test_the_readme_shape_is_one_row_and_one_statement_about_the_agent(repo):
 
 def test_an_agent_whose_bindings_all_read_the_same_has_no_row_and_is_not_a_no_change_result(repo):
     # cuppibla/adk_tutorial#7's shape: the change edits nothing the agent binds.
-    base = commit(repo, {"app.py": README.replace("TOOLS", BASE_TOOLS)})
+    base = commit(repo, {"app.py": DOUBTED.replace("TOOLS", BASE_TOOLS)})
     head = commit(
         repo,
-        {"app.py": README.replace("TOOLS", BASE_TOOLS).replace("Help customers", "Help our customers")},
+        {"app.py": DOUBTED.replace("TOOLS", BASE_TOOLS).replace("Help customers", "Help our customers")},
     )
     result = run(repo, base, head)
     assert result["comparison_status"] == "partial"
@@ -171,9 +177,9 @@ def test_a_binding_that_reads_the_same_with_nothing_unread_is_not_named(repo):
 def test_each_application_names_what_reads_the_same_from_the_repository_root(repo):
     files = {}
     for name in ("alpha", "beta"):
-        files[f"{name}/app.py"] = README.replace("TOOLS", BASE_TOOLS)
+        files[f"{name}/app.py"] = DOUBTED.replace("TOOLS", BASE_TOOLS)
     base = commit(repo, files)
-    head = commit(repo, {f"{name}/app.py": README.replace("TOOLS", HEAD_TOOLS) for name in ("alpha", "beta")})
+    head = commit(repo, {f"{name}/app.py": DOUBTED.replace("TOOLS", HEAD_TOOLS) for name in ("alpha", "beta")})
     result = run(repo, base, head)
     assert [item["head"]["scope"] for item in result["comparisons"]] == ["alpha", "beta"]
     assert sorted((r["agent_source"], r["tool"]) for r in result["rows"]) == [
@@ -844,10 +850,20 @@ def test_an_import_search_doubt_is_said_as_one(repo):
     # O.R.I.O.N#126's and OpenCMO#41's shape: `sys.path` is changed, so which
     # file an import search reaches is a whole-program doubt (#1147 D1),
     # stated once for the agent, not a reason to list each tool as changed.
-    base = commit(repo, {"tools.py": _SEARCH_TOOLS, "agent.py": _SEARCH_AGENT.replace("TOOLS", "[lookup]")})
+    # A second `tools.py` the changed search could find is the evidence that
+    # keeps the doubt (#1147 part 2); without one there is none.
+    base = commit(
+        repo,
+        {
+            "tools.py": _SEARCH_TOOLS,
+            "agent.py": _SEARCH_AGENT.replace("TOOLS", "[lookup]"),
+            "vendored/tools.py": "def lookup(q):\n    return q\n",
+        },
+    )
     head = commit(repo, {"agent.py": _SEARCH_AGENT.replace("TOOLS", "[lookup, execute]")})
     result = run(repo, base, head, "--scope", ".")
-    assert [(r["tool"], r["candidate_change"]) for r in result["rows"]] == [("execute", "added")]
+    assert [(r["tool"], candidate(r)) for r in result["rows"]] == [("execute", "added")]
+    assert all(doubted(r) for r in result["rows"])
     [same] = result["read_same"]
     assert (same["tools"], same["doubts"]) == (["lookup"], ["construction", "import_search"])
     result = CliRunner().invoke(
@@ -974,9 +990,14 @@ def test_a_caller_reading_the_module_without_writing_it_does_not_rebind_tools(re
 
     result = run(repo, base, head, "--scope", ".")
 
+    # A read is no write: no definition doubt keeps `lookup` a row. The
+    # caller census doubt that reading leaves is answered by the repository
+    # search (#1147 part 2: no framework name is rebound), so `lookup` is
+    # not even said to read the same with a doubt, and the answer states the
+    # assumption that search rests on.
     assert result["rows"] == []
-    [same] = result["read_same"]
-    assert (same["tools"], same["doubts"]) == (["lookup"], ["construction"])
+    assert all(same["doubts"] == ["construction"] for same in result.get("read_same", []))
+    assert "read_same" in result or result["assumptions"]
 
 
 def test_a_caller_writing_one_module_attribute_doubts_every_tool(repo):

@@ -472,7 +472,8 @@
   "tests/test_stability_contract_fields.py": 0.6,
   "tests/test_import_layers.py": 3.0,
   "tests/test_config_error_attribution.py": 66.2,
-  "tests/test_application_observed_rows.py": 36.5
+  "tests/test_application_observed_rows.py": 36.5,
+  "tests/test_application_evidence.py": 55.0
  },
  "measured_at": "cbff1ef0b101",
  "measurement": {
@@ -993,6 +994,17 @@
    },
    "case_count": 36,
    "command": "python -m pytest tests/test_application_observed_rows.py --junitxml=application-observed-rows.xml",
+   "time_basis": "JUnit testcase time; original full-suite measurements retained"
+  },
+  {
+   "source": "junit",
+   "measured_at": "part 2 of issue #1147 evidence-search increment",
+   "report_sha256": "22d1a8ad075f341c9dad4fd8ca9857b7b6e1ab55c9e122770001ae7262a43552",
+   "files": {
+    "tests/test_application_evidence.py": 55.0
+   },
+   "case_count": 55,
+   "command": "python -m pytest tests/test_application_evidence.py --junitxml=application-evidence.xml",
    "time_basis": "JUnit testcase time; original full-suite measurements retained"
   }
  ]

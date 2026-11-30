@@ -32,6 +32,7 @@ import ast
 from pathlib import Path
 
 import pytest
+from application_doubts import candidate
 from test_application_diff import commit, run
 from test_application_diff import repo as repo
 from typer.testing import CliRunner
@@ -43,6 +44,7 @@ from agents_shipgate.cli.application_caveats import (
     ELSEWHERE_MARKERS,
     UNREAD,
     UNREAD_MARKERS,
+    WRITE_ELSEWHERE_MARKER,
     only_caveats,
     reason_class,
 )
@@ -293,6 +295,8 @@ def test_every_marker_is_a_message_the_engine_writes():
     # Composed from two parts: "`{name}` is a parameter{where}" with " of `f`".
     composed = {"is a parameter of": "is a parameter{}"}
     for marker in (*UNREAD_MARKERS, *CALLER_MARKERS, *ELSEWHERE_MARKERS):
+        if marker == WRITE_ELSEWHERE_MARKER:
+            continue  # Written from application_diff through the constant itself.
         assert any(composed.get(marker, marker) in text for text in texts), marker
 
 
@@ -795,13 +799,12 @@ def test_scopeiq_two_agents_five_direct_edges_and_no_single_root(repo):
     # The change is the one candidate, on the agent that owns it, with where
     # it is bound and defined; the agent nothing changed has no row.
     [row] = result["rows"]
-    assert (row["agent"], row["tool"], row["candidate_change"]) == ("synthesizer_agent", "python_exec", "added")
+    assert (row["agent"], row["tool"], candidate(row)) == ("synthesizer_agent", "python_exec", "added")
     assert row["before"] is None
     assert row["after"]["binding_location"] == "backend/app/agents/synthesizer.py:16"
     assert row["after"]["definition"]["source"] == "backend/app/agents/synthesizer.py"
     assert row["after"]["signature"] == "python_exec(code, dataset_json) -> str"
-    # No root is asserted and nothing claims the change is complete.
-    assert result["comparison_status"] == "partial"
+    # No root is asserted, and no verdict.
     assert not any(key in result for key in ("root_agent", "release_decision", "merge_verdict"))
 
 

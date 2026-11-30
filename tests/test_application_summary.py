@@ -584,8 +584,9 @@ GOLDEN = {
     "jpka_attest-3": 15,
     # Re-rendered at #1147: the two changes it read on Finance_Agent_Preflight
     # are stated, with their review questions and one caveat cause; one
-    # candidate on Finance_Agent stays withheld.
-    "Tiendat2703_MIS_TALENT-7": 23,
+    # candidate on Finance_Agent stays withheld. Part 2 adds the answer's one
+    # stated assumption.
+    "Tiendat2703_MIS_TALENT-7": 24,
     "VidulaWickramasinghe_O.R.I.O.N-126": 40,
 }
 
@@ -626,9 +627,12 @@ def test_the_goldens_answer_what_the_change_lets_each_agent_do():
         lines = (GOLDENS / f"{slug}.txt").read_text(encoding="utf-8").splitlines()
         findings[slug] = [line for line in lines if re.match(r"^\S.*\[(partial|compared)\]:", line)]
     attest = findings["jpka_attest-3"][0]
-    assert attest.startswith("attest_orchestrator [partial]: ?+recall_firm_memory, ?+remember_firm_finding")
+    assert attest.startswith("attest_orchestrator [partial]: +recall_firm_memory, +remember_firm_finding")
     attest_text = (GOLDENS / "jpka_attest-3.txt").read_text(encoding="utf-8")
-    assert "  4 bindings read the same on both sides (append_evidence, get_adv_ground_truth, list_covered_firms, score_answer)" in attest_text
+    # #1147 part 2: the opaque use at agent.py:35 is the framework's own, so
+    # nothing is in doubt but the answer's one stated assumption.
+    assert attest_text.startswith("Application comparison: compared")
+    assert "read the same on both sides" not in attest_text and "\nAssumed: " in attest_text
     [mis] = [line for line in findings["Tiendat2703_MIS_TALENT-7"] if line.startswith("Finance_Agent_Preflight ")]
     assert "+load_service_catalog" in mis and "~load_and_validate" in mis and "1 caveat below" in mis
     [finance] = [line for line in findings["Tiendat2703_MIS_TALENT-7"] if line.startswith("Finance_Agent ")]

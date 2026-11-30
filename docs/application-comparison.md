@@ -39,15 +39,14 @@ establish widening, narrowing, business impact or runtime behavior.
 The text opens with one **finding per changed agent**, then the rows. A finding
 names the tools the change added (`+`), removed (`-`) or changed (`~`); a
 leading `?` marks a candidate the comparison could not establish. Its first line
-stands alone. For [jpka/attest#3](https://github.com/jpka/attest/pull/3), whose
-two additions the comparison cannot establish, and whose four other tools read
-the same on both sides:
+stands alone. For [jpka/attest#3](https://github.com/jpka/attest/pull/3), whose two
+additions are stated with no caveat once the repository search finds nothing
+that interferes (#1147, part 2):
 
 ```text
-Findings: 1 changed agent, 2 rows (2 not established).
-attest_orchestrator [partial]: ?+recall_firm_memory, ?+remember_firm_finding (not read beyond agent.py:35)
-  4 bindings read the same on both sides (append_evidence, get_adv_ground_truth, list_covered_firms, score_answer); whether attest_orchestrator holds them is not established: Google ADK agent 'attest_orchestrator': its constructor identity is not established: a framework constructor or namespace is retained or used opaquely in agent.py:35.
-Not established: 2 rows share 2 causes.
+Findings: 1 changed agent, 2 rows (2 added); effect evidence 2 write (provisional: unknown effect).
+attest_orchestrator [partial]: +recall_firm_memory, +remember_firm_finding (reach: none established; not read beyond agents/attest_orchestrator/memory_bank.py:531)
+  +recall_firm_memory: no outbound call or library effect established; first unread: agents/attest_orchestrator/memory_bank.py:531 calls MemoryBank.from_env ('MemoryBank' in memory_bank.py:233 is a class, not a function definition), which is not read (and 1 more)
 ```
 
 and for [MIS_TALENT#7](https://github.com/Tiendat2703/MIS_TALENT/pull/7), where
@@ -55,7 +54,7 @@ the two changes read on both sides are stated with their caveat (#1147) and the
 addition names the database read it brings:
 
 ```text
-Finance_Agent_Preflight [partial]: +load_service_catalog, ~load_and_validate (new reach: database read; not read beyond app/Agent/financeAgent.py:139; 1 caveat below)
+Finance_Agent_Preflight [partial]: +load_service_catalog, ~load_and_validate (new reach: database read; not read beyond app/service/approval.py:428; 1 caveat below)
   +load_service_catalog: reaches database read SELECT (postgresql, psycopg2 cursor.execute) at app/database/repository.py:80 [host aws-0-ap-southeast-1.pooler.supabase.com, env SUPABASE_DB_HOST; credential env SUPABASE_DB_PASSWORD, env SUPABASE_PASSWORD → keyword password]; first unread: app/tools/FinanceAgent/tools.py:56 calls asyncio.to_thread, which is not read (and 9 more)
 ```
 
@@ -63,7 +62,7 @@ The committed goldens in
 [`benchmark/application-q2/goldens/`](../benchmark/application-q2/goldens/)
 hold the whole text of six real answers, among them these two and the 234-row
 [O.R.I.O.N#126](https://github.com/VidulaWickramasinghe/O.R.I.O.N/pull/126),
-which reads in 33 lines.
+which reads in 27 lines.
 
 What a finding states, and from where:
 
@@ -246,6 +245,111 @@ The benchmark's frozen Definitions read such a row as written: it states the
 change, so it "appears", and it is a false row if the source contradicts it
 (the owner's ruling D3 (a), 2026-11-15). `benchmark/application-q2/summarize.py`
 reports how many stated rows carry a caveat.
+
+### When a doubt is raised at all
+
+"No other code interferes with this agent" cannot be proven statically, and
+the readers' proofs stop short of it in most applications: a
+`Runner.run(agent, …)` beside the construction, a builder reachable through
+`importlib`, a `sys.path` line, another module importing the agent. A reason
+that only names where such a proof stopped is answered by one syntax-tree pass
+over every Python file of each side's repository — the whole repository, not
+only the compared scope, and never test code (#1147, part 2). It answers five
+stops, each read from the reason's whole text; a reason it does not read in
+full is not one of them and stays as read. Nor is a cause a reader also
+records, on that side, as doubting which definition one of the agent's
+bindings is (#1146): code that can rebind names in the agent's module, such as
+another module's write into its namespace (`vars(agent_module).update(…)`,
+`agent_module.lookup = f`, #1217). It stays for that agent wherever it is
+stated, so a tool the other side adds or removes stays withheld:
+
+| Stop | Answered by |
+| --- | --- |
+| The builder's callers could not all be found (the caller census) | The rebinding search below: the census only gathered the modules whose import patches the proof checks, and the search reads every module |
+| `sys.path` or an import-search carrier changes | A repository module or regular package named like the framework (`agents.py`, `agents/__init__.py`, `google/adk/__init__.py`) anywhere in the repository; for a tool's definition, another repository module at the same import path |
+| Another module imports the agent | Only when that module hands it to the framework's own consumers alone (below), as an argument, at least once and nowhere else, and no repository module imports that module. A re-export, an attribute of the value, a store, or a module import of it stays as read |
+| A framework name is used where the reader does not follow it | Only when every framework name in that module is the framework's own (a call of it, a value handed to it, a decorator, an annotation, an `isinstance` test) and every call on that line is of the framework, a built-in, or code the repository holds, whose writes the search reads. The framework's own consumers are `Runner.run`, `Runner.run_sync`, `Runner.run_streamed`, `handoff`, Google ADK's `Runner`, `InMemoryRunner`, `App`, `AgentTool` and the agent constructors. Any other use stays as read |
+| An import the scope does not read could rebind the constructor name | The rebinding search below |
+
+- **Rebinding.** An assignment, `del`, `setattr` or namespace write to a
+  framework name (`agents.Agent = …`, `setattr(adk, "LlmAgent", …)`,
+  `vars(agents).update(Agent=…)`), to a construction or lookup dunder on a
+  receiver that can be a framework class or an agent (`B.__init__ = …`,
+  `value.__class__.__init__ = …`; not `self` of a class deriving from no
+  agent class, nor a name every binding of which is such a class or a
+  standard-library value built from literals, such as `Actor =
+  namedtuple(…)` before `Actor.__new__.__defaults__ = …`; a computed receiver
+  is one), through any
+  mapping keyed by a framework constructor name (`frame.f_globals["Agent"] =
+  …`), or to a name a
+  repository module re-exports from the framework (`Carrier.x = …` after
+  `from bridge import Carrier`); a module that binds a framework constructor
+  name and is star-imported; a write to `sys.modules` other than its own entry,
+  `sys.meta_path`, `sys.path_hooks` or `builtins.__import__`; a repository
+  module or regular package named like the framework at the repository root or
+  a compared scope's import root, or anywhere once the repository writes
+  `sys.path`. A directory without `__init__.py` is a namespace portion, which an
+  installed package outranks, so it is not one. Found: the stop stays, now a
+  caveat that names the line (`the repository shows interference: patch.py:3
+  assigns agents.Agent`). Not found: no doubt.
+- **Writes to an agent's capability fields** — `x.tools = …`,
+  `x.tools.append(…)`, `setattr(x, "tools", …)` — anywhere in the repository,
+  asked of every agent one of whose stops was answered, on either side. One
+  that names this agent withholds its rows and names the line. One the search
+  cannot tie to an agent, a copy with other capabilities (`x.clone(tools=…)`),
+  or the agent handed to code the repository does not hold (an import from
+  outside it, a name the module never binds, a computed callee; also inside a
+  list, a dict, or a `*` or keyword argument), other than a consumer above, is
+  a caveat that names the line. A write through an imported module's attribute
+  (`app.support_agent.tools = …` after `import app`) names that agent, and so
+  does one through a module-scope alias of it (`default_agent = support_agent`,
+  annotated, inside a module-level `if`, in a tuple, or a function's `global`
+  name). An object
+  of a class that derives from no agent class is not an agent: `self` itself in
+  such a class, and a name every binding of which is such a value (`payload =
+  Request(…)`, never also a parameter). `self.agent` may be an agent.
+
+When no recorded reason is left on that side, what the binding graph derived
+from one ("A possibly reachable tool has an incomplete binding path") goes
+too: through an incomplete handoff it can restate another agent's cause, and
+D2 is not decided here. A cause that can rebind every name in the agent's
+module is recorded for the agent as doubting which definitions it binds, so
+it stays even where the agent binds nothing on that side. Repository code is
+a module or a regular package the repository holds; a directory without
+`__init__.py` is not, so a vendor package of that name stays code the
+repository does not hold. A file without an extension is searched when its
+first line runs Python (it is streamed, and only its first 512 bytes kept), and counts
+toward the bounds as a module does: one too large, one that does not decode, or
+one whose first line cannot be read leaves the search incomplete. A write is
+looked for through every import, a namespace package's included: only what
+counts as an answer is narrowed to regular packages. A write the search ties to
+a name that is no agent the comparison read is a caveat; only a write tied to
+another agent, through an import that names that agent's module by whole
+dotted components (`app` is not `svc.myapp`) and a name every binding of
+which, in the scope the write reads it from, is that agent's construction or
+an alias of it, is set aside; and only when no module binds that name in it
+from outside (`other.x = …`, also through `m = other`, or `setattr(other, "x",
+…)`; a computed `setattr` or a namespace write binds any name), no write
+through a receiver the search cannot resolve to modules (`m = [other][0]`,
+`getattr(svc, "other")`, a parameter: anything but `self`, `cls`, a plain
+value, an agent, a `def` or a `class`) binds that name, no code run from a
+string (`exec` or `eval`, reached any way) or `sys.modules` entry stored may
+bind it, and an import the write goes through is the name's one binding where
+the write is. A module too deeply nested to
+search leaves the search incomplete. A relative import no file provides is
+not answered: there is nothing to search. What no search answers — reflection, `exec`,
+names built at run time, code outside the repository — is stated once per
+answer in the top-level `assumptions`, printed once as `Assumed: …`, and only
+when a stop was answered. A search that cannot finish (more than 20,000 files
+or 128 MB, a file over 2 MB, a file that does not parse) answers nothing: the
+doubts stay as read, and a limit says why.
+
+The OpenAI Agents SDK README shape, whose only stop is `Runner.run(...)`, now
+answers `+issue_refund` with no caveat and `compared`; with
+`support_agent.tools = [lookup_order]` after the construction, the row is
+withheld and names that line. Stops not answered here — a decorator or class
+hook the reader does not follow, a framework name handed to other code,
+reflection or `exec` machinery — keep their doubts as read.
 
 ## A scope derived from the change
 

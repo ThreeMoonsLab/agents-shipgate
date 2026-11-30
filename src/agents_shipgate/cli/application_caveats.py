@@ -76,6 +76,12 @@ UNREAD_MARKERS = (
 )
 #: Other code might change a list that was read (D2, open).
 CALLER_MARKERS = ("returned agent handle", "incomplete binding path")
+#: The doubt the evidence search raises (#1147, part 2) for a write to some
+#: object's capability lists, a copy of an agent with other capabilities, or
+#: an agent handed to code the repository does not hold, when it cannot say
+#: the write reaches this agent. Not one of the reference classifier's
+#: markers: the reference predates the search.
+WRITE_ELSEWHERE_MARKER = "whether it reaches this agent is not established"
 #: A whole-program doubt about a binding that was read (D1).
 ELSEWHERE_MARKERS = (
     "import-search carrier identity",
@@ -84,6 +90,7 @@ ELSEWHERE_MARKERS = (
     "constructor caller census is not established",
     "may be reached through reflection",
     "may be reached through dynamic import machinery",
+    WRITE_ELSEWHERE_MARKER,
 )
 #: What a reader records a reason as doubting (#1146) that means the binding
 #: read may not be the one bound: such a reason withholds the row whatever its

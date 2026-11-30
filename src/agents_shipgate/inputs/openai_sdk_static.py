@@ -70,6 +70,7 @@ from agents_shipgate.inputs.python_imports import (
     ScopeIndex,
     _module_bindings,
     local_binding_detail,
+    rebinds_every_name,
     rebound_names,
     reference_spelling,
 )
@@ -1043,6 +1044,8 @@ def _extract_agent_bindings(
                     handoffs_complete=handoffs_complete,
                     issues=issues,
                     constructor_issues=constructor_issues,
+                    # A cause that can rebind any name in this agent's module (#1147 review).
+                    constructor_rebinds_any=rebinds_every_name(constructor_issue, module.ref if module is not None else None),
                     agent_settings=settings,
                     agent_settings_issues=settings_issues,
                     source_construction_labels=[label] if id(call) in clone_plans
