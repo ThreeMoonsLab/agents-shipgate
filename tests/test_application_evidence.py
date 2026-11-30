@@ -950,6 +950,72 @@ def test_only_a_module_scope_alias_names_the_agent():
     ]
 
 
+_OTHER_REBOUND = (
+    'from agents import Agent\n\nfrom svc import app\n\n'
+    'b_agent = Agent(name="b", instructions="x", tools=[])\nx = b_agent\nx = REBOUND\n'
+)
+
+
+@pytest.mark.parametrize(
+    ("rebound", "set_aside"),
+    [("app.support_agent", False), ("b_agent", True)],
+    ids=["rebound-to-this-agent", "only-the-other-agent"],
+)
+def test_a_write_is_set_aside_only_through_a_name_surely_bound_to_the_other_agent(repo, rebound, set_aside):
+    # #1250 final review: `x = b_agent` then `x = app.support_agent` in
+    # svc/other.py; `from svc.other import x; x.tools.clear()` may write
+    # either agent, so it is a caveat, never set aside as b_agent's.
+    files = {
+        "svc/__init__.py": "",
+        "svc/other.py": _OTHER_REBOUND.replace("REBOUND", rebound),
+        "main.py": "from svc.other import x\n\nx.tools.clear()\n",
+    }
+    base = commit(repo, {**files, "svc/app.py": _readme(BASE_TOOLS)})
+    head = commit(repo, {**files, "svc/app.py": _readme()})
+
+    result = run(repo, base, head)
+
+    [row] = [row for row in result["rows"] if row["tool"] == "issue_refund"]
+    named = [*_reasons(row), *(caveat["reason"] for caveat in row["caveats"])]
+    assert any("main.py:3" in reason for reason in named) is not set_aside, row
+
+
+def test_a_name_is_settled_only_where_every_binding_in_its_scope_is_the_agent():
+    from agents_shipgate.cli.application_diff import _settled_names
+
+    def settled(source, names):
+        return set(_settled_names(ast.parse(source), set(names), 1).module)
+
+    built = "b = Agent()\n"
+    assert settled(built + "x = b\n", {"b", "x"}) == {"b", "x"}
+    assert settled(built + "x = b\nx = other\n", {"b", "x"}) == {"b"}
+    assert settled(built + "x = b\ny = x\nx = c.d\n", {"b", "x", "y"}) == {"b"}
+    assert settled(built + "x, z = b, 1\n", {"b", "x"}) == {"b", "x"}
+    assert settled(built + "if t:\n    x = b\nelse:\n    x = c\n", {"b", "x"}) == {"b"}
+    assert settled(built + "x = b\ndef f():\n    global x\n    x = c\n", {"b", "x"}) == {"b"}
+    assert settled(built + "x = b\ny = [x for x in z]\n", {"b", "x"}) == {"b"}
+    for rebinding in ("for x in y:\n    pass\n", "import x\n", "def x():\n    pass\n", "x += 1\n",
+                      "with y as x:\n    pass\n", "del x\n", "(x := c)\n"):
+        assert settled(built + "x = b\n" + rebinding, {"b", "x"}) == {"b"}, rebinding
+    for anything in ("from m import *\n", "globals()['x'] = c\n", "vars()\n", "exec(s)\n"):
+        assert settled(built + "x = b\n" + anything, {"b", "x"}) == set(), anything
+    # A name no statement binds is not surely the agent's.
+    assert settled("Agent()\n", {"b"}) == set()
+
+    # A function's own names are read in it: a local or a parameter of that
+    # name is not the module's, and the module's stays settled.
+    local = _settled_names(ast.parse(built + "x = b\ndef f(x):\n    x.tools.clear()\n"), {"b", "x"}, 1)
+    assert local.module == {"b", "x"}
+    assert local.holds("x") and not local.holds("x", 3) and local.holds("b", 3)
+    # Agentic-AI-Scientist#2's shape: built in one function, rebound from a
+    # call in another; a write in the first is the agent's, in the second not.
+    split = _settled_names(ast.parse(
+        "def build():\n    proposer = Agent()\n    proposer.handoffs = []\n    return proposer\n"
+        "def run():\n    proposer = build()\n    proposer.tools.clear()\n"
+    ), {"proposer"}, 2)
+    assert split.holds("proposer", 3) and not split.holds("proposer", 7) and not split.holds("proposer")
+
+
 @pytest.mark.parametrize("regular", [True, False], ids=["regular-package", "namespace-package"])
 def test_a_write_into_a_re_exported_framework_name_is_found_through_any_package(repo, regular):
     # #1250 review, round 2: "regular packages only" narrows what counts as

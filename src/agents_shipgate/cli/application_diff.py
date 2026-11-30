@@ -2165,18 +2165,25 @@ def _evidence(workspace: Path, commit: str, cache: dict[str, EvidenceIndex]) -> 
     return cache[commit]
 
 
-def _agent_names(root: Path, source: str, location: str | None, name: str) -> set[str]:
-    """The names an agent is known by in its module: its identity and what its construction is assigned to."""
+def _agent_names(root: Path, source: str, location: str | None, name: str) -> tuple[set[str], set[str]]:
+    """The names an agent is known by in its module, and those of them surely bound to it.
+
+    The first: its identity, what its construction is assigned to, and every
+    module-scope alias of those; a write through one is about this agent. The
+    second: those of them every module-scope binding of which is the
+    construction or an alias of another such name; only a write through one
+    of these is set aside as this agent's, not another's (#1250 review).
+    """
 
     names = {name}
     path, _, line = (location or "").rpartition(":")
     file = root / source
     if not line.isdecimal() or not file.is_file():
-        return names
+        return names, set()
     try:
         tree = parse_python(file.read_bytes(), filename=file)
     except (SyntaxError, ValueError, RecursionError, OSError):
-        return names
+        return names, set()
     for node in ast.walk(tree):
         if isinstance(node, ast.Assign | ast.AnnAssign) and node.value is not None:
             if node.value.lineno <= int(line) <= (node.value.end_lineno or node.value.lineno):
@@ -2193,17 +2200,35 @@ def _agent_names(root: Path, source: str, location: str | None, name: str) -> se
             if value in names and target not in names:
                 names.add(target)
                 grown = True
-    return names
+    return names, _settled_names(tree, names, int(line))
 
 
 def _module_aliases(tree: ast.Module) -> list[tuple[str, str]]:
     """``(value, target)`` for every ``target = value`` of two plain names that binds a module-scope name."""
 
-    parents = {id(child): parent for parent in ast.walk(tree) for child in ast.iter_child_nodes(parent)}
     pairs: list[tuple[str, str]] = []
+    for node, declared in _module_scope_nodes(tree, ast.Assign | ast.AnnAssign):
+        if node.value is None:
+            continue
+        for target in node.targets if isinstance(node, ast.Assign) else [node.target]:
+            for bound, value in _paired_names(target, node.value):
+                if declared is None or bound in declared:
+                    pairs.append((value, bound))
+    return pairs
+
+
+def _module_scope_nodes(tree: ast.Module, kinds: Any) -> Iterable[tuple[Any, set[str] | None]]:
+    """Each node of ``kinds`` that can bind a module-scope name, with the ``global`` names of its function.
+
+    The second item is None at module scope (in a module-level ``if``, ``try``,
+    ``with`` or ``for`` too); in a function, only the names it declares
+    ``global`` are module names. A class body or a lambda binds none.
+    """
+
+    parents = {id(child): parent for parent in ast.walk(tree) for child in ast.iter_child_nodes(parent)}
     globals_of: dict[int, set[str]] = {}
     for node in ast.walk(tree):
-        if not isinstance(node, ast.Assign | ast.AnnAssign) or node.value is None:
+        if not isinstance(node, kinds):
             continue
         scope = parents.get(id(node))
         while scope is not None and not isinstance(scope, ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda | ast.ClassDef):
@@ -2212,12 +2237,171 @@ def _module_aliases(tree: ast.Module) -> list[tuple[str, str]]:
             continue
         if scope is not None and id(scope) not in globals_of:
             globals_of[id(scope)] = {name for inner in ast.walk(scope) if isinstance(inner, ast.Global) for name in inner.names}
-        declared = None if scope is None else globals_of[id(scope)]
-        for target in node.targets if isinstance(node, ast.Assign) else [node.target]:
-            for bound, value in _paired_names(target, node.value):
-                if declared is None or bound in declared:
-                    pairs.append((value, bound))
-    return pairs
+        yield node, None if scope is None else globals_of[id(scope)]
+
+
+#: Every statement, parameter or pattern that can bind a name.
+_BINDING_NODES = (
+    ast.Assign | ast.AnnAssign | ast.AugAssign | ast.NamedExpr | ast.For | ast.AsyncFor | ast.With | ast.AsyncWith
+    | ast.ExceptHandler | ast.Import | ast.ImportFrom | ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef
+    | ast.Delete | ast.MatchAs | ast.MatchStar | ast.MatchMapping | ast.TypeAlias | ast.arg | ast.comprehension
+)
+
+
+@dataclass(frozen=True)
+class _Settled:
+    """An agent's settled names in each scope of its module (#1250 review).
+
+    A name is settled in a scope when every binding of it there is the
+    agent's construction or an alias of another name settled there.
+    ``module`` is the module scope, which an import from the module reads;
+    ``functions`` is ``(first line, last line, names it binds, those settled
+    there)`` for each function, where a write inside it reads its own names.
+    """
+
+    module: frozenset[str] = frozenset()
+    functions: tuple[tuple[int, int, frozenset[str], frozenset[str]], ...] = ()
+
+    def holds(self, name: str, line: int | None = None) -> bool:
+        """Whether ``name`` read at ``line`` of the module (None: as an import reads it) is surely the agent."""
+
+        for first, last, bound, settled in reversed(self.functions):
+            if line is not None and first <= line <= last and name in bound:
+                return name in settled
+        return name in self.module
+
+
+def _settled_names(tree: ast.Module, names: set[str], line: int) -> _Settled:
+    """Those of ``names`` surely bound to the construction at ``line``, per scope.
+
+    ``x = b_agent`` then ``x = app.support_agent`` leaves ``x`` unsettled at
+    module scope: a write through it may be about either agent. A star
+    import, or a call of ``globals``, ``vars`` or ``exec``, can bind any
+    name, so none is settled anywhere.
+    """
+
+    if any(
+        isinstance(node, ast.ImportFrom) and any(alias.name == "*" for alias in node.names)
+        or isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in {"globals", "vars", "exec"}
+        for node in ast.walk(tree)
+    ):
+        return _Settled()
+    scopes: dict[int, tuple[Any, dict[str, list[tuple[str | None, int, int]]]]] = {0: (None, {})}
+    declared: dict[int, frozenset[str]] = {0: frozenset()}
+    for node, scope in _bindings_by_scope(tree):
+        key = 0 if scope is None else id(scope)
+        bindings = scopes.setdefault(key, (scope, {}))[1]
+        if key not in declared:
+            declared[key] = _globals_declared(scope)
+        for bound, alias, first, last in _names_bound(node):
+            into = scopes[0][1] if bound in declared[key] else bindings
+            into.setdefault(bound, []).append((alias, first, last))
+    functions = sorted(
+        ((scope.lineno, scope.col_offset), scope.end_lineno or scope.lineno, frozenset(bindings), _settle(bindings, names, line))
+        for scope, bindings in scopes.values()
+        if scope is not None
+    )
+    return _Settled(
+        module=_settle(scopes[0][1], names, line),
+        functions=tuple((start[0], last, bound, settled) for start, last, bound, settled in functions),
+    )
+
+
+def _bindings_by_scope(tree: ast.Module) -> Iterable[tuple[ast.AST, ast.AST | None]]:
+    """Each node that can bind a name, with the function or lambda it binds in (None: the module).
+
+    A class body binds no name a write elsewhere reads, so its bindings are left out.
+    """
+
+    parents = {id(child): parent for parent in ast.walk(tree) for child in ast.iter_child_nodes(parent)}
+    for node in ast.walk(tree):
+        if not isinstance(node, _BINDING_NODES):
+            continue
+        scope = parents.get(id(node))
+        while scope is not None and not isinstance(scope, ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda | ast.ClassDef):
+            scope = parents.get(id(scope))
+        if not isinstance(scope, ast.ClassDef):
+            yield node, scope
+
+
+def _globals_declared(scope: ast.AST) -> frozenset[str]:
+    """The names a function declares ``global``."""
+
+    return frozenset(name for inner in ast.walk(scope) if isinstance(inner, ast.Global) for name in inner.names)
+
+
+def _settle(bindings: dict[str, list[tuple[str | None, int, int]]], names: set[str], line: int) -> frozenset[str]:
+    """Those of ``names`` every binding of which in ``bindings`` is the construction at ``line`` or an alias of another."""
+
+    settled = {name for name in names if name in bindings}
+    while unsettled := {
+        name for name in settled
+        if not all(alias in settled if alias else first <= line <= last for alias, first, last in bindings[name])
+    }:
+        settled -= unsettled
+    return frozenset(settled)
+
+
+def _names_bound(node: ast.AST) -> list[tuple[str, str | None, int, int]]:
+    """``(name, the name it aliases, first and last line of its value)`` for each name ``node`` binds.
+
+    The alias is None and the lines -1 for a binding that is neither ``a = b``
+    nor an assigned value (an import, a ``def``, a loop target, ``+=``, …).
+    """
+
+    if isinstance(node, ast.Assign | ast.AnnAssign | ast.NamedExpr):
+        return _assigned_names(node)
+    if isinstance(node, ast.Import | ast.ImportFrom):
+        bound = [(alias.asname or alias.name).split(".")[0] for alias in node.names]
+    elif isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef | ast.ExceptHandler | ast.MatchAs | ast.MatchStar):
+        bound = [node.name] if node.name else []
+    elif isinstance(node, ast.MatchMapping):
+        bound = [node.rest] if node.rest else []
+    elif isinstance(node, ast.arg):
+        bound = [node.arg]
+    else:
+        targets = {
+            ast.AugAssign: lambda: [node.target],
+            ast.For: lambda: [node.target],
+            ast.AsyncFor: lambda: [node.target],
+            ast.With: lambda: [item.optional_vars for item in node.items if item.optional_vars],
+            ast.AsyncWith: lambda: [item.optional_vars for item in node.items if item.optional_vars],
+            ast.Delete: lambda: node.targets,
+            ast.TypeAlias: lambda: [node.name],
+            ast.comprehension: lambda: [node.target],
+        }[type(node)]()
+        bound = [name for target in targets for name in _target_names(target)]
+    return [(name, None, -1, -1) for name in bound]
+
+
+def _assigned_names(node: ast.Assign | ast.AnnAssign | ast.NamedExpr) -> list[tuple[str, str | None, int, int]]:
+    """``_names_bound`` for an assignment: an alias names its value, a plain target its value's lines."""
+
+    if node.value is None:
+        return []
+    found: list[tuple[str, str | None, int, int]] = []
+    for target in node.targets if isinstance(node, ast.Assign) else [node.target]:
+        aliases = dict(_paired_names(target, node.value))
+        for bound in _target_names(target):
+            if bound in aliases:
+                found.append((bound, aliases[bound], -1, -1))
+            elif isinstance(target, ast.Name):
+                found.append((bound, None, node.value.lineno, node.value.end_lineno or node.value.lineno))
+            else:
+                found.append((bound, None, -1, -1))
+    return found
+
+
+def _target_names(target: ast.expr) -> list[str]:
+    """The plain names an assignment target binds (``a``, ``a, *b``, ``[a, (b, c)]``)."""
+
+    if isinstance(target, ast.Name):
+        return [target.id]
+    if isinstance(target, ast.Tuple | ast.List):
+        return [name for item in target.elts for name in _target_names(item)]
+    if isinstance(target, ast.Starred):
+        return _target_names(target.value)
+    return []
 
 
 def _paired_names(target: ast.expr, value: ast.expr) -> list[tuple[str, str]]:
@@ -2249,22 +2433,39 @@ def _in_module(item: Interference, module: str, *, definite: bool = False) -> bo
 
 
 def _reaches(
-    item: Interference, names: set[str], module: str, others: list[tuple[str, set[str]]] | None = None
+    item: Interference,
+    names: set[str],
+    module: str,
+    others: list[tuple[str, set[str] | _Settled]] | None = None,
 ) -> bool | None:
     """Whether a write or escape is about this agent.
 
     True when it names this agent in its module; False only when it names
-    another agent the comparison read (``others``, ``(module, names)``); None
-    when the search cannot say, which is a caveat for a write (#1250 review).
+    another agent the comparison read (``others``, ``(module, settled
+    names)``) through a name surely bound to it where the write reads it;
+    None when the search cannot say, which is a caveat for a write (#1250
+    review).
     """
 
     if item.target is None:
         return None
     if item.target in names and _in_module(item, module):
         return True
-    if any(item.target in other and _in_module(item, path, definite=True) for path, other in others or []):
+    if any(_surely(other, item) and _in_module(item, path, definite=True) for path, other in others or []):
         return False
     return None
+
+
+def _surely(other: set[str] | _Settled, item: Interference) -> bool:
+    """Whether the name a write is tied to is surely the other agent where the write reads it.
+
+    A write in the agent's own module reads the name in its own function, or
+    at module scope; a write through an import reads it at module scope.
+    """
+
+    if isinstance(other, _Settled):
+        return other.holds(item.target or "", item.line if item.module is None else None)
+    return item.target in other
 
 
 def _places(items: list[Interference], scope: str) -> str:
@@ -2497,13 +2698,14 @@ def _raise_writes(
     known = {
         key: (
             key[0] if not repository_scope else f"{repository_scope}/{key[0]}",
-            _agent_names(root, key[0], (side.agents.get(key) or {}).get("location"), key[1]),
+            *_agent_names(root, key[0], (side.agents.get(key) or {}).get("location"), key[1]),
         )
         for key in side.agents
     }
     for source, agent in sorted(agents):
-        module, names = known[(source, agent)]
-        others = [value for key, value in known.items() if key != (source, agent)]
+        module, names, _ = known[(source, agent)]
+        # Set aside only through a name surely bound to that other agent.
+        others = [(path, settled) for key, (path, _, settled) in known.items() if key != (source, agent)]
         withheld, caveats = [], []
         for item in writes:
             about = _reaches(item, names, module, others)
