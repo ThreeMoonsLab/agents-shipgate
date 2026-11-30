@@ -300,6 +300,46 @@ def test_a_re_export_above_the_builder_carries_it_to_its_importers(repo):
     assert _caveat_places(_removed(result)) == {"main.py:3"}
 
 
+def test_a_forwarding_builder_s_caller_outside_the_scope_is_named(repo):
+    # ``make`` forwards its parameter to ``build``: both are builders the
+    # arguments pass through, and a call of either outside the scope builds
+    # another ``records``.
+    forward = "from svc.builders import build\n\n\ndef make(tools):\n    return build(tools)\n"
+    base = commit(
+        repo,
+        _base(
+            "sdk",
+            **{
+                "svc/api.py": forward,
+                "svc/default_agent.py": (
+                    "from svc.api import make\nfrom svc.builders import delete_record, read_record\n\n"
+                    "default_agent = make([read_record, delete_record])\n"
+                ),
+                "main.py": "from svc.api import make\n\nagent = make([])\n",
+            },
+        ),
+    )
+    after = "from svc.api import make\nfrom svc.builders import read_record\n\ndefault_agent = make([read_record])\n"
+    head = commit(repo, {"svc/default_agent.py": after})
+    result = run(repo, base, head)
+    assert result["comparison_status"] == "partial"
+    row = _removed(result)
+    assert row["change"] == "removed"
+    assert _caveat_places(row) == {"main.py:3"}
+    assert row["before"]["call_sites"] == ["svc/api.py:5", "svc/default_agent.py:4"]
+    assert all("`build` (builders.py:13) and `make` (api.py:4)" in caveat["reason"] for caveat in row["caveats"])
+
+
+def test_a_builder_module_the_search_does_not_hold_leaves_the_census_open():
+    index = build_index(
+        [("svc/builders.py", "a", 10)], lambda pending: {"svc/builders.py": SDK_BUILDERS}, is_test=lambda path: False
+    )
+    assert index.outside_callers([("svc/other.py", "build")], "svc") == (
+        [],
+        "the builder's module svc/other.py is not among the files searched",
+    )
+
+
 def test_a_registry_that_holds_the_builder_is_followed(repo):
     base = commit(
         repo,
@@ -329,6 +369,7 @@ UNRELATED = {
     "a_computed_import_read_for_other_names": (
         "import importlib\nimport sys\n\nplugin = importlib.import_module(sys.argv[1])\nplugin.setup()\n"
     ),
+    "a_computed_import_read_directly": "import importlib\nimport sys\n\nimportlib.import_module(sys.argv[1]).setup()\n",
     "a_membership_test": "import sys\n\nloaded = 'svc' in sys.modules\n",
     "a_method_named_eval": "def score(model):\n    model.eval()\n    return model\n",
     "a_method_named_reload": "def refresh(settings, path):\n    current = settings.reload(path)\n    return current\n",

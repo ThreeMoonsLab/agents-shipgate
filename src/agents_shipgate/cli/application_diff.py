@@ -2808,8 +2808,8 @@ def _outside_callers(side: Observations, scope: str, index: Callable[[], Evidenc
     agent of that name with lists the comparison never read, so a binding of
     the one that was read is not a statement about every agent of the name.
     When the scope is not the repository's root, the evidence search looks
-    for such a call in every product file outside it (``application_evidence
-    ._CallerSearch``). One found, or a search that did not finish, is a caller
+    for such a call in every product file outside it
+    (``application_evidence._CallerSearch``). One found, or a search that did not finish, is a caller
     census the comparison did not establish: every row of the agent states
     its change as read, about the call that supplied it, with the places as
     a caveat (#1147).

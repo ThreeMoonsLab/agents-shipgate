@@ -1986,6 +1986,11 @@ class _CallerSearch:
     def outside(self, scope: str) -> tuple[list[Interference], str | None]:
         """Each file outside ``scope`` that may call a builder, at its first such place; and why not all were read."""
 
+        unsearched = next((path for path in sorted(self.names) if path not in self.paths), None)
+        if unsearched is not None:
+            # An import is matched to the files searched: a builder's module
+            # outside them would match nothing.
+            return [], f"the builder's module {unsearched} is not among the files searched"
         self._settle_carriers()
         if self.incomplete is not None:
             return [], self.incomplete
