@@ -389,8 +389,8 @@ something else is set aside.
 
 One found is a caller census the comparison did not establish: every row of
 the agent states its change with it as a caveat, which names the first such
-line of each file (up to three files) and is placed at the first, and the
-answer is `partial`. For the issue's four files, where `main.py` at the root
+line of each file (up to three files, then how many more) and is placed, as
+every caveat is, at the last place it names; the answer is `partial`. For the issue's four files, where `main.py` at the root
 still calls `build([read_record, delete_record])`:
 
 ```text
@@ -403,10 +403,11 @@ Caveats: 1 row states its change as read; the rest of the program was not proven
 ```
 
 A search that does
-not finish — over the bounds above, a file that does not parse or read — is
-the same caveat, naming why. With no such call the row is established as
-before. At the repository's root every call is read, and a builder called from
-more than one place stays a named limit.
+not finish — over the bounds above, a file that does not parse or read,
+re-exports through more than 16 rounds, a builder's module the search did not
+read — is the same caveat, naming why. With no such call the row is established as
+before. At the repository's root every call is read, and a builder called with
+different lists from more than one place stays a named limit.
 
 ## A scope derived from the change
 
