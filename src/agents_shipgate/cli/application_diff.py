@@ -46,6 +46,7 @@ from agents_shipgate.cli.application_summary import (
     DETAIL_ROW_LIMIT,
     _as_binding_reason,
     build_summary,
+    built_by,
     effect_phrase,
     summary_lines,
 )
@@ -151,6 +152,12 @@ class Observations:
     doubts: dict[tuple[str | None, str | None, str | None, str], frozenset[str]] = field(
         default_factory=dict
     )
+    #: ``(source, agent) -> (builders, calls)`` for an agent whose capability
+    #: lists a builder's caller supplies: each builder ``(path, line, name)``
+    #: the arguments pass through, and the calls that supplied them, all
+    #: scope-relative (#1148). Another call of one of those builders constructs
+    #: another agent under this name.
+    supplied: dict[tuple[str, str], tuple[list[tuple[str, int, str]], list[str]]] = field(default_factory=dict)
 
     def gap(
         self,
@@ -812,6 +819,7 @@ def observe(found: _Discovered, *, max_python_files: int, census: bool) -> Obser
     result.sources = [{"type": s.type, "path": s.path} for s in sources]
     for source in sources:
         _observe_source(result, root, source)
+    _attach_call_sites(result)
     return result
 
 
@@ -1015,6 +1023,26 @@ def _read_by_scope(root: Path, target: Path) -> bool:
     )
 
 
+def _note_supplied(result: Observations, path: str, observation: Any) -> tuple[str, str]:
+    """The agent an observation constructs, ``(path, name)``, with the builders a caller's
+    arguments reach its construction through and the calls, when they do (#1148)."""
+
+    key = (path, observation.agent)
+    if observation.supplying_builders:
+        builders, calls = result.supplied.setdefault(key, ([], []))
+        builders.extend(item for item in observation.supplying_builders if item not in builders)
+        calls.extend(item for item in observation.supplying_calls if item not in calls)
+    return key
+
+
+def _attach_call_sites(result: Observations) -> None:
+    """A binding of an agent a builder's caller supplies is a binding of the agent that call builds (#1148)."""
+
+    for key, binding in result.bindings.items():
+        if key[:2] in result.supplied:
+            binding["call_sites"] = list(result.supplied[key[:2]][1])
+
+
 def _observe_source(result: Observations, root: Path, source: ToolSourceConfig) -> None:
     """Each reader's unlocated gaps cover its input file, not other sources.
 
@@ -1039,7 +1067,7 @@ def _observe_source(result: Observations, root: Path, source: ToolSourceConfig) 
     for item in loaded:
         for observation in item.binding_observations:
             path = _source_path(root, observation.source)
-            constructed.add((path, observation.agent))
+            constructed.add(_note_supplied(result, path, observation))
             if observation.handoff_issues:
                 guessed_handoffs.setdefault((path, observation.agent), {}).update(observation.handoff_issues)
             if observation.source_identity_fallback:
@@ -1566,6 +1594,7 @@ def _meaning(binding: dict[str, Any]) -> dict[str, Any]:
             "agent_source",
             "import_path",
             "construction_sites",
+            "call_sites",
             "reach",
             "effect_evidence",
             "object_evidence",
@@ -1890,11 +1919,7 @@ def compare(
                 "review_question": (
                     f"Resolve the named uncertainty before treating {key[1]}.{key[2]} as {candidate_change}."
                     if uncertainty
-                    else f"Should {key[1]} hold {key[2]} {_bound(after)} rather than {_bound(before)}?"
-                    if only_condition
-                    else f"Should {key[1]} have this {kind} binding to {key[2]}? Review what the tool object is and where it is built."
-                    if _noun(before, after) == "tool object"
-                    else f"Should {key[1]} have this {kind} binding to {key[2]}? Review the before/after signature and implementation locations."
+                    else _review_question(key, kind, before, after, base, head, only_condition=only_condition)
                 ),
             }
         )
@@ -2747,6 +2772,83 @@ def _raise_writes(
                 side.gap(message, source=source, agent=agent, tool=tool, doubts=(DOUBT_CONSTRUCTION,))
 
 
+def _review_question(
+    key: tuple[str, str, str],
+    kind: str,
+    before: dict[str, Any] | None,
+    after: dict[str, Any] | None,
+    base: Observations,
+    head: Observations,
+    *,
+    only_condition: bool,
+) -> str:
+    """A stated row's question, asked of the agent the calls that supplied its lists build (#1148)."""
+
+    agent = _built_by(key[1], before if after is None else after, base if after is None else head)
+    if only_condition:
+        return f"Should {agent} hold {key[2]} {_bound(after)} rather than {_bound(before)}?"
+    if _noun(before, after) == "tool object":
+        return f"Should {agent} have this {kind} binding to {key[2]}? Review what the tool object is and where it is built."
+    return f"Should {agent} have this {kind} binding to {key[2]}? Review the before/after signature and implementation locations."
+
+
+def _built_by(agent: str, binding: dict[str, Any] | None, side: Observations) -> str:
+    """``agent``, or the agent the calls that supplied its lists build, spelled from the repository root (#1148)."""
+
+    sites = (binding or {}).get("call_sites") or []
+    return built_by(agent, [_location(side.scope, site) or site for site in sites])
+
+
+def _outside_callers(side: Observations, scope: str, index: Callable[[], EvidenceIndex]) -> None:
+    """Name the calls of a builder outside the read scope, for an agent its caller supplies (#1148).
+
+    Each call of a builder whose parameters supply an agent's lists
+    constructs its own agent under the name the construction gives. The
+    reader follows the calls inside the read scope; one outside it builds an
+    agent of that name with lists the comparison never read, so a binding of
+    the one that was read is not a statement about every agent of the name.
+    When the scope is not the repository's root, the evidence search looks
+    for such a call in every product file outside it
+    (``application_evidence._CallerSearch``). One found, or a search that did not finish, is a caller
+    census the comparison did not establish: every row of the agent states
+    its change as read, about the call that supplied it, with the places as
+    a caveat (#1147).
+    """
+
+    if scope in {"", "."} or not side.supplied:
+        return
+    evidence = index()
+    sources = {item["path"]: item["type"] for item in side.sources}
+    for (source, agent), (builders, _calls) in sorted(side.supplied.items()):
+        found, incomplete = evidence.outside_callers(
+            [(f"{scope}/{path}", name) for path, _line, name in builders], scope
+        )
+        if not found and incomplete is None:
+            continue
+        spelled = " and ".join(f"`{name}` ({path}:{line})" for path, line, name in builders)
+        detail = []
+        if found:
+            detail.append(_places(found, scope))
+        if incomplete is not None:
+            # Spelled so that the cause's own words cannot change how the
+            # reason is classed (``application_caveats``).
+            detail.append(f"the search did not finish ({incomplete.replace(' could not be read', ' was not readable')})")
+        location = (side.agents.get((source, agent)) or {}).get("location")
+        lead = (
+            f"Google ADK agent {agent!r}"
+            if sources.get(source) == "google_adk"
+            else f"OpenAI Agents SDK agent {agent!r}" + (f" at {location}" if location else "")
+        )
+        message = (
+            f"{lead}: its constructor caller census is not established: a call of its "
+            f"builder{'s' if len(builders) > 1 else ''} {spelled} outside the read scope builds another "
+            f"agent named {agent!r}, which the comparison does not read: {'; '.join(detail)}."
+        )
+        bindings = [key[2] for key in side.bindings if key[:2] == (source, agent)]
+        for tool in [None, *bindings]:
+            side.gap(message, source=source, agent=agent, tool=tool, doubts=(DOUBT_CONSTRUCTION,))
+
+
 def _caveat_place(scope: str, place: str | None) -> str | None:
     """A caveat's place spelled from the repository root, with any ``..`` resolved."""
 
@@ -2788,6 +2890,8 @@ def _published_binding(binding: dict[str, Any] | None, scope: str) -> dict[str, 
         result["construction_sites"] = [
             _location(scope, site) for site in result["construction_sites"]
         ]
+    if "call_sites" in result:
+        result["call_sites"] = [_location(scope, site) for site in result["call_sites"]]
     if "target_source" in result:
         result["target_source"] = _location(scope, result["target_source"])
     if "object_evidence" in result and result["object_evidence"].get("agent_source"):
@@ -3252,6 +3356,10 @@ def _compare_scopes(
         # A doubt answered on either side stood in for the write question on both.
         _raise_writes(old, old_scope, old_root, base_index, touched_base | touched_head)
         _raise_writes(new, scope, new_root, head_index, touched_base | touched_head)
+        # A call of a builder outside the read scope builds another agent
+        # under the name its construction gives (#1148).
+        _outside_callers(old, old_scope, base_index)
+        _outside_callers(new, scope, head_index)
         moves = _align_exact_moves(workspace, base_commit, head_commit, old, new)
         target_moves = {m["base_source"]: m["head_source"] for m in moves}
         _unobserved_agent_gaps(
@@ -3466,6 +3574,7 @@ def _print_rows(payload: dict[str, Any], _one_line: Any) -> None:
                     f"  {side}: {_one_line(value.get('signature') or value['tool'])} at {_one_line(value.get('binding_location'))}"
                     + (f" (also listed at {_one_line(', '.join(also))})" if also else "")
                 )
+                _print_call_sites(value, _one_line)
                 if value.get("agent_settings"):
                     settings = value["agent_settings"]
                     typer.echo("    declared settings: " + ", ".join(f"{key}={item}" for key, item in settings.items()))
@@ -3506,6 +3615,14 @@ def _print_rows(payload: dict[str, Any], _one_line: Any) -> None:
     for side in ("base", "head"):
         for limit in payload[side]["limits"]:
             typer.echo(f"  {side} limit: {_one_line(limit)}")
+
+
+def _print_call_sites(value: dict[str, Any], _one_line: Any) -> None:
+    """The calls that built the agent a side is about, when a builder's caller supplies its lists (#1148)."""
+
+    sites = value.get("call_sites") or []
+    if sites:
+        typer.echo(f"    built by the call{'s' if len(sites) > 1 else ''} at {_one_line(', '.join(sites))}")
 
 
 def _print_caveats(row: dict[str, Any], _one_line: Any) -> None:

@@ -404,6 +404,12 @@ class Invocation:
     def locations(self) -> tuple[str, ...]:
         return (self.site.location, *(self.parent.locations if self.parent else ()))
 
+    @property
+    def builders(self) -> tuple[tuple[str, int, str], ...]:
+        """Each builder the arguments pass through, innermost first: ``(path, line, name)`` (#1148)."""
+        here = (self.module.ref, self.function.lineno, self.function.name)
+        return (here, *(self.parent.builders if self.parent else ()))
+
     def argument(
         self, parameter: ast.arg
     ) -> tuple[PythonModule, ast.expr, Invocation | None] | None:

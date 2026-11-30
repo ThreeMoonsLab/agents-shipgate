@@ -25,6 +25,7 @@ Also not read, and not tied to a row above: 17 limits on build_decision_agent@ap
 Detail:
 NOT_ESTABLISHED  Finance_Agent → load_and_validate
   before: load_and_validate() -> dict at app/Agent/financeAgent.py:91 (also listed at app/Agent/financeAgent.py:128, app/Agent/pipeline.py:111, app/Agent/validated_pipeline.py:125)
+    built by the calls at app/Agent/financeAgent.py:128, app/Agent/pipeline.py:111, app/Agent/validated_pipeline.py:125
     implementation: app/tools/FinanceAgent/tools.py:48 (d9a88e789d41)
     imported: app/Agent/financeAgent.py:110 → app/tools/FinanceAgent/tools.py:48
     effect: write (provisional: unknown effect)
@@ -33,6 +34,7 @@ NOT_ESTABLISHED  Finance_Agent → load_and_validate
     reach limit: app/tools/FinanceAgent/finance_data.py:51 calls _fetch, more than 3 helper calls from the tool; not read
     reach limit: and 78 more
   after: load_and_validate() -> dict at app/Agent/financeAgent.py:92 (also listed at app/Agent/financeAgent.py:133, app/Agent/pipeline.py:111, app/Agent/validated_pipeline.py:125)
+    built by the calls at app/Agent/financeAgent.py:133, app/Agent/pipeline.py:111, app/Agent/validated_pipeline.py:125
     implementation: app/tools/FinanceAgent/tools.py:74 (6020204afe40)
     imported: app/Agent/financeAgent.py:111 → app/tools/FinanceAgent/tools.py:74
     effect: write (provisional: unknown effect)

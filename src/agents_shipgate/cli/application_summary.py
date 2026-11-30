@@ -438,6 +438,38 @@ def _reach_question(agent: str, tool: str, fact: dict[str, Any]) -> str:
     )
 
 
+def built_by(agent: str, sites: list[str] | tuple[str, ...]) -> str:
+    """``agent``, named as the agent the calls at ``sites`` build, when a builder's caller supplies its lists (#1148).
+
+    Another call of the builder builds another agent of the same name, so a
+    statement about this one is about the agent those calls build.
+    """
+
+    if not sites:
+        return agent
+    return f"{agent}, as built by the call{'s' if len(sites) > 1 else ''} at {', '.join(sites)},"
+
+
+def _call_sites(row: dict[str, Any]) -> tuple[str, ...]:
+    """The calls that built the agent a row is about: the base's for a removal, else the head's."""
+
+    removal = "removed" in {row["change"], row.get("candidate_change")}
+    side = row["before"] if removal or row["after"] is None else row["after"]
+    return tuple((side or {}).get("call_sites") or ())
+
+
+def _built_questions(agent: str, entries: list[dict[str, Any]], rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """:func:`_questions`, each asked of the agent the calls that built it build (#1148)."""
+
+    groups: dict[tuple[str, ...], list[dict[str, Any]]] = {}
+    for entry in entries:
+        groups.setdefault(_call_sites(rows[entry["row"]]), []).append(entry)
+    questions: list[dict[str, Any]] = []
+    for sites, group in groups.items():
+        questions.extend(_questions(built_by(agent, sites), group))
+    return questions
+
+
 def _questions(agent: str, entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Questions specific to what changed, each naming the rows it asks about."""
 
@@ -742,7 +774,7 @@ def build_summary(payload: dict[str, Any]) -> dict[str, Any]:
             "tools": entries,
             "causes": own,
             "caveats": noted_here,
-            "questions": _questions(name, entries),
+            "questions": _built_questions(name, entries, rows),
         }
         if limits:
             finding["agent_limits"] = {

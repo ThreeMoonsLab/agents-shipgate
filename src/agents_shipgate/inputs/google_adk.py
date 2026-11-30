@@ -946,6 +946,10 @@ class _AdkAgentBinding:
     recording: list[tuple[str, str | None]] | None = field(default=None, repr=False)
     #: ``tool_name -> lines`` of the constructions that list it (#872).
     tool_sites: dict[str, list[str]] = field(default_factory=dict)
+    #: The builders whose parameters supply its lists, and the calls that
+    #: did, when a builder's caller supplies them (#1148).
+    supplying_builders: list[tuple[str, int, str]] = field(default_factory=list)
+    supplying_calls: list[str] = field(default_factory=list)
     handoffs_complete: bool = True
     handoff_sites: dict[str, list[str]] = field(default_factory=dict)
     #: What each tool is bound under, when only under a condition (#909).
@@ -1202,8 +1206,8 @@ class _PythonAdkExtractor:
             )
         ]
         for target_name, call, context in construction_sites:
-            self._invocation = context.invocation
             agent_name = _kwarg_string(call, "name") or target_name or "adk_agent"
+            self._enter_construction(agent_name, call, context.invocation)
             if self._invocation is not None and target_name is None and _kwarg_string(call, "name") is None:
                 binding = self._binding_for(agent_name, call)
                 message = (
@@ -1930,6 +1934,25 @@ class _PythonAdkExtractor:
         ]
         return sorted({node.lineno for node in found if hasattr(node, "lineno")}) if len(found) > 1 else []
 
+    def _enter_construction(self, agent_name: str, call: ast.Call, invocation: Invocation | None) -> None:
+        """Read the construction ``call`` next, under ``invocation``, its caller's arguments.
+
+        The builders those arguments reach it through, and the calls, are
+        recorded for its agent (#1148): every other call of those builders
+        constructs another agent under this name.
+        """
+
+        self._invocation = invocation
+        if self._invocation is None:
+            return
+        supplied = self._binding_for(agent_name, call)
+        supplied.supplying_builders.extend(
+            builder for builder in self._invocation.builders if builder not in supplied.supplying_builders
+        )
+        supplied.supplying_calls.extend(
+            location for location in self._invocation.locations if location not in supplied.supplying_calls
+        )
+
     def _binding_for(self, agent_name: str, call: ast.Call) -> _AdkAgentBinding:
         binding = self.agent_bindings.get(agent_name)
         if binding is None:
@@ -1976,6 +1999,8 @@ class _PythonAdkExtractor:
                 issues=list(binding.issues),
                 constructor_issues=dict(binding.constructor_issues),
                 constructor_rebinds_any=None in binding.constructor_rebinds,
+                supplying_builders=list(binding.supplying_builders),
+                supplying_calls=list(binding.supplying_calls),
             )
             for binding in self.agent_bindings.values()
             if binding.tool_names or binding.issues or binding.handoff_sites or binding.objects
