@@ -1070,6 +1070,19 @@ _UNRESOLVED = {
     "parameter": "from svc import app, other\n\n\ndef patch(mod):\n    mod.x = app.support_agent\n\n\npatch(other)\n",
     "unknown-lookup": "import sys\n\nfrom svc import app\n\nsetattr(sys.modules[NAME], 'x', app.support_agent)\n",
     "exec-string": "from svc import app, other\n\nexec('other.x = app.support_agent')\n",
+    # Round 8: every other way to reach exec, and a module replaced in sys.modules.
+    "exec-imported-alias": "from builtins import exec as run\n\nrun('from svc import app, other; other.x = app.support_agent')\n",
+    "exec-getattr": "import builtins\n\ngetattr(builtins, 'exec')('from svc import app, other; other.x = app.support_agent')\n",
+    "exec-dunder-builtins": "__builtins__['exec']('from svc import app, other; other.x = app.support_agent')\n",
+    "exec-name-alias": "e = exec\ne('from svc import app, other; other.x = app.support_agent')\n",
+    "module-type-proxy": (
+        "import sys\nimport types\n\nfrom svc import app\n\nm = types.ModuleType('svc.other')\n"
+        "sys.modules['svc.other'] = m\nm.x = app.support_agent\n"
+    ),
+    "sys-modules-replaced": (
+        "import sys\n\nfrom svc import app\n\n\nclass Proxy:\n    x = app.support_agent\n\n\n"
+        "sys.modules['svc.other'] = Proxy()\n"
+    ),
     "computed-setattr-parameter": (
         "from svc import app, other\n\n\ndef patch(mod, name, value):\n    setattr(mod, name, value)\n\n\n"
         "patch(other, 'x', app.support_agent)\n"
@@ -1111,6 +1124,15 @@ def test_a_receiver_is_resolved_to_modules_or_taken_for_any_module():
     # module; `self` itself and a plain object are not. A computed name on
     # such a receiver may be any name.
     assert index.external_bindings["*"] == {"p", "q", "r", "t", None}
+    # A module built with types.ModuleType is a module, not a plain value; a
+    # sys.modules entry stored replaces every name of that module.
+    proxy = _index({
+        "svc/__init__.py": "",
+        "svc/other.py": "x = 1\n",
+        "g.py": "import sys\nimport types\n\nm = types.ModuleType('anything')\nm.v = 1\nsys.modules['svc.other'] = m\n",
+    })
+    assert proxy.external_bindings["*"] == {"v"}
+    assert proxy.external_bindings["svc/other.py"] == {None}
 
 
 def test_an_import_rebound_in_the_importing_module_sets_nothing_aside(repo):

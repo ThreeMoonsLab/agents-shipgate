@@ -915,6 +915,8 @@ class _ModuleScan:
         name = func.id if isinstance(func, ast.Name) else func.attr if isinstance(func, ast.Attribute) else ""
         if _root_name(func) in self.framework or name.endswith("Agent") or not name[:1].isupper():
             return False  # A framework call, an agent class, or a function that may return an agent.
+        if name == "ModuleType":
+            return False  # ``types.ModuleType(…)`` builds a module (#1250 review).
         # A class this module defines is plain only if no base is an agent
         # class; one imported is taken by its name.
         return name in self.plain_classes or name not in self.classes
@@ -932,6 +934,10 @@ class _ModuleScan:
             if isinstance(target, ast.Name)
         }
         self._bind_module_aliases()
+        if any(self._reaches_exec(node) for node in ast.walk(self.tree)):
+            # Code run from a string may bind any name in any module
+            # (``exec("other.x = app.support_agent")``; #1250 review).
+            self.module_writes.append((None, None))
         self._local_exports()
         classes = self._enclosing_classes()
         for node in ast.walk(self.tree):
@@ -1129,6 +1135,7 @@ class _ModuleScan:
     def _subscript_target(self, statement: ast.stmt, target: ast.Subscript, classes: dict[int, str], verb: str) -> None:
         holder = target.value
         if self._is_sys(holder, "modules"):
+            self._replaced_module(target.slice)
             if not _own_or_foreign_key(target.slice):
                 self._add("import_table", statement, f"{verb} {_short(target)}")
         elif self._is_sys(holder, "path"):
@@ -1154,10 +1161,6 @@ class _ModuleScan:
             # ``importlib.import_module("main")`` imports ``main`` as an
             # import statement does (#1147 review).
             self.import_names.append(loaded)
-        if _root_name(func) in {"exec", "eval"} or (isinstance(func, ast.Attribute) and func.attr in {"exec", "eval"} and _root_name(func) in self.builtins_names):
-            # Code run from a string may bind any name in any module
-            # (``exec("other.x = app.support_agent")``; #1250 review).
-            self.module_writes.append((None, None))
         if isinstance(func, ast.Name) and func.id in {"setattr", "delattr"} and node.args:
             self._setattr_call(node, classes)
             return
@@ -1201,6 +1204,7 @@ class _ModuleScan:
                 self._add("framework_name", node, f"calls {_short(node)}")
         if any(self._is_sys(holder, attr) for attr in ("modules", "meta_path", "path_hooks")) and func.attr in _TABLE_MUTATORS:
             key = node.args[0] if node.args else None
+            self._replaced_modules(holder, node)
             if not (self._is_sys(holder, "modules") and key is not None and _own_or_foreign_key(key)):
                 self._add("import_table", node, f"calls {_short(node)}")
         elif self._is_sys(holder, "path") and func.attr in _MUTATORS:
@@ -1283,6 +1287,45 @@ class _ModuleScan:
             # A computed name (``setattr(mod, name, …)`` on a parameter) may
             # be any name in any module: fail closed, whatever it costs.
             self.module_writes.append((None, name))
+
+    def _reaches_exec(self, node: ast.AST) -> bool:
+        """Whether ``node`` may reach ``exec`` or ``eval``: any load of either name (``e = exec``
+        too), an import of them from ``builtins``, ``builtins.exec``, or ``getattr`` or a
+        subscript on ``builtins`` or ``__builtins__`` (#1250 review)."""
+
+        builtins = {*self.builtins_names, "__builtins__"}
+        if isinstance(node, ast.Name):
+            return node.id in {"exec", "eval"} and isinstance(node.ctx, ast.Load)
+        if isinstance(node, ast.ImportFrom):
+            return node.module == "builtins" and any(alias.name in {"exec", "eval", "*"} for alias in node.names)
+        if isinstance(node, ast.Attribute):
+            return node.attr in {"exec", "eval"} and isinstance(node.value, ast.Name) and node.value.id in builtins
+        if isinstance(node, ast.Subscript):
+            return isinstance(node.value, ast.Name) and node.value.id in builtins
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "getattr" and node.args:
+            return isinstance(node.args[0], ast.Name) and node.args[0].id in builtins
+        return False
+
+    def _replaced_module(self, key: ast.expr | None) -> None:
+        """A ``sys.modules`` entry stored (``sys.modules["svc.other"] = proxy``): every name of
+        that module may now be another's; a computed key may be any module (#1250 review)."""
+
+        if isinstance(key, ast.Name) and key.id == "__name__":
+            self.module_writes.append((self.path.removesuffix(".py").removesuffix("/__init__").replace("/", "."), None))
+        elif isinstance(key, ast.Constant) and isinstance(key.value, str):
+            self.module_writes.append((key.value, None))
+        else:
+            self.module_writes.append((None, None))
+
+    def _replaced_modules(self, holder: ast.expr, node: ast.Call) -> None:
+        """``sys.modules.update({…})``, ``.setdefault("a", …)``, ``.pop("a")``: each entry it may store."""
+
+        if not self._is_sys(holder, "modules"):
+            return
+        key = node.args[0] if node.args else None
+        stored = key.keys if isinstance(key, ast.Dict) else [key]
+        for each in stored if not node.keywords else [None]:
+            self._replaced_module(each)
 
     def _modules_of(self, receiver: ast.expr) -> list[str]:
         """The dotted modules ``receiver`` may name: a name bound to a module by an import or an
