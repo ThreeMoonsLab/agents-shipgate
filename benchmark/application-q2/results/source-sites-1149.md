@@ -141,7 +141,7 @@ counts are a floor.
 
 | Case | Id | Agent | Change | Class | Where (pin) |
 | --- | --- | --- | --- | --- | --- |
-| FEDOT.MAS#30 | — | — | None found. The ADK construction moves into `backends/adk/builder.py`. The `McpToolset` per configured tool, the `sub_agents` children, the routing `coord.sub_agents = workers` and the `exit_loop` injection read the same on both sides, as do the debugger's `FunctionTool(func=f)` tools. The frozen Q0 judgment (yes) is not revisited here. | — | `packages/fedotmas/src/fedotmas/backends/adk/builder.py` (head) |
+| FEDOT.MAS#30 | — | — | None found before review; the review found F30-1 (below). The ADK construction moves into `backends/adk/builder.py`. The `McpToolset` per configured tool, the `sub_agents` children, the routing `coord.sub_agents = workers` and the `exit_loop` injection read the same on both sides. | — | `packages/fedotmas/src/fedotmas/backends/adk/builder.py` (head) |
 | FEDOT.MAS#36 | F36-1 | every generated agent that lists `web-scraping` | that server's tools are renamed `web_scraping_<name>` | d [b] | `mcp-servers/web-scraping/pyproject.toml:28`, `packages/fedotmas/src/fedotmas/mcp/registry.py:69` (head) |
 | FEDOT.MAS#38 | F38-1 | the routing coordinator (`config.coordinator.name`) | receives its workers at construction as `single_turn` sub-agents, which ADK registers as call-and-return tools; membership unchanged | b [c] | `packages/fedotmas/src/fedotmas/mas/builder.py:48` (head) |
 | FEDOT.MAS#42 | F42-1 | agents generated from the MCP registry | no longer receive an undescribed MCP server that does not answer | d | `packages/fedotmas/src/fedotmas/core/base.py:107` (head) |
@@ -185,7 +185,7 @@ Changes the inventory does not count:
 - The callees `crear_pedido_impl` (pastoriza#66) and `_rich_allele_search` (agr_ai_curation#858) change, but their tools' own code does not.
 - In llm-agent-for-ai-studio#20 and #23, the generated agent's tool descriptors (`web_search`, `code_interpreter`) configure the user's Responses API agent. That agent is not an SDK or ADK construction.
 
-That gives 50 binding changes in 17 of the 18, and none found in FEDOT.MAS#30.
+Before scoring, that gave 50 binding changes in 17 of the 18, and none in FEDOT.MAS#30. The additions below take the inventory to 64.
 
 | Class | Changes | Cases |
 | --- | ---: | ---: |
@@ -195,16 +195,37 @@ That gives 50 binding changes in 17 of the 18, and none found in FEDOT.MAS#30.
 | d, elsewhere | 7 | 4 |
 
 **Added after scoring.** Four true statements on agr_ai_curation#860 state
-binding changes that the by-category inventory missed. The scorer confirmed
-each at the pins and adds them here. The counts above, and every coverage
-figure computed from the pre-scoring inventory, leave them out.
+binding changes the by-category inventory missed. The scorer confirmed each
+at the pins and adds them here.
 
 | Case | Id | Agent | Change | Class | Where (pin) |
 | --- | --- | --- | --- | --- | --- |
 | agr_ai_curation#860 | A860-5 | package agents listing `get_agent_contract` (e.g. `packages/alliance/agents/agm/agent.yaml:30`) | `get_agent_contract`'s code changes | a | `backend/src/lib/openai_agents/tools/agent_contract.py:32` (head) |
 | agr_ai_curation#860 | A860-6 | package agents listing `agr_curation_query` | `agr_curation_query`'s code changes | a | `packages/alliance/python/src/agr_ai_curation_alliance/tools/agr_curation.py:1600` (head) |
-| agr_ai_curation#860 | A860-7 | custom agents that inherited the registered tool at the base | `search_domain_field_terms`'s code changes | a | `agr_curation.py:4590`, `packages/alliance/tools/bindings.yaml:612` (head) |
-| agr_ai_curation#860 | A860-8 | likewise | `inspect_ontology_term`'s code changes | a | `agr_curation.py:4939`, `bindings.yaml:669` (head) |
+| agr_ai_curation#860 | A860-7 | `disease_extractor`, `gene_expression`, `phenotype_extractor` (base) | `search_domain_field_terms`'s code changes | a | `agr_curation.py:4590` (head); `packages/alliance/agents/disease_extractor/agent.yaml:61`, `gene_expression/agent.yaml:53`, `phenotype_extractor/agent.yaml:59` (base) |
+| agr_ai_curation#860 | A860-8 | the same three (base) | `inspect_ontology_term`'s code changes | a | `agr_curation.py:4939` (head); `disease_extractor/agent.yaml:62`, `gene_expression/agent.yaml:54`, `phenotype_extractor/agent.yaml:60` (base) |
+
+**Added after review.** The independent review of #1248 found ten binding
+changes the inventory missed. No statement found them. The scorer confirmed
+each at the pins.
+
+| Case | Id | Agent | Change | Class | Where (pin) |
+| --- | --- | --- | --- | --- | --- |
+| FEDOT.MAS#30 | F30-1 | `debugger` | `fix_instruction`'s code changes: `tool_context: ToolContext` → `tool_context: Any`. It is bound on both sides: at the base by `control/_controller.py:281-285`, at the head by `backends/adk/runner.py:176-180` through `backends/adk/builder.py:123` | a | `packages/fedotmas/src/fedotmas/control/fixes/_fix_instruction.py:18` (head) |
+| agr_ai_curation#860 | A860-9 to A860-11 | `disease_extractor` | removes `search_domain_field_terms`, `inspect_ontology_term`, `resolve_domain_field_term` | d | `packages/alliance/agents/disease_extractor/agent.yaml:61-63` (base) |
+| agr_ai_curation#860 | A860-12 to A860-14 | `gene_expression` | removes the same three | d | `packages/alliance/agents/gene_expression/agent.yaml:53-55` (base) |
+| agr_ai_curation#860 | A860-15 to A860-17 | `phenotype_extractor` | removes the same three | d | `packages/alliance/agents/phenotype_extractor/agent.yaml:59-61` (base) |
+
+With F30-1, every one of the 18 has a binding change, which matches its
+frozen Q0 judgment. The corrected inventory has 60 changes: the 50 above,
+plus ten added after review. The four added after scoring bring it to 64.
+
+| Class | Corrected (60) | With the four added after scoring (64) |
+| --- | ---: | ---: |
+| a, a tool body | 17 | 21 |
+| b, a list or call-argument element | 21 | 21 |
+| c, a comprehension, loop, condition or in-place edit | 6 | 6 |
+| d, elsewhere | 16 | 16 |
 
 ## The B prototype
 
@@ -227,8 +248,8 @@ constructors' lists that was not read. The statement rules are the six in
 the script's docstring. They were written, and the script committed, before
 any statement was scored.
 
-The docstring under-describes three things the scored code also does. All
-three are in the committed probe, which is what was scored:
+The scored commit's docstring under-describes three things its code also
+did. The revision below adds them to the docstring:
 
 - Rule 4 also treats an element as present on the other side when it
   resolves to a repository function of the same name.
@@ -262,6 +283,14 @@ to it. It is **true** when all of these hold at the pins:
    changed tool on at least one side. A caveat under `not_read` does not make
    a statement true when this change did not happen.
 
+"The function's own code" is read as the frozen Definitions read it: what
+a row's implementation digest covers. The digest keeps decorators and
+defaults and drops the docstring (`src/agents_shipgate/cli/application_diff.py:264-281`).
+The first scoring read nine statements behaviourally instead: eight
+decorator-only `name_override` changes scored false, and a docstring-only
+change scored true. The review corrected this. Both readings are in
+[b-statements-1149.md](b-statements-1149.md), and the frozen one is primary.
+
 Otherwise the statement is **false**. Every statement on a member whose
 frozen Q0 judgment is no is false, because that judgment says the pull
 request makes no binding change in application code. Withheld entries are
@@ -282,8 +311,7 @@ statement on any of the 49" counts every statement of every member.
 ### Run
 
 The scored output comes from the probe as committed before scoring
-(`10787953cf`). The probe file has not changed since, so no revision was made
-after scoring. The run read the 49 pinned comparisons of
+(`10787953cf`). The run read the 49 pinned comparisons of
 [development.json](../development.json) from local clones, on CPython 3.12.13:
 
 ```sh
@@ -299,73 +327,116 @@ the committed probe with three and two workers. The output is committed as
 [`b-statements-1149.output.json`](b-statements-1149.output.json), SHA-256
 `a7d8fdbe51e4df26c92e71b458b495bf7bc51b230dc148d45a46f5082297b199`.
 
+**Revision after scoring (one, after review).** The review found two inputs
+the probe could fail to read without saying so:
+
+- `Side.grep` ignored `git grep`'s exit code. Any code other than 0 (matches)
+  or 1 (no match) is now recorded as unread, and the member becomes `partial`.
+- The caller list was cut at 25 with no record. The cut is now recorded as
+  not read, beside the statement it limits.
+
+The docstring also gains the three behaviours listed above. A test covers each
+of the two fixes. All 49 were rerun with the revised probe, twice, with three
+and two workers. Both runs are byte-identical to the committed output: SHA
+`a7d8fdbe…b199`, unchanged. Neither path fired on the development set, so no
+statement changes.
+
 This was not a blind trial. The probe was built on the development set the
 rule is applied to. While building it, the author read the issue's shape
 table and the representative changes above. The author also ran the probe on
 three members outside the 18 (`jpka_attest-3`, `Tiendat2703_MIS_TALENT-7`,
 `cuppibla_adk_tutorial-7`) to debug import resolution. One 49-member run, made
-to time the probe, showed only per-member counts. No statement was read or
-scored before the probe and the scoring standard were committed. The inventory
-of the 18 was committed before any statement was read.
+to time the probe, showed only per-member counts. All of this happened
+before the inventory existed. No statement was read or scored before the probe
+and the scoring standard were committed. The inventory of the 18 was committed
+before any statement was read.
 
 ## Scores
 
 Every statement is scored in [b-statements-1149.md](b-statements-1149.md),
 with the source it rests on. That file has one scorer, scorer 1 (agent), and
-an empty scorer 2 column.
+an empty scorer 2 column. The review of #1248 changed ten verdicts, each
+marked there "Rescored after review":
+
+- eight O.R.I.O.N#126 decorator-only statements, false to true;
+- xju2_hepagent-74#8, true to false (docstring only);
+- FEDOT.MAS#38#1, false to true.
+
+| | Frozen Definitions | Behavioural reading |
+| --- | ---: | ---: |
+| Statements on the 49 | 146 | 146 |
+| True | 105 | 98 |
+| False | 41 | 48 |
+| Members with a false statement | 9 (5 in the 18) | 8 (5 in the 18) |
+| Statements on the 12 members that are not relevant | 0 | 0 |
+
+Scoring FEDOT.MAS#38#1 by agent membership instead (see its row) adds one
+false statement, which gives 104 true and 42 false. One element was withheld,
+skye-next#17's `send_message`; a withheld element is not a statement.
+
+Coverage of the 18 is the same under both readings:
 
 | | Count |
 | --- | ---: |
-| Statements on the 49 | 146 |
-| True | 97 |
-| False | 49 |
-| Members with a false statement | 9 (6 of them in the 18) |
-| Statements on the 12 members that are not relevant | 0 |
-| Withheld elements (not statements) | 1, skye-next#17's `send_message` |
-| Members of the 18 with a true statement of an inventory change | 6 (7 with A860-5 to A860-8) |
-| Members of the 18 with every inventory change stated | 5 |
-| Pre-scoring inventory changes stated | 20 of 50 (24 of 54 with the additions) |
-| Omissions (pre-scoring inventory changes no true statement states) | 30 |
+| Members of the 18 with a true statement of an inventory change | 7 (8 with A860-5 to A860-8) |
+| Members of the 18 with every inventory change stated | 6 |
+| Inventory changes stated | 21 of the corrected 60 (25 of 64) |
+| Omissions | 39 |
 
-The six are pastoriza#66, pastoriza#69, starchatter-telegram#4,
-llm-agent-for-ai-studio#19 and #20, and Vesta#58, with agr_ai_curation#860 as
-the seventh. Five of them have every inventory change stated; Vesta#58 is the
-exception, since its new `SecretaryAgent`'s tools come through a registry dict
-the probe does not read.
+The seven are:
 
-Coverage by location class, over the pre-scoring inventory:
+- pastoriza#66 and #69;
+- starchatter-telegram#4;
+- llm-agent-for-ai-studio#19 and #20;
+- Vesta#58;
+- FEDOT.MAS#38.
+
+agr_ai_curation#860 is the eighth. Six of the seven have every inventory change
+stated. Vesta#58 is the exception, because its new `SecretaryAgent`'s tools
+come through a registry dict the probe does not read.
+
+Coverage by class, over the corrected 60:
 
 | Class | Changes | Stated |
 | --- | ---: | ---: |
-| a, a tool body | 16 | 8 |
-| b, a list or call-argument element | 21 | 11 |
+| a, a tool body | 17 | 8 |
+| b, a list or call-argument element | 21 | 12 |
 | c, a comprehension, loop, condition or in-place edit | 6 | 1 |
-| d, elsewhere | 7 | 0 |
+| d, elsewhere | 16 | 0 |
 
-Why the 49 false statements are false:
+Why the 41 false statements are false, under the frozen Definitions:
 
 | Cause | False | Where |
 | --- | ---: | --- |
-| The agent's construction moved between the pins, so no constructor of the same identity was read on the other side, and every tool on the list is stated as removed on one side and added on the other | 31 | llm-agent-for-ai-studio#23 (18), #19 (10), cinescout-ai#9, FEDOT.MAS#30, FEDOT.MAS#38 |
-| A decorator gains a `name_override` equal to the name the tool already had | 8 | O.R.I.O.N#126 |
+| The agent's construction moved between the pins, so no constructor of the same identity was read on the other side, and every tool on the list is stated as removed on one side and added on the other | 30 | llm-agent-for-ai-studio#23 (18), #19 (10), cinescout-ai#9, FEDOT.MAS#30 |
 | A `SequentialAgent` becomes a `Workflow` graph with the same five specialists | 5 | cinescout-ai#9 |
 | A decorated function that no agent binds at either pin | 4 | MIS_TALENT#8 (2), O.R.I.O.N#126, agr_ai_curation#860 |
 | The loop variable of a filter that only narrows existing tools | 1 | agr_ai_curation#842 |
+| Only the docstring changes, which the digest leaves out | 1 | hepagent#74 |
 
-The eight `name_override` statements are false under the README's Definitions,
-which count the function's own code. They would be true if any change to the
-decorator's text counted. The decision below does not depend on that reading:
-the first row alone gives 31 false statements.
+The behavioural reading adds the eight `name_override` statements and drops
+the docstring one. That gives 48 false statements.
 
 Most of the false statements have one thing in common: no constructor of
 the same identity was read on the other side. The statement says so ("no
 constructor of this identity was read"), and it still states an element of a
-list that did not change. 53 statements carry that note. 36 are false: every
+list that did not change. 53 statements carry that note. 35 are false: every
 statement whose construction moved, and the five for the container whose kind
-changed. 17 are true. Nine of those are on agents that are new at the head
-(MIS_TALENT#5, #6 and #8, and siada-cli#6's `MemoryReviewAgent`), and eight
-are llm-agent-for-ai-studio#19 tools that really were added or removed. B
-cannot tell a refactor from a new agent.
+changed. 18 are true:
+
+- nine on agents that are new at the head (MIS_TALENT#5, #6 and #8, and
+  siada-cli#6's `MemoryReviewAgent`);
+- eight llm-agent-for-ai-studio#19 tools that really were added or removed;
+- FEDOT.MAS#38#1.
+
+B cannot tell a refactor from a new agent.
+
+Two verdicts rest on framework behaviour read from the repositories' own code
+comments, not checked against an installed ADK:
+
+- `Workflow` holds its nodes as the pipeline's agents (cinescout-ai#9).
+- `single_turn` children become call-and-return tools when passed at
+  construction (FEDOT.MAS#38).
 
 ## Decision
 
@@ -376,10 +447,20 @@ the 18, and makes no false statement on any of the 49. Otherwise continue
 
 | Condition | Required | Measured | Met |
 | --- | --- | --- | --- |
-| The 18 with a true statement of an inventory change | at least 9 | 6 (7 with the post-scoring additions) | no |
-| False statements on the 49 | 0 | 49, in 9 members | no |
+| The 18 with a true statement of an inventory change | at least 9 | 7 (8 with the post-scoring additions) | no |
+| False statements on the 49 | 0 | 41 under the frozen Definitions (48 under the behavioural reading), in 9 members | no |
 
-**Decision: continue #874 alone.** Both conditions fail. Either failure
-alone settles it. One scorer applied the rule mechanically, on the
-development set the probe was built against. No probe revision was made after
-scoring.
+**Decision: continue #874 alone.** The decision rests on both conditions
+failing.
+
+Condition 1 is close to its threshold: 7, or 8, against 9. It also depends on
+the inventory and on judgement calls, such as FEDOT.MAS#38#1.
+
+Condition 2 is the robust one. 28 of the false statements cannot be
+disputed: llm-agent-for-ai-studio#23's 18 and #19's 10. Each states a tool
+removed and added again on an agent that holds it on both sides, because the
+construction moved. Every reading tried leaves at least those 28.
+
+One scorer applied the rule mechanically, on the development set the probe
+was built against. The holdout was not opened. The probe's one revision
+after scoring left its output byte-identical.
