@@ -48,6 +48,12 @@ from agents_shipgate.cli.application_caveats import (
     only_caveats,
     reason_class,
 )
+from agents_shipgate.cli.application_diff import (
+    Observations,
+    _caveat_place,
+    _comparison_status,
+    compare,
+)
 from agents_shipgate.cli.application_summary import build_summary, summary_lines
 from agents_shipgate.cli.main import app
 from agents_shipgate.core.domain import (
@@ -139,10 +145,84 @@ def test_a_caller_marker_withholds_while_d2_is_open(marker):
 
 
 def test_a_dynamic_list_is_unread_unless_only_a_returned_handle_is_not_read():
-    caller = "agent 'a' uses a dynamic tools expression; its graph is incomplete. Not read: the caller's returned agent handle may change it"
+    # MIS_TALENT#7's Finance_Agent, as the reader writes it.
+    caller = (
+        "OpenAI Agents SDK agent 'Finance_Agent' at app/Agent/financeAgent.py:67 uses a dynamic tools expression; "
+        "its binding graph is incomplete. Not read: the caller's returned agent handle may change its capability "
+        "list (app/Agent/financeAgent.py:75)."
+    )
+    two_handles = caller.replace(
+        " (app/Agent/financeAgent.py:75).",
+        " (a.py:1); the caller's returned agent handle may change its capability list (a.py:2).",
+    )
     unread = "agent 'a' uses a dynamic tools expression; its graph is incomplete. Not read: `tools` comes from a caller"
     assert reason_class(caller) == CALLER
+    assert reason_class(two_handles) == CALLER
     assert reason_class(unread) == UNREAD
+    # A dynamic list that names nothing it did not read is not read.
+    assert reason_class("agent 'a' uses a dynamic tools expression; the constructor identity is not established: x") == UNREAD
+
+
+@pytest.mark.parametrize(
+    "reason",
+    [
+        # xju2/hepagent#72/#74's shape, the factory callable's census in the tail.
+        "OpenAI Agents SDK agent 'a' at app.py:5 has a tools list it reads only in part; its binding graph is "
+        "incomplete. Not read: the factory callable is not established: 'make_tools' (tools.py:10) may be reached "
+        "through dynamic import machinery at loader.py:1 (app.py:5).",
+        # carlospolop/chack-agent#25's MCP servers.
+        "OpenAI Agents SDK agent 'a' at app.py:5 has MCP servers it reads only in part. Not read: the constructor "
+        "identity is not established: x (app.py:6).",
+        # The Google ADK sub-agent list (FEDOT.MAS#38/#42, tuatha#1, adk_tutorial#7, Vesta#53/#58/#70).
+        "Google ADK agent 'a' has sub-agents that were not statically named. Not read: the constructor caller "
+        "census is not established: y (app.py:7).",
+        # A returned agent handle beside another unread part.
+        "OpenAI Agents SDK agent 'a' at app.py:3 uses a dynamic tools expression; its binding graph is incomplete. "
+        "Not read: the caller's returned agent handle may change its capability list (app.py:9); `TOOLS` may be "
+        "changed in place (app.py:4).",
+    ],
+    ids=["tools-list-in-part", "mcp-servers-in-part", "adk-sub-agents", "handle-and-more"],
+)
+def test_a_reason_naming_what_it_did_not_read_is_not_read_whatever_its_tail_says(reason):
+    """#1147 review: a whole-program marker inside a ``Not read:`` tail never states a change.
+
+    The issue's reference classifier reads these by their markers and classes
+    the first three as whole-program doubts.
+    """
+
+    assert reason_class(reason) == UNREAD
+    assert reason_class(reason, frozenset({DOUBT_IMPORT_SEARCH})) == UNREAD
+    assert not only_caveats([reason])
+
+
+def test_a_tool_object_or_factory_value_read_in_part_is_not_read_whatever_it_names():
+    factory = (
+        "A factory call that makes lookup gives it a value this read cannot name (the constructor identity is not "
+        "established: x), which its closure holds; whether that value changed is not established."
+    )
+    tool_object = (
+        "What search is bound to is read only in part: the constructor caller census is not established: y. "
+        "Whether it changed is not established."
+    )
+    assert reason_class(factory) == UNREAD
+    assert reason_class(tool_object) == UNREAD
+
+
+def test_a_kind_cannot_promote_a_reason_another_recording_left_unclassified():
+    """#1147 review: a reason recorded once without a kind stays unclassified wherever else it carries one."""
+
+    reason = (
+        "OpenAI Agents SDK agent 'a' at app.py:3 binds 'f' (tools.py:1), but x; the definition read for it is not "
+        "established as the one bound."
+    )
+    side = Observations(scope=".")
+    side.gap(reason, source="app.py", agent="a")
+    side.gap(reason, source="app.py", agent="a", tool="f", doubts=(DOUBT_IMPORT_SEARCH,))
+    assert reason_class(reason, side.reason_doubts(("app.py", "a", "f"))[reason]) == UNREAD
+    # Recorded only with the kind, the kind decides, as #1146's tags say.
+    tagged = Observations(scope=".")
+    tagged.gap(reason, source="app.py", agent="a", tool="f", doubts=(DOUBT_IMPORT_SEARCH,))
+    assert reason_class(reason, tagged.reason_doubts(("app.py", "a", "f"))[reason]) == ELSEWHERE
 
 
 def test_an_unknown_reason_never_states_a_change():
@@ -800,3 +880,183 @@ def test_an_agent_level_spelling_of_a_caveat_is_the_same_cause():
     [cause] = summary["caveats"]
     assert (cause["rows"], cause["reasons"]) == ([0, 1], 2)
     assert "(1 cause)" in "\n".join(summary_lines(summary))
+
+
+# -- #1147 review: fail-open shapes -------------------------------------------
+
+_P3_TOOLS = '''from agents import function_tool
+
+
+@function_tool
+def refund(x: str) -> str:
+    """R."""
+    return x
+
+
+def make_tools():
+    return [refund]
+'''
+_P3_LOADER = 'import importlib\n\nimport tools\n\nM = importlib.import_module("x")\n'
+
+
+def _p3_app(tools: str) -> str:
+    return (
+        "from agents import Agent, WebSearchTool\n\nfrom tools import make_tools, refund\n\n"
+        f'agent = Agent(name="a", instructions="i", tools={tools})\n'
+    )
+
+
+@pytest.mark.parametrize(
+    ("base_tools", "head_tools", "change"),
+    [
+        ("[WebSearchTool(), refund]", "[WebSearchTool(), *make_tools()]", "removed"),
+        ("[WebSearchTool(), *make_tools()]", "[WebSearchTool(), refund]", "added"),
+    ],
+)
+def test_a_tools_list_read_in_part_withholds_its_row_whatever_its_tail_names(repo, base_tools, head_tools, change):
+    # #1147 review (p3): `refund` is still bound through `make_tools()`, but
+    # the list read in part named the factory's census in its `Not read:`
+    # tail, and a whole-program marker there stated a false row.
+    base = commit(repo, {"tools.py": _P3_TOOLS, "loader.py": _P3_LOADER, "app.py": _p3_app(base_tools)})
+    head = commit(repo, {"app.py": _p3_app(head_tools)})
+
+    result = run(repo, base, head, "--scope", ".")
+
+    [row] = [row for row in result["rows"] if row["tool"] == "refund"]
+    assert (row["change"], row["candidate_change"], row["caveats"]) == ("not_established", change, [])
+    assert any("reads only in part" in reason for reason in _reasons(row))
+
+
+_P6_APP = '''from agents import Agent, function_tool
+
+
+@function_tool
+def lookup(x: str) -> str:
+    """L."""
+    return BODY
+
+
+def build():
+    return Agent(name="a", instructions="i", tools=[lookup])
+
+
+agent = build()
+'''
+_P6_LOADERS = {
+    "importlib-attribute-write": (
+        'import importlib\n\nimportlib.import_module("app").lookup = None\n',
+        'import importlib\n\nM = importlib.import_module("app")\n',
+    ),
+    "sys-modules-setattr": (
+        'import sys\n\nimport app\n\nsetattr(sys.modules["app"], "lookup", None)\n',
+        'import sys\n\nimport app\n\nM = getattr(sys.modules["app"], "lookup")\n',
+    ),
+}
+
+
+@pytest.mark.parametrize("written", ["base", "head"])
+@pytest.mark.parametrize("form", sorted(_P6_LOADERS))
+def test_a_namespace_write_on_one_side_withholds_a_changed_tool(repo, form, written):
+    # #1147 review (p6): the census reads the same on both sides; only the
+    # side with the write records it as doubting which definition is bound
+    # (#1217). Classed with one dict for both sides, the head's kinds replaced
+    # the base's, and a write at the base stated `~lookup` with caveats.
+    write, read = _P6_LOADERS[form]
+    base = commit(repo, {"app.py": _P6_APP.replace("BODY", "x"), "loader.py": write if written == "base" else read})
+    head = commit(
+        repo, {"app.py": _P6_APP.replace("BODY", 'x + "!"'), "loader.py": read if written == "base" else write}
+    )
+
+    result = run(repo, base, head, "--scope", ".")
+
+    [row] = result["rows"]
+    assert (row["tool"], row["change"], row["candidate_change"], row["caveats"]) == (
+        "lookup", "not_established", "changed", [],
+    )
+
+
+def _sides() -> tuple[Observations, Observations]:
+    base, head = Observations(scope="."), Observations(scope=".")
+    for side in (base, head):
+        side.agents[("app.py", "a")] = {"name": "a", "source": "app.py", "location": "app.py:9"}
+    return base, head
+
+
+@pytest.mark.parametrize(
+    ("base_kinds", "head_kinds", "stated"),
+    [
+        ((DOUBT_CONSTRUCTION, DOUBT_DEFINITION_IDENTITY), (DOUBT_CONSTRUCTION,), False),
+        ((DOUBT_CONSTRUCTION,), (DOUBT_CONSTRUCTION, DOUBT_DEFINITION_IDENTITY), False),
+        ((DOUBT_CONSTRUCTION,), (DOUBT_CONSTRUCTION,), True),
+    ],
+    ids=["definition-doubt-at-base", "definition-doubt-at-head", "constructor-doubt-only"],
+)
+def test_each_side_classes_its_reasons_by_its_own_kinds(base_kinds, head_kinds, stated):
+    reason = (
+        "the constructor identity is not established: the constructor caller census is not established: 'build' "
+        "(app.py:3) may be reached through dynamic import machinery at loader.py:1"
+    )
+    base, head = _sides()
+    base.bindings[("app.py", "a", "t")] = _binding("t", "a" * 64)
+    head.bindings[("app.py", "a", "t")] = _binding("t", "b" * 64)
+    base.gap(reason, source="app.py", agent="a", tool="t", doubts=base_kinds)
+    head.gap(reason, source="app.py", agent="a", tool="t", doubts=head_kinds)
+
+    [row], _ = compare(base, head)
+
+    assert (row["change"] == "changed") is stated
+    assert bool(row["caveats"]) is stated
+
+
+def test_two_sides_that_read_the_same_never_state_a_change():
+    # Mutation C of the #1147 review: without the difference check, equal
+    # sides whose only reason is a whole-program doubt no reader classified
+    # (so the binding is not in `read_same`) were stated `changed`.
+    reason = "the constructor identity is not established: a framework constructor or namespace is retained or used opaquely in app.py:40"
+    base, head = _sides()
+    for side in (base, head):
+        side.bindings[("app.py", "a", "t")] = _binding("t", "a" * 64)
+        side.gap(reason, source="app.py", agent="a", tool="t")
+
+    rows, read_same = compare(base, head)
+
+    assert not read_same
+    assert [(row["tool"], row["change"], row["caveats"]) for row in rows] == [("t", "not_established", [])]
+
+
+def test_a_comparison_with_a_caveat_is_never_compared():
+    # Mutation D of the #1147 review: every caveat comes from a gap that made
+    # its side partial, so the clause holds the rule rather than deciding it.
+    base, head = _sides()
+    stated = [{"caveats": [{"side": "base", "reason": "x", "at": "app.py:1"}]}]
+    assert (base.status, head.status) == ("complete", "complete")
+    assert _comparison_status(base, head, [], stated) == "partial"
+    assert _comparison_status(base, head, [], [{"caveats": []}]) == "compared"
+
+
+def test_a_caveat_place_is_published_without_parent_steps():
+    assert _caveat_place("svc", "../main.py:3") == "main.py:3"
+    assert _caveat_place("svc", "app.py:3") == "svc/app.py:3"
+    assert _caveat_place(".", "app.py:3") == "app.py:3"
+    assert _caveat_place("svc", None) is None
+
+
+def test_the_summary_keeps_another_agents_identically_worded_limit(repo):
+    # #1147 review (p4): `support_agent`'s doubt, tied to its row, hid the
+    # identically worded doubt of `other_agent`, which has no row.
+    shape = APP.replace(
+        "support_agent = Agent(",
+        'other_agent = Agent(name="other", instructions="i", tools=[])\nsupport_agent = Agent(',
+    )
+    assert shape != APP
+    base = commit(repo, {"app.py": _with_tools(shape)})
+    head = commit(repo, {"app.py": _with_tools(shape).replace("refunded {amount}", "refunded {amount}!")})
+
+    result = run(repo, base, head)
+
+    assert [item["agent"] for item in result["summary"]["not_read"]] == ["other_agent"]
+    assert "1 limit on other_agent" in _text(repo, base, head)
+
+
+def _with_tools(text: str) -> str:
+    return text.replace("TOOLS", ALL_TOOLS).replace("REFUND", 'f"refunded {amount} on {order_id}"')

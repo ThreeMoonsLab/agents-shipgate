@@ -53,11 +53,20 @@ _LOCATION = re.compile(r"[\w.\-/]+\.py(?::\d+)?")
 #: agent's bindings: "OpenAI Agents SDK agent 'a' at app.py:3: its constructor
 #: identity is not established: …" is the bindings' "the constructor identity
 #: is not established: …".
-_AGENT_PREFIX = re.compile(r"^(?:OpenAI Agents SDK agent '[^']*' at [\w.\-/]+\.py:\d+|Google ADK agent '[^']*'): its ")
+_AGENT_PREFIX = re.compile(
+    r"^(?:OpenAI Agents SDK agent '(?P<sdk>[^']*)' at [\w.\-/]+\.py:\d+|Google ADK agent '(?P<adk>[^']*)'): its "
+)
 
 
 def _as_binding_reason(reason: str) -> str:
     return _AGENT_PREFIX.sub("the ", reason).rstrip(".")
+
+
+def _named_agent(reason: str) -> str | None:
+    """The agent a reader's agent-level statement names, or None."""
+
+    found = _AGENT_PREFIX.match(reason)
+    return None if found is None else found.group("sdk") if found.group("sdk") is not None else found.group("adk")
 
 
 def effect_phrase(effect: dict[str, Any]) -> str:
@@ -495,25 +504,33 @@ def _questions(agent: str, entries: list[dict[str, Any]]) -> list[dict[str, Any]
     return [{"question": text, "rows": rows} for text, rows in asked.items()]
 
 
-def _side_gaps(payload: dict[str, Any]) -> list[tuple[str, str | None, str]]:
-    """Every gap and limit a side names, as (side, agent, reason)."""
+def _side_gaps(payload: dict[str, Any]) -> list[tuple[str, str | None, str | None, str]]:
+    """Every gap and limit a side names, as (side, agent, source, reason)."""
 
-    out: list[tuple[str, str | None, str]] = []
+    out: list[tuple[str, str | None, str | None, str]] = []
     for side in ("base", "head"):
         data = payload.get(side) or {}
-        attributed: dict[str, str | None] = {}
+        attributed: dict[str, tuple[str | None, str | None]] = {}
         for gap in data.get("coverage_gaps") or []:
-            attributed.setdefault(gap["reason"], gap.get("agent"))
+            attributed.setdefault(gap["reason"], (gap.get("agent"), gap.get("source")))
         for reason in data.get("limits") or []:
-            agent = attributed.get(reason)
+            agent, source = attributed.get(reason, (None, None))
             if agent is None:
                 # A multi-scope answer prefixes a limit with its scope.
-                agent = next(
+                agent, source = next(
                     (owner for known, owner in attributed.items() if reason.endswith(": " + known)),
-                    None,
+                    (None, None),
                 )
-            out.append((side, agent, reason))
+            out.append((side, agent, source, reason))
     return out
+
+
+def _same_source(source: str | None, sources: set[str]) -> bool:
+    """Whether a gap's source is one of a row's agent sources, however either is prefixed."""
+
+    return source is None or any(
+        known == source or known.endswith("/" + source) or source.endswith("/" + known) for known in sources
+    )
 
 
 def _first_named(reasons: list[str]) -> str:
@@ -597,11 +614,22 @@ def _untied_gaps(
     tied |= {reason for entry in same.values() for reasons in entry["uncertainty"].values() for reason in reasons}
     tied |= set((payload.get("scope_selection") or {}).get("limits") or [])
     # The agent's own statement of a doubt its bindings carry is said by them
-    # (#1147: a caveat is stated once per cause).
-    tied_bindings = {_as_binding_reason(reason) for reason in tied}
+    # (#1147: a caveat is stated once per cause): the same agent's, in the
+    # same source, never another agent's identically worded doubt.
+    owned: dict[tuple[str, str], set[str]] = {}
+    for row in rows:
+        for reason in [*(r for reasons in row["uncertainty"].values() for r in reasons),
+                       *(caveat["reason"] for caveat in row.get("caveats") or [])]:
+            owned.setdefault((row["agent"], _as_binding_reason(reason)), set()).add(row["agent_source"])
+    for entry in same.values():
+        for reason in (r for reasons in entry["uncertainty"].values() for r in reasons):
+            owned.setdefault((entry["agent"], _as_binding_reason(reason)), set()).add(entry["agent_source"])
     by_agent: dict[str | None, list[tuple[str, str]]] = {}
-    for side, agent, reason in _side_gaps(payload):
-        if reason not in tied and _as_binding_reason(reason) not in tied_bindings:
+    for side, agent, source, reason in _side_gaps(payload):
+        # A limit recorded for no agent still names its agent in its text.
+        owner = agent if agent is not None else _named_agent(reason)
+        sources = owned.get((owner, _as_binding_reason(reason))) if owner is not None else None
+        if reason not in tied and not (sources is not None and _same_source(source, sources)):
             by_agent.setdefault(agent, []).append((side, reason))
     return by_agent
 

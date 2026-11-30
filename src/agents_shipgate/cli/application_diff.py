@@ -11,6 +11,7 @@ import functools
 import hashlib
 import json
 import os
+import posixpath
 import re
 import sys
 import tempfile
@@ -23,6 +24,7 @@ import typer
 
 from agents_shipgate.cli.application_caveats import (
     ELSEWHERE,
+    UNCLASSIFIED,
     WRITE_ELSEWHERE_MARKER,
     only_caveats,
     reason_class,
@@ -231,12 +233,14 @@ class Observations:
 
         Every kind any recording of the reason said: a kind narrows how a
         reason is classed only toward withholding (``application_caveats``).
+        A recording with no kind adds ``UNCLASSIFIED``, so another recording's
+        kind cannot promote the reason past its text (#1147 review).
         """
 
         found: dict[str, frozenset[str]] = {}
         for (_source, agent, tool, reason), kinds in self.doubts.items():
             if tool in (None, key[2]) and agent in (None, key[1]):
-                found[reason] = found.get(reason, frozenset()) | kinds
+                found[reason] = found.get(reason, frozenset()) | (kinds or frozenset({UNCLASSIFIED}))
         return found
 
     def summary(self) -> dict[str, Any]:
@@ -1598,10 +1602,12 @@ def _settle_row(
     # Only a row that carries a difference states it: two sides that read
     # the same are no change, however their doubt is classed.
     difference = before is None or after is None or _differs(before, after, target_moves)
-    if difference and only_caveats(
-        [reason for reasons in uncertainty.values() for reason in reasons],
-        {**base.reason_doubts(key), **head.reason_doubts(key)},
-    ):
+    # Each side's reasons are classed by what that side recorded them as
+    # doubting: one text can be a definition doubt at the base (a caller's
+    # namespace write, #1217) and only a constructor doubt at the head.
+    sides = {"base": base, "head": head}
+    stated = [(reasons, sides[side].reason_doubts(key)) for side, reasons in uncertainty.items() if reasons]
+    if difference and stated and all(only_caveats(reasons, doubts) for reasons, doubts in stated):
         # The list and the tool were read on both sides; what is not
         # established is only what the rest of the program might do. The
         # row states its change and carries those reasons (#1147, D1).
@@ -2346,6 +2352,31 @@ def _raise_writes(
                 side.gap(message, source=source, agent=agent, tool=tool, doubts=(DOUBT_CONSTRUCTION,))
 
 
+def _caveat_place(scope: str, place: str | None) -> str | None:
+    """A caveat's place spelled from the repository root, with any ``..`` resolved."""
+
+    spelled = _location(scope, place)
+    return None if spelled is None else posixpath.normpath(spelled)
+
+
+def _comparison_status(
+    old: Observations, new: Observations, read_same: list[dict[str, Any]], rows: list[dict[str, Any]]
+) -> str:
+    """``compared``, ``partial`` or ``not_established`` for one comparison.
+
+    A binding that reads the same but is not established is not a no-change
+    result for its agent (#1146), and a row stated with caveats is not a
+    complete answer (#1147): every caveat comes from a gap that already made
+    its side ``partial``, and this holds the rule should one ever not.
+    """
+
+    caveated = any(row["caveats"] for row in rows)
+    status = "partial" if "partial" in {old.status, new.status} or read_same or caveated else "compared"
+    if not old.agents and not new.agents and status == "compared":
+        status = "not_established"
+    return status
+
+
 def _location(scope: str, path: str | None) -> str | None:
     if path is None:
         return None
@@ -2840,14 +2871,8 @@ def _compare_scopes(
                 # (``the repository's main.py:3``) is not inside the scope.
                 rooted = caveat["at"] is not None and f"the repository's {caveat['at']}" in caveat["reason"]
                 if not rooted:
-                    caveat["at"] = _location(old_scope if caveat["side"] == "base" else scope, caveat["at"])
-    # A binding that reads the same but is not established is not a no-change
-    # result for its agent (#1146), and a row stated with caveats is not a
-    # complete answer (#1147).
-    caveated = any(row["caveats"] for row in rows)
-    status = "partial" if "partial" in {old.status, new.status} or read_same or caveated else "compared"
-    if not old.agents and not new.agents and status == "compared":
-        status = "not_established"
+                    caveat["at"] = _caveat_place(old_scope if caveat["side"] == "base" else scope, caveat["at"])
+    status = _comparison_status(old, new, read_same, rows)
     return {
         "application_comparison_schema_version": SCHEMA_VERSION,
         "comparison_status": status,
