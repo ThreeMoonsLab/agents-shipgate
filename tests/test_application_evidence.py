@@ -944,3 +944,34 @@ def test_a_python_script_the_search_cannot_read_leaves_it_incomplete():
         read_heads=lambda pending: {path: heads[path] for path, _, _ in pending},
     )
     assert index.incomplete == "bin/run could not be read"
+
+
+def test_a_caller_reason_is_never_answered_or_dropped():
+    """#1249 re-review: a joined reason whose tail names only a returned handle classes CALLER (D2).
+
+    Its earlier clause may name something not read without a marker, so part 2
+    must never promote or drop such a reason: it is not a stop, and the D2 gate
+    keeps it and the derived reason it stands beside.
+    """
+
+    from agents_shipgate.cli.application_diff import (
+        _DERIVED_INCOMPLETENESS,
+        Observations,
+        _settle_answered,
+        _stops,
+    )
+
+    joined = (
+        "The source initializer names 'f', but its binding is not established: something the reader did not read; "
+        "OpenAI Agents SDK agent 'a' at app.py:3 uses a dynamic tools expression; its binding graph is incomplete. "
+        "Not read: the caller's returned agent handle may change its capability list (app.py:9)."
+    )
+    assert reason_class(joined) == CALLER
+    assert parse_stop(joined) is None
+    derived = sorted(_DERIVED_INCOMPLETENESS)[0]
+    side = Observations(scope=".")
+    side.gap(joined, source="app.py", agent="a")
+    side.gap(derived, source="app.py", agent="a")
+    assert _stops(side) == {}
+    _settle_answered(side, list(side.coverage_gaps), [], {("app.py", "a")}, set())
+    assert [gap["reason"] for gap in side.coverage_gaps] == [joined, derived]
