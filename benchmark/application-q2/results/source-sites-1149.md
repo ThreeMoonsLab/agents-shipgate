@@ -194,6 +194,18 @@ That gives 50 binding changes in 17 of the 18, and none found in FEDOT.MAS#30.
 | c, a comprehension, loop, condition or in-place edit | 6 | 5 |
 | d, elsewhere | 7 | 4 |
 
+**Added after scoring.** Four true statements on agr_ai_curation#860 state
+binding changes that the by-category inventory missed. The scorer confirmed
+each at the pins and adds them here. The counts above, and every coverage
+figure computed from the pre-scoring inventory, leave them out.
+
+| Case | Id | Agent | Change | Class | Where (pin) |
+| --- | --- | --- | --- | --- | --- |
+| agr_ai_curation#860 | A860-5 | package agents listing `get_agent_contract` (e.g. `packages/alliance/agents/agm/agent.yaml:30`) | `get_agent_contract`'s code changes | a | `backend/src/lib/openai_agents/tools/agent_contract.py:32` (head) |
+| agr_ai_curation#860 | A860-6 | package agents listing `agr_curation_query` | `agr_curation_query`'s code changes | a | `packages/alliance/python/src/agr_ai_curation_alliance/tools/agr_curation.py:1600` (head) |
+| agr_ai_curation#860 | A860-7 | custom agents that inherited the registered tool at the base | `search_domain_field_terms`'s code changes | a | `agr_curation.py:4590`, `packages/alliance/tools/bindings.yaml:612` (head) |
+| agr_ai_curation#860 | A860-8 | likewise | `inspect_ontology_term`'s code changes | a | `agr_curation.py:4939`, `bindings.yaml:669` (head) |
+
 ## The B prototype
 
 [`b_statements.py`](../b_statements.py) is B as an offline script over the
@@ -257,3 +269,108 @@ at least one of its inventory changes. That matches the headline metric,
 relevant pull requests with at least one correct row. The number of members
 whose every inventory change is stated is reported beside it. "No false
 statement on any of the 49" counts every statement of every member.
+
+### Run
+
+The scored output comes from the probe as committed before scoring
+(`10787953cf`). The probe file has not changed since, so no revision was made
+after scoring. The run read the 49 pinned comparisons of
+[development.json](../development.json) from local clones, on CPython 3.12.13:
+
+```sh
+python benchmark/application-q2/b_statements.py \
+  --corpus benchmark/application-q2/development.json \
+  --clones ~/.cache/shipgate-q2/repos --jobs 3 > b-statements.json
+```
+
+All 49 members read with no unread file, in about 150 seconds with three
+workers on a loaded machine. Three runs gave byte-identical output: one before
+the commit, with an output-neutral warning filter added afterwards, and two of
+the committed probe with three and two workers. The output is committed as
+[`b-statements-1149.output.json`](b-statements-1149.output.json), SHA-256
+`a7d8fdbe51e4df26c92e71b458b495bf7bc51b230dc148d45a46f5082297b199`.
+
+This was not a blind trial. The probe was built on the development set the
+rule is applied to. While building it, the author read the issue's shape
+table and the representative changes above. The author also ran the probe on
+three members outside the 18 (`jpka_attest-3`, `Tiendat2703_MIS_TALENT-7`,
+`cuppibla_adk_tutorial-7`) to debug import resolution. One 49-member run, made
+to time the probe, showed only per-member counts. No statement was read or
+scored before the probe and the scoring standard were committed. The inventory
+of the 18 was committed before any statement was read.
+
+## Scores
+
+Every statement is scored in [b-statements-1149.md](b-statements-1149.md),
+with the source it rests on. That file has one scorer, scorer 1 (agent), and
+an empty scorer 2 column.
+
+| | Count |
+| --- | ---: |
+| Statements on the 49 | 146 |
+| True | 97 |
+| False | 49 |
+| Members with a false statement | 9 (6 of them in the 18) |
+| Statements on the 12 members that are not relevant | 0 |
+| Withheld elements (not statements) | 1, skye-next#17's `send_message` |
+| Members of the 18 with a true statement of an inventory change | 6 (7 with A860-5 to A860-8) |
+| Members of the 18 with every inventory change stated | 5 |
+| Pre-scoring inventory changes stated | 20 of 50 (24 of 54 with the additions) |
+| Omissions (pre-scoring inventory changes no true statement states) | 30 |
+
+The six are pastoriza#66, pastoriza#69, starchatter-telegram#4,
+llm-agent-for-ai-studio#19 and #20, and Vesta#58, with agr_ai_curation#860 as
+the seventh. Five of them have every inventory change stated; Vesta#58 is the
+exception, since its new `SecretaryAgent`'s tools come through a registry dict
+the probe does not read.
+
+Coverage by location class, over the pre-scoring inventory:
+
+| Class | Changes | Stated |
+| --- | ---: | ---: |
+| a, a tool body | 16 | 8 |
+| b, a list or call-argument element | 21 | 11 |
+| c, a comprehension, loop, condition or in-place edit | 6 | 1 |
+| d, elsewhere | 7 | 0 |
+
+Why the 49 false statements are false:
+
+| Cause | False | Where |
+| --- | ---: | --- |
+| The agent's construction moved between the pins, so no constructor of the same identity was read on the other side, and every tool on the list is stated as removed on one side and added on the other | 31 | llm-agent-for-ai-studio#23 (18), #19 (10), cinescout-ai#9, FEDOT.MAS#30, FEDOT.MAS#38 |
+| A decorator gains a `name_override` equal to the name the tool already had | 8 | O.R.I.O.N#126 |
+| A `SequentialAgent` becomes a `Workflow` graph with the same five specialists | 5 | cinescout-ai#9 |
+| A decorated function that no agent binds at either pin | 4 | MIS_TALENT#8 (2), O.R.I.O.N#126, agr_ai_curation#860 |
+| The loop variable of a filter that only narrows existing tools | 1 | agr_ai_curation#842 |
+
+The eight `name_override` statements are false under the README's Definitions,
+which count the function's own code. They would be true if any change to the
+decorator's text counted. The decision below does not depend on that reading:
+the first row alone gives 31 false statements.
+
+Most of the false statements have one thing in common: no constructor of
+the same identity was read on the other side. The statement says so ("no
+constructor of this identity was read"), and it still states an element of a
+list that did not change. 53 statements carry that note. 36 are false: every
+statement whose construction moved, and the five for the container whose kind
+changed. 17 are true. Nine of those are on agents that are new at the head
+(MIS_TALENT#5, #6 and #8, and siada-cli#6's `MemoryReviewAgent`), and eight
+are llm-agent-for-ai-studio#19 tools that really were added or removed. B
+cannot tell a refactor from a new agent.
+
+## Decision
+
+The rule pre-registered in #1149 is: build B as a second pass that feeds the
+observed tier only if the prototype states the true change in at least 9 of
+the 18, and makes no false statement on any of the 49. Otherwise continue
+#874 alone.
+
+| Condition | Required | Measured | Met |
+| --- | --- | --- | --- |
+| The 18 with a true statement of an inventory change | at least 9 | 6 (7 with the post-scoring additions) | no |
+| False statements on the 49 | 0 | 49, in 9 members | no |
+
+**Decision: continue #874 alone.** Both conditions fail. Either failure
+alone settles it. One scorer applied the rule mechanically, on the
+development set the probe was built against. No probe revision was made after
+scoring.
