@@ -338,6 +338,34 @@ def test_b_statements_resolve_a_subclass_constructor_and_self_attributes(tmp_pat
     assert reach["via"][0] == "agent.py:5: assigned to `self.extra`"
 
 
+def test_b_statements_report_a_failed_search_as_unread(tmp_path, monkeypatch) -> None:
+    def failed_grep(repo, command):
+        return subprocess.CompletedProcess(command, 128, b"", b"fatal: unable to search")
+
+    monkeypatch.setattr(b_statements, "_run_grep", failed_grep)
+    agent = "from agents import Agent\nagent = Agent(name='X', tools=[lookup])\n"
+    result = _b_statements(tmp_path, {"agent.py": agent}, {"agent.py": agent.replace("[lookup]", "[lookup, track]")})
+
+    assert result["status"] == "partial"
+    assert {entry["side"] for entry in result["unread"]} == {"base", "head"}
+    assert all("`git grep` exited 128" in entry["reason"] for entry in result["unread"])
+
+
+def test_b_statements_report_callers_beyond_the_limit_as_unread(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(b_statements, "_MAX_CALLERS", 1)
+    factory = "from agents import Agent\n\ndef build(tools):\n    return Agent(name='X', tools=tools)\n"
+    callers = "from factory import build\n\none = build([lookup])\ntwo = build([track])\n"
+    result = _b_statements(
+        tmp_path, {"factory.py": factory, "app.py": callers},
+        {"app.py": callers.replace("[lookup]", "[lookup, refund]")},
+    )
+
+    statement, = result["statements"]
+    assert statement["element"] == "refund"
+    reach, = statement["reaches"]
+    assert "factory.py:3: callers of `build` beyond the first 1 were not read" in reach["not_read"]
+
+
 def test_the_development_corpus_is_pinned_and_unique() -> None:
     members = DEVELOPMENT["members"]
     assert len(members) == 49

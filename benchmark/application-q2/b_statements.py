@@ -28,14 +28,19 @@ The statement rules, fixed before any statement was scored:
    ``+=`` on those names, names imported from a repository module,
    ``self.<attribute>`` assigned in the class or a base class in the
    repository, the return values of repository functions, a parameter's
-   default, and a parameter's callers in the repository (found with
-   ``git grep -w``). It follows at most four hops between functions or
-   modules. Anything else is recorded as not read, with its location.
+   default, a parameter's callers in the repository (found with
+   ``git grep -w``; at most 25 per function, the rest recorded as not read),
+   function-local imports, and changes to ``agent.<argument>`` after
+   ``agent = Constructor(...)`` in the same scope. ``super().__init__(...)``
+   in a direct subclass is a constructor too. It follows at most four hops
+   between functions or modules. Anything else is recorded as not read, with
+   its location, and so is a ``git grep`` that fails.
 3. An element is touched when one of its own lines, or the line of a hop on
    its path, is a changed line on that side.
 4. A touched element is stated only when the same element text does not reach
    a constructor of the same identity on the other side by any path that was
-   read. Identity is the agent's literal ``name`` and the argument when the
+   read, and does not resolve to a repository function of the same name that
+   does. Identity is the agent's literal ``name`` and the argument when the
    constructor has one, and the file, function and constructor otherwise. It
    is then stated when the other side has the same list (same file, function
    and last hop), when every list reaching that constructor on the other side
@@ -281,13 +286,15 @@ class Side:
             command += ["-w"] if word else []
             for text in words:
                 command += ["-e", text]
-            done = subprocess.run(
-                [*command, self.ref, "--", "*.py"], cwd=self.repo, capture_output=True, timeout=60,
-                env={**os.environ, "GIT_NO_LAZY_FETCH": "1", "GIT_TERMINAL_PROMPT": "0"}, check=False,
-            )
+            done = _run_grep(self.repo, [*command, self.ref, "--", "*.py"])
+            if done.returncode not in (0, 1):
+                # 1 means no match; anything else means the search itself was not made.
+                self.unread[f"*.py (git grep for {', '.join(words)})"] = (
+                    f"`git grep` exited {done.returncode}; the files it would find were not read."
+                )
             prefix = f"{self.ref}:"
             found = [os.fsdecode(raw).removeprefix(prefix) for raw in done.stdout.split(b"\0") if raw]
-            self._greps[key] = sorted(path for path in found if not is_test_path(path))
+            self._greps[key] = sorted(path for path in found if not is_test_path(path)) if done.returncode == 0 else []
         return self._greps[key]
 
     def resolve(self, from_path: str, module: str | None, level: int) -> str | None:
@@ -314,6 +321,13 @@ class Side:
             here = posixpath.dirname(from_path)
             matches = [path for path in matches if _is_ancestor(_import_root(path, stem), here)]
         return matches[0] if len(matches) == 1 else None
+
+
+def _run_grep(repo: Path, command: list[str]) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        command, cwd=repo, capture_output=True, timeout=60, check=False,
+        env={**os.environ, "GIT_NO_LAZY_FETCH": "1", "GIT_TERMINAL_PROMPT": "0"},
+    )
 
 
 def _import_root(path: str, stem: str) -> str:
@@ -600,7 +614,10 @@ class Walk:
         callers = _callers(self.side, module, function)
         if not callers:
             self.unread(module, function, trail, f"no caller of `{qualname}` was read")
-        for caller_module, call in callers or ():
+        elif len(callers) > _MAX_CALLERS:
+            self.unread(module, function, trail,
+                        f"callers of `{qualname}` beyond the first {_MAX_CALLERS} were not read")
+        for caller_module, call in callers[:_MAX_CALLERS]:
             self._argument(name, module, function, caller_module, call, trail)
 
     def _argument(self, name, module, function, caller_module, call, trail) -> None:
@@ -781,10 +798,10 @@ def _method(owner: ast.ClassDef, name: str) -> ast.AST | None:
     return next((node for node in owner.body if isinstance(node, _FUNCTIONS) and node.name == name), None)
 
 
-def _callers(side: Side, module: Module, function: ast.AST) -> list | None:
+def _callers(side: Side, module: Module, function: ast.AST) -> list:
     key = (module.path, module.qualnames[function])
     if key not in side.callers:
-        side.callers[key] = _find_callers(side, module, function)[:_MAX_CALLERS]
+        side.callers[key] = _find_callers(side, module, function)
     return side.callers[key]
 
 
