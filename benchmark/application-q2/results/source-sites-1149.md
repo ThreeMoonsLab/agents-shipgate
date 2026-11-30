@@ -227,6 +227,15 @@ constructors' lists that was not read. The statement rules are the six in
 the script's docstring. They were written, and the script committed, before
 any statement was scored.
 
+The docstring under-describes three things the scored code also does. All
+three are in the committed probe, which is what was scored:
+
+- Rule 4 also treats an element as present on the other side when it
+  resolves to a repository function of the same name.
+- The walk reads function-local imports, and changes to `agent.<argument>`
+  after `agent = Constructor(...)` in the same scope.
+- `super().__init__(...)` in a direct subclass counts as a constructor.
+
 ### How statements are scored
 
 There is one scorer, a Claude Code agent, labelled **scorer 1 (agent)**.
