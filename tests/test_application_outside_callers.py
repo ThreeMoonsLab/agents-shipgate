@@ -361,14 +361,19 @@ def _notebook(*cells: str) -> str:
 
 
 def test_a_notebook_cell_that_calls_the_builder_is_a_caller(repo):
-    notebook = _notebook("%pip install agents\nimport os", "from svc.builders import build\nagent = build([])")
+    # Read as IPython runs it: a shell line's continuation and top-level
+    # ``await`` keep the cell Python, so the call itself is named.
+    notebook = _notebook(
+        "%pip install agents\nimport os",
+        "!pip install x \\\n    y\nimport asyncio\nawait asyncio.sleep(0)\nfrom svc.builders import build\nagent = build([])",
+    )
     base = commit(repo, _base("sdk", **{"demo.ipynb": notebook}))
     head = commit(repo, {"svc/default_agent.py": AFTER})
     result = run(repo, base, head)
     assert result["comparison_status"] == "partial"
     row = _removed(result)
     assert _caveat_places(row) == {"demo.ipynb:1"}
-    assert "the repository's demo.ipynb:1 calls build (code cell 2, line 2)" in row["caveats"][0]["reason"]
+    assert "the repository's demo.ipynb:1 calls build (code cell 2, line 6)" in row["caveats"][0]["reason"]
 
 
 def test_a_notebook_whose_code_does_not_parse_leaves_the_census_open(repo):
@@ -447,6 +452,45 @@ def test_a_config_file_over_the_bound_leaves_the_census_open(repo, monkeypatch):
     assert result["comparison_status"] == "partial"
     for caveat in _removed(result)["caveats"]:
         assert "the search did not finish (deploy.yaml exceeds 100 bytes)" in caveat["reason"]
+
+
+@pytest.mark.parametrize(
+    ("bound", "value", "cause"),
+    [
+        ("MAX_TEXT_FILES", 0, "the repository holds more than 0 config and notebook files"),
+        ("MAX_TEXT_BYTES", 10, "the repository's config and notebook files exceed 0 MB"),
+    ],
+)
+def test_config_files_past_their_bounds_leave_the_census_open(repo, monkeypatch, bound, value, cause):
+    monkeypatch.setattr(application_evidence, bound, value)
+    base = commit(repo, _base("sdk", **{"deploy.yaml": "name: records\n"}))
+    head = commit(repo, {"svc/default_agent.py": AFTER})
+    result = run(repo, base, head)
+    assert result["comparison_status"] == "partial"
+    for caveat in _removed(result)["caveats"]:
+        assert f"the search did not finish ({cause})" in caveat["reason"]
+
+
+def test_config_files_the_index_cannot_read_leave_the_census_open():
+    index = build_index(
+        [("svc/builders.py", "a", 10)], lambda pending: {"svc/builders.py": SDK_BUILDERS}, is_test=lambda path: False
+    )
+    index.text_files = [("deploy.yaml", "b", 10)]
+    assert index.outside_callers([("svc/builders.py", "build")], "svc") == (
+        [],
+        "the repository's config and notebook files were not read",
+    )
+
+
+def test_an_import_from_the_repository_s_own_package_is_never_remapped(repo):
+    # ``from svc.config import svc`` names svc/config.py's ``svc``, not the
+    # package ``svc`` installed under the prefix ``svc.config``.
+    base = commit(
+        repo,
+        _base("sdk", **{"svc/config.py": "svc = 'settings'\n", "main.py": "from svc.config import svc\n\nprint(svc)\n"}),
+    )
+    head = commit(repo, {"svc/default_agent.py": AFTER})
+    assert run(repo, base, head)["comparison_status"] == "compared"
 
 
 def test_an_unreadable_config_file_leaves_the_census_open():
