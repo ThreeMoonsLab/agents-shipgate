@@ -1021,34 +1021,58 @@ def test_a_python_script_the_search_cannot_read_leaves_it_incomplete():
     assert index.incomplete == "bin/x could not be read"
 
 
-def test_a_large_file_is_read_only_for_its_first_line(repo, monkeypatch):
-    # #1250 review, round 3: a file without an extension is read for its head
-    # only; a Python one too large to search leaves the search incomplete.
+def test_a_large_file_is_read_only_for_its_first_line(repo):
+    # #1250 review, round 3: a file without an extension is streamed through
+    # the batch reader and only its head kept, so memory stays at one chunk;
+    # a Python one too large to search leaves the search incomplete.
+    import tracemalloc
+
     from agents_shipgate.cli import application_diff
 
     script = "#!/usr/bin/env python3\n" + "#" * (MAX_FILE_BYTES + 1) + "\n"
-    data = b"\x00" * (application_diff._HEAD_BATCH_BYTES + 1)
+    data = b"\x00" * (8 * 1024 * 1024)
     base = commit(repo, {"app.py": _readme(BASE_TOOLS), "bin/big": script, "bin/data": data})
     head = commit(repo, {"app.py": _readme()})
-    read: list[int] = []
-    whole = application_diff._iter_blobs
-
-    def counted(workspace, pending):
-        read.extend(size for _, _, size in pending)
-        return whole(workspace, pending)
-
-    monkeypatch.setattr(application_diff, "_iter_blobs", counted)
     files = application_diff._repository_python(repo, base)
-    heads = application_diff._batch_heads(repo, [item for item in files if item[0].startswith("bin/")])
+    pending = [item for item in files if item[0].startswith("bin/")]
+    tracemalloc.start()
+    try:
+        heads = application_diff._batch_heads(repo, pending)
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
     assert heads == {"bin/big": b"#!/usr/bin/env python3", "bin/data": b"\x00" * 512}
-    assert not read
-    assert application_diff._blob_head(repo, "0" * 40, 1000) is None
+    assert peak < 1024 * 1024, peak  # 10 MB read, one 64 KB chunk held at a time
+    # A missing object answers no head, so the search does not finish.
+    assert application_diff._batch_heads(repo, [("bin/x", "0" * 40, 1000)]) == {}
 
     result = run(repo, base, head)
 
     [row] = [row for row in result["rows"] if row["tool"] == "issue_refund"]
     assert row["change"] == "not_established"
     assert "assumptions" not in result
+
+
+def test_the_head_stream_reads_any_chunking_and_stops_at_a_header_not_asked_for():
+    from agents_shipgate.cli.application_diff import _HeadStream
+
+    items = [("a", "1" * 40, 600), ("b", "2" * 40, 0), ("c", "3" * 40, 5)]
+    blobs = [b"#!/usr/bin/python\n" + b"x" * 582, b"", b"ab\ncd"]
+    stream = b"".join(
+        f"{oid} blob {size}\n".encode() + blob + b"\n" for (_, oid, size), blob in zip(items, blobs, strict=True)
+    )
+    for step in (1, 2, 7, 64, 513, len(stream)):
+        reader = _HeadStream(items)
+        for at in range(0, len(stream), step):
+            reader.feed(stream[at : at + step])
+        assert not reader.failed, step
+        assert reader.heads == {"a": blobs[0][:512], "b": b"", "c": b"ab\ncd"}, step
+    missing = _HeadStream(items)
+    missing.feed(("1" * 40 + " missing\n" + "2" * 40 + " blob 0\n\n").encode())
+    assert missing.failed and missing.heads == {}
+    resized = _HeadStream(items)
+    resized.feed(stream.replace(b" blob 5\n", b" blob 4\n"))
+    assert resized.failed and "c" not in resized.heads
 
 
 def test_a_caller_reason_is_never_answered_or_dropped():

@@ -13,10 +13,8 @@ import json
 import os
 import posixpath
 import re
-import subprocess
 import sys
 import tempfile
-import threading
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
@@ -57,7 +55,6 @@ from agents_shipgate.cli.discovery.signals import _is_test_path
 from agents_shipgate.cli.scan.source_loading import _build_canonical_tools
 from agents_shipgate.cli.verify.git import (
     PromisedObjectsMissingError,
-    _git_object_environment,
     _run_git_bounded_output,
     archive_fetched_tree,
     commit_sha,
@@ -472,60 +469,89 @@ def _batch_blobs(workspace: Path, pending: list[tuple[str, str, int]]) -> dict[s
     return texts
 
 
-#: A blob at most this large is read whole, in a batch, for its first line;
-#: a larger one only for its first bytes (#1250 review).
-_HEAD_BATCH_BYTES = 64 * 1024
-
-
 def _batch_heads(workspace: Path, pending: list[tuple[str, str, int]]) -> dict[str, bytes]:
-    """``path -> first line`` (at most 512 bytes) of each blob; a blob that cannot be read is absent."""
+    """``path -> first line`` (at most 512 bytes) of each blob; a blob that cannot be read is absent.
 
-    small = [item for item in pending if item[2] <= _HEAD_BATCH_BYTES]
-    heads = {name: data[:512].split(b"\n", 1)[0] for name, data in _iter_blobs(workspace, small)}
-    for name, oid, size in pending:
-        if size > _HEAD_BATCH_BYTES:
-            head = _blob_head(workspace, oid, size)
-            if head is not None:
-                heads[name] = head.split(b"\n", 1)[0]
+    Read in bounded ``cat-file --batch`` reads, as ``_batch_blobs`` reads, but
+    streamed: only each blob's first 512 bytes are kept, so a large file costs
+    no more memory than the reader's chunk (#1250 review). A read that fails,
+    times out or answers anything but the blobs asked for keeps no head.
+    """
+
+    heads: dict[str, bytes] = {}
+    chunk: list[tuple[str, str, int]] = []
+    total = 0
+    for item in [*pending, None]:
+        if item is not None and (not chunk or total + item[2] <= _MAX_LAYOUT_BATCH_BYTES):
+            chunk.append(item)
+            total += item[2]
+            continue
+        if chunk:
+            stream = _HeadStream(chunk)
+            output = _run_git_bounded_output(
+                workspace,
+                ["cat-file", "--batch"],
+                max_output_bytes=sum(size + 128 for _, _, size in chunk),
+                input=b"".join(oid.encode("ascii") + b"\n" for _, oid, _ in chunk),
+                sink=stream.feed,
+            )
+            if output is not None and not stream.failed:
+                heads.update({name: head.split(b"\n", 1)[0] for name, head in stream.heads.items()})
+        chunk, total = ([item], item[2]) if item is not None else ([], 0)
     return heads
 
 
-def _blob_head(workspace: Path, oid: str, size: int, limit: int = 512, timeout: int = 60) -> bytes | None:
-    """The first ``limit`` bytes of one blob of ``size`` bytes, without reading the rest.
+class _HeadStream:
+    """``cat-file --batch`` output fed chunk by chunk, keeping each blob's first ``limit`` bytes.
 
-    None when fewer bytes arrive within ``timeout`` (the object is missing, or
-    Git failed): a blob whose head cannot be read is never taken for one
-    that is not Python.
+    A header that is not the blob asked for next (a missing object, another
+    size) stops the parse, and nothing after it is read as any blob's head.
     """
 
-    want = min(limit, size)
-    try:
-        process = subprocess.Popen(  # noqa: S603 - fixed local Git argv, no shell.
-            ["git", "--no-replace-objects", "-C", str(workspace), "cat-file", "blob", oid],
-            env=_git_object_environment(),
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-        )
-    except OSError:
-        return None
-    head = bytearray()
+    def __init__(self, items: list[tuple[str, str, int]], limit: int = 512) -> None:
+        self.items = items
+        self.limit = limit
+        self.heads: dict[str, bytes] = {}
+        self.failed = False
+        self._index = 0
+        self._header = bytearray()
+        self._head = bytearray()
+        #: Bytes of the current blob still to come, its newline included; -1 while reading a header.
+        self._left = -1
 
-    def read() -> None:
-        assert process.stdout is not None
-        try:
-            while len(head) < want and (chunk := process.stdout.read(want - len(head))):
-                head.extend(chunk)
-        except (OSError, ValueError):
-            pass
+    def feed(self, data: bytes) -> None:
+        at = 0
+        while at < len(data) and not self.failed:
+            at = self._read_header(data, at) if self._left < 0 else self._read_blob(data, at)
 
-    reader = threading.Thread(target=read, daemon=True)
-    reader.start()
-    reader.join(timeout)
-    process.kill()
-    process.wait()
-    reader.join(5)
-    return None if reader.is_alive() or len(head) != want else bytes(head)
+    def _read_header(self, data: bytes, at: int) -> int:
+        end = data.find(b"\n", at)
+        self._header += data[at : len(data) if end < 0 else end]
+        if len(self._header) > 256 or self._index >= len(self.items):
+            self.failed = True
+        elif end >= 0:
+            _, oid, size = self.items[self._index]
+            if self._header.split() != [oid.encode("ascii"), b"blob", str(size).encode("ascii")]:
+                self.failed = True
+            self._header.clear()
+            self._left = size + 1
+            return end + 1
+        return len(data)
+
+    def _read_blob(self, data: bytes, at: int) -> int:
+        take = min(self._left, len(data) - at)
+        room = self.limit - len(self._head)
+        if room > 0:
+            self._head += data[at : at + min(room, take, self._left - 1)]
+        self._left -= take
+        if self._left == 0:
+            if data[at + take - 1 : at + take] != b"\n":
+                self.failed = True
+            self.heads[self.items[self._index][0]] = bytes(self._head)
+            self._head.clear()
+            self._index += 1
+            self._left = -1
+        return at + take
 
 
 def _iter_blobs(workspace: Path, pending: list[tuple[str, str, int]]) -> Iterable[tuple[str, bytes]]:

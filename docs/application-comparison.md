@@ -318,7 +318,7 @@ it stays even where the agent binds nothing on that side. Repository code is
 a module or a regular package the repository holds; a directory without
 `__init__.py` is not, so a vendor package of that name stays code the
 repository does not hold. A file without an extension is searched when its
-first line runs Python (only its first 512 bytes are read to tell), and counts
+first line runs Python (it is streamed, and only its first 512 bytes kept), and counts
 toward the bounds as a module does: one too large, one that does not decode, or
 one whose first line cannot be read leaves the search incomplete. A write is
 looked for through every import, a namespace package's included: only what

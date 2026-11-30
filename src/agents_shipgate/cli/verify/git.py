@@ -4161,8 +4161,14 @@ def _run_git_bounded_output(
     timeout: int = 60,
     allowed_returncodes: tuple[int, ...] = (0,),
     input: bytes | None = None,
+    sink: Callable[[bytes], None] | None = None,
 ) -> bytes | None:
-    """Run read-only Git plumbing without buffering unbounded stdout."""
+    """Run read-only Git plumbing without buffering unbounded stdout.
+
+    With ``sink``, stdout is handed to it chunk by chunk and not kept: the
+    payload of a successful read is then empty, and ``max_output_bytes``
+    still bounds what is read.
+    """
 
     return _run_git_bounded_result(
         workspace,
@@ -4171,6 +4177,7 @@ def _run_git_bounded_output(
         timeout=timeout,
         allowed_returncodes=allowed_returncodes,
         input=input,
+        sink=sink,
     ).payload
 
 
@@ -4182,6 +4189,7 @@ def _run_git_bounded_result(
     timeout: int = 60,
     allowed_returncodes: tuple[int, ...] = (0,),
     input: bytes | None = None,
+    sink: Callable[[bytes], None] | None = None,
 ) -> _BoundedGitResult:
     """Run bounded Git plumbing and retain a bounded stderr excerpt.
 
@@ -4204,7 +4212,7 @@ def _run_git_bounded_result(
     except OSError as exc:
         return _BoundedGitResult(payload=None, stderr=str(exc))
 
-    output = bytearray()
+    output = _BoundedOutput(max_output_bytes, sink)
     errors = bytearray()
     exceeded = False
     read_failed = False
@@ -4214,10 +4222,7 @@ def _run_git_bounded_result(
         assert process.stdout is not None
         try:
             while chunk := process.stdout.read(64 * 1024):
-                remaining = max_output_bytes + 1 - len(output)
-                if remaining > 0:
-                    output.extend(chunk[:remaining])
-                if len(output) > max_output_bytes:
+                if output.exceeds(chunk):
                     exceeded = True
                     try:
                         process.kill()
@@ -4289,7 +4294,33 @@ def _run_git_bounded_result(
             exceeded=exceeded,
             stderr=stderr_text,
         )
-    return _BoundedGitResult(payload=bytes(output), stderr=stderr_text)
+    return _BoundedGitResult(payload=bytes(output.kept), stderr=stderr_text)
+
+
+class _BoundedOutput:
+    """What one bounded read keeps of stdout: every chunk, or with ``sink`` none.
+
+    With ``sink`` each chunk is handed on as it arrives, so the read holds no
+    more than one chunk however much it reads (#1250 review).
+    """
+
+    def __init__(self, limit: int, sink: Callable[[bytes], None] | None) -> None:
+        self.limit = limit
+        self.sink = sink
+        self.kept = bytearray()
+        self.read = 0
+
+    def exceeds(self, chunk: bytes) -> bool:
+        """Keep or hand on one chunk; True, keeping nothing more, once over ``limit`` bytes were read."""
+
+        self.read += len(chunk)
+        if self.read > self.limit:
+            return True
+        if self.sink is None:
+            self.kept.extend(chunk)
+        else:
+            self.sink(chunk)
+        return False
 
 
 def _decode_git_stderr(payload: bytes | bytearray) -> str:
