@@ -47,7 +47,7 @@ replays a real PR on the published 1.3.0 wheel. Use
 A change it read on both sides is stated even when it could not prove that the
 rest of the program leaves it so: what it could not prove is a caveat, said once
 with its file and line, and the answer stays `partial`. On [Tiendat2703/MIS_TALENT#6](https://github.com/Tiendat2703/MIS_TALENT/pull/6),
-which adds a preflight agent, this source tree prints the following (**not yet released**: the published `1.3.0` withholds both rows as `not_established` candidates):
+which adds a preflight agent, this source tree prints these lines, among others (its `Review:` questions are left out here; **not yet released**: the published `1.3.0` withholds both rows as `not_established` candidates):
 
 ```text
 Findings: 1 changed agent, 2 rows (2 added; 2 of them stated with caveats); effect evidence 2 write (provisional: unknown effect).
