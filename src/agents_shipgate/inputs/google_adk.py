@@ -1206,18 +1206,8 @@ class _PythonAdkExtractor:
             )
         ]
         for target_name, call, context in construction_sites:
-            self._invocation = context.invocation
             agent_name = _kwarg_string(call, "name") or target_name or "adk_agent"
-            if self._invocation is not None:
-                # Every other call of these builders constructs another agent
-                # under this name (#1148).
-                supplied = self._binding_for(agent_name, call)
-                for builder in self._invocation.builders:
-                    if builder not in supplied.supplying_builders:
-                        supplied.supplying_builders.append(builder)
-                for location in self._invocation.locations:
-                    if location not in supplied.supplying_calls:
-                        supplied.supplying_calls.append(location)
+            self._enter_construction(agent_name, call, context.invocation)
             if self._invocation is not None and target_name is None and _kwarg_string(call, "name") is None:
                 binding = self._binding_for(agent_name, call)
                 message = (
@@ -1943,6 +1933,25 @@ class _PythonAdkExtractor:
             )
         ]
         return sorted({node.lineno for node in found if hasattr(node, "lineno")}) if len(found) > 1 else []
+
+    def _enter_construction(self, agent_name: str, call: ast.Call, invocation: Invocation | None) -> None:
+        """Read the construction ``call`` next, under ``invocation``, its caller's arguments.
+
+        The builders those arguments reach it through, and the calls, are
+        recorded for its agent (#1148): every other call of those builders
+        constructs another agent under this name.
+        """
+
+        self._invocation = invocation
+        if self._invocation is None:
+            return
+        supplied = self._binding_for(agent_name, call)
+        supplied.supplying_builders.extend(
+            builder for builder in self._invocation.builders if builder not in supplied.supplying_builders
+        )
+        supplied.supplying_calls.extend(
+            location for location in self._invocation.locations if location not in supplied.supplying_calls
+        )
 
     def _binding_for(self, agent_name: str, call: ast.Call) -> _AdkAgentBinding:
         binding = self.agent_bindings.get(agent_name)

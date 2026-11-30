@@ -223,7 +223,7 @@ decides, as it does for a reason no reader classified:
 | --- | --- | --- |
 | Not read | The list, the tool or the construction was not read: a dynamic tools expression, an unresolved tool, an ambiguous structural match, a wrapper with no resolvable function, no supported construction, more than one construction, a list changed in place or passed in as a parameter, an unreadable implementation, a changed agent identity, a tool object or a factory value read only in part. A reason that names what it did not read (`… Not read: …`: a tools list, MCP servers or sub-agents read in part) is this kind whatever its unread part says, unless all it names is a caller's returned agent handle. A reason the comparison does not recognise is this kind. | `not_established`, with `candidate_change` |
 | A caller might change the list | The list was read, but a caller's returned agent handle may change it, or another binding of the agent is incomplete. Whether these become caveats is not decided. | `not_established`, with `candidate_change` |
-| The rest of the program | The constructor's identity, its builder's callers (the caller census), the import search. | States its change, with these as `caveats` |
+| The rest of the program | The constructor's identity, its builder's callers (the caller census, a call outside the read scope included), the import search. | States its change, with these as `caveats` |
 
 A comparison with any caveat, as with any withheld candidate, is `partial`;
 `compared` keeps its meaning. The text leads with the findings that state a
@@ -350,6 +350,63 @@ answers `+issue_refund` with no caveat and `compared`; with
 withheld and names that line. Stops not answered here — a decorator or class
 hook the reader does not follow, a framework name handed to other code,
 reflection or `exec` machinery — keep their doubts as read.
+
+### A builder's other callers
+
+When a builder's parameters supply an agent's tools, handoffs, MCP servers or
+sub-agents (`def build(tools): return Agent(name="records", tools=tools)`),
+every call of it builds its own agent under the name the construction gives.
+The reader follows the calls inside the read scope. A row about such an agent
+is about the agent those calls build: each side of the row lists them in
+`call_sites`, its detail prints `built by the call at svc/default_agent.py:3`,
+and its review questions name it (`Is it intended that records, as built by
+the call at svc/default_agent.py:3, no longer holds delete_record?`) (#1148).
+
+A call outside the read scope builds another agent of that name with lists
+the comparison never read. So when the scope is not the repository's root —
+derived from the change or chosen with `--scope` — the same whole-repository
+pass looks, in every Python file outside the scope (never test code), for code
+that may reach one of the builders the arguments pass through. A file is such
+a caller when it uses a name it imports from a module that binds a builder —
+the builder's own, or one that re-exports it, through any chain of imports,
+star imports and module-level aliases (`make = build`, `REGISTRY = {"r":
+build}`); follows a module that binds one, or a package above one, to it
+(`svc.builders.build`, `b.build` after `from svc import builders as b`) or to
+its namespace (`__dict__`), or hands such a module on as a value
+(`getattr(builders, name)`); loads a module by a name or path that may be one
+of those (`importlib.import_module("svc.builders")`, `sys.modules[…]`,
+`pkgutil.resolve_name`, `runpy.run_path`, a loader under another name or held
+as a value), or by one it computes, unless what it loads is discarded or only
+read for attributes that are no builder's name and no module's on the way to
+one; names a builder with its module in a string (`"svc.builders:build"`,
+not in a docstring); reads its own namespace while it binds a builder
+(`globals()`, `sys.modules[__name__]`); or may run code from a string
+(`exec`, `eval`, unless given a literal that spells none of these), reads a
+frame's or a function's globals, or reaches every live object (`gc`). An
+import is matched to repository files by path suffix, so a coincidence errs
+toward a caller; only an import or attribute chain that provably names
+something else is set aside.
+
+One found is a caller census the comparison did not establish: every row of
+the agent states its change with it as a caveat, which names the first such
+line of each file (up to three files) and is placed at the first, and the
+answer is `partial`. For the issue's four files, where `main.py` at the root
+still calls `build([read_record, delete_record])`:
+
+```text
+Application comparison: partial (…)
+scope: svc (derived: svc: svc/default_agent.py is an agent file)
+records [partial]: -delete_record (…; 1 caveat below)
+  Review: Is it intended that records, as built by the call at svc/default_agent.py:3, no longer holds delete_record?
+Caveats: 1 row states its change as read; the rest of the program was not proven to leave it so (1 cause).
+  - OpenAI Agents SDK agent 'records' at builders.py:14: its constructor caller census is not established: a call of its builder `build` (builders.py:13) outside the read scope builds another agent named 'records', which the comparison does not read: the repository's main.py:3 calls build. [1 row, base/head]
+```
+
+A search that does
+not finish — over the bounds above, a file that does not parse or read — is
+the same caveat, naming why. With no such call the row is established as
+before. At the repository's root every call is read, and a builder called from
+more than one place stays a named limit.
 
 ## A scope derived from the change
 
@@ -488,8 +545,11 @@ now carry caveats and a consumer that read a stated row as established checks
 them (see [Observed changes and their caveats](#observed-changes-and-their-caveats));
 and the summary gains `counts.with_caveats`, `caveats[]`,
 `findings[].caveats` and `findings[].tools[].caveats`, and lists the findings
-that state a change first. Neither version has a published schema document
-yet (#1044).
+that state a change first. #1148 extends it too: a row's side gains
+`call_sites`, present only when a builder's caller supplies the agent's lists,
+naming the calls that built the agent the row is about (see
+[A builder's other callers](#a-builders-other-callers)). Neither version has a
+published schema document yet (#1044).
 This is a separate advisory
 artifact from the existing host diff JSON and verifier receipt.
 

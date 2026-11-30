@@ -1936,25 +1936,39 @@ class _CallerSearch:
         statements = _module_level(tree)
         for node in statements:
             if isinstance(node, ast.ImportFrom):
-                stem, relative = self.from_stem(path, node)
-                carried, held = self.carried(stem, relative), self.refs(stem, relative)
-                for alias in node.names:
-                    if alias.name == "*":
-                        names |= carried
-                        refs.update(held)
-                        continue
-                    bound = alias.asname or alias.name
-                    if alias.name in carried:
-                        names.add(bound)
-                    if alias.name in held:
-                        refs[bound] = held[alias.name]
-                    elif self.reaches(_join(stem, alias.name), relative):
-                        refs[bound] = (_join(stem, alias.name), relative)
+                self._imported_from(path, node, names, refs)
             elif isinstance(node, ast.Import):
                 for alias in node.names:
                     stem = alias.name.replace(".", "/") if alias.asname else alias.name.split(".", 1)[0]
                     if self.reaches(stem, False):
                         refs[alias.asname or stem] = (stem, False)
+        self._aliased(statements, names)
+        return names, refs
+
+    def _imported_from(
+        self, path: str, node: ast.ImportFrom, names: set[str], refs: dict[str, tuple[str, bool]]
+    ) -> None:
+        """What ``from … import`` at module level binds to a builder, or to a module that reaches one."""
+
+        stem, relative = self.from_stem(path, node)
+        carried, held = self.carried(stem, relative), self.refs(stem, relative)
+        for alias in node.names:
+            if alias.name == "*":
+                names |= carried
+                refs.update(held)
+                continue
+            bound = alias.asname or alias.name
+            if alias.name in carried:
+                names.add(bound)
+            if alias.name in held:
+                refs[bound] = held[alias.name]
+            elif self.reaches(_join(stem, alias.name), relative):
+                refs[bound] = (_join(stem, alias.name), relative)
+
+    @staticmethod
+    def _aliased(statements: list[ast.stmt], names: set[str]) -> None:
+        """Add to ``names`` every module name an assignment gives one of them (``make = build``)."""
+
         grown = True
         while grown:
             grown = False
@@ -1968,7 +1982,6 @@ class _CallerSearch:
                     if added:
                         names |= added
                         grown = True
-        return names, refs
 
     def outside(self, scope: str) -> tuple[list[Interference], str | None]:
         """Each file outside ``scope`` that may call a builder, at its first such place; and why not all were read."""
@@ -2052,18 +2065,21 @@ class _CallerScan:
                     if search.reaches(stem, False):
                         self.modules[alias.asname or stem] = (stem, False)
 
-    def _bind_from(self, node: ast.ImportFrom) -> None:
-        search = self.search
-        stem, relative = search.from_stem(self.path, node)
+    def _bind_machinery(self, node: ast.ImportFrom) -> None:
+        """A loader under another name loads as the loader does; a name from the machinery is one too."""
+
         if not node.level and node.module == "sys":
             self.sys_modules.update(alias.asname or alias.name for alias in node.names if alias.name == "modules")
         for alias in node.names:
-            # A loader under another name loads as the loader does; a module
-            # of the machinery (``from importlib import util``) is one too.
             if alias.name in _MODULE_LOADERS:
                 self.loaders.add(alias.asname or alias.name)
             elif not node.level and (node.module or "").split(".", 1)[0] in _MACHINERY:
                 self.machinery.add(alias.asname or alias.name)
+
+    def _bind_from(self, node: ast.ImportFrom) -> None:
+        search = self.search
+        stem, relative = search.from_stem(self.path, node)
+        self._bind_machinery(node)
         carried, held = search.carried(stem, relative), search.refs(stem, relative)
         for alias in node.names:
             if alias.name == "*":
@@ -2086,17 +2102,7 @@ class _CallerScan:
         if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
             self._name(node, parent)
         elif isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Load):
-            receiver = node.value
-            if isinstance(receiver, ast.Name) and receiver.id in self.sys_names and node.attr == "modules":
-                self._module_table(node, parent)
-            if isinstance(receiver, ast.Name) and receiver.id in self.builtins_names and node.attr in {"exec", "eval"}:
-                self._place(node, f"may run code from a string ({node.attr})")
-            if node.attr in _INTROSPECTION_ATTRIBUTES:
-                self._place(node, f"reads {node.attr}")
-            if node.attr in _MODULE_LOADERS and not (isinstance(parent, ast.Call) and parent.func is node):
-                self._place(node, f"holds the module loader {node.attr} as a value")
-            if isinstance(receiver, ast.Name) and receiver.id in self.machinery and node.attr in _NAMESPACE_DUNDERS:
-                self._place(node, f"reads {receiver.id}.{node.attr}")
+            self._attribute(node, parent)
         elif isinstance(node, ast.Subscript) and isinstance(node.value, ast.Name) and node.value.id in self.builtins_names:
             self._place(node, "may run code from a string (a built-in looked up by name)")
         elif isinstance(node, ast.ImportFrom) and node.module == "builtins" and not node.level:
@@ -2108,6 +2114,19 @@ class _CallerScan:
             # A bare string statement (a docstring) is never run.
             if not isinstance(parent, ast.Expr) and self.strings.search(node.value):
                 self._place(node, f"names a builder in the string {_short(node)}")
+
+    def _attribute(self, node: ast.Attribute, parent: ast.AST | None) -> None:
+        receiver = node.value.id if isinstance(node.value, ast.Name) else None
+        if receiver in self.sys_names and node.attr == "modules":
+            self._module_table(node, parent)
+        if receiver in self.builtins_names and node.attr in {"exec", "eval"}:
+            self._place(node, f"may run code from a string ({node.attr})")
+        if node.attr in _INTROSPECTION_ATTRIBUTES:
+            self._place(node, f"reads {node.attr}")
+        if node.attr in _MODULE_LOADERS and not (isinstance(parent, ast.Call) and parent.func is node):
+            self._place(node, f"holds the module loader {node.attr} as a value")
+        if receiver in self.machinery and node.attr in _NAMESPACE_DUNDERS:
+            self._place(node, f"reads {receiver}.{node.attr}")
 
     def _name(self, node: ast.Name, parent: ast.AST | None) -> None:
         if node.id in self.builders:

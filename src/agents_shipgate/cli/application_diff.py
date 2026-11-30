@@ -819,6 +819,7 @@ def observe(found: _Discovered, *, max_python_files: int, census: bool) -> Obser
     result.sources = [{"type": s.type, "path": s.path} for s in sources]
     for source in sources:
         _observe_source(result, root, source)
+    _attach_call_sites(result)
     return result
 
 
@@ -1022,6 +1023,26 @@ def _read_by_scope(root: Path, target: Path) -> bool:
     )
 
 
+def _note_supplied(result: Observations, path: str, observation: Any) -> tuple[str, str]:
+    """The agent an observation constructs, ``(path, name)``, with the builders a caller's
+    arguments reach its construction through and the calls, when they do (#1148)."""
+
+    key = (path, observation.agent)
+    if observation.supplying_builders:
+        builders, calls = result.supplied.setdefault(key, ([], []))
+        builders.extend(item for item in observation.supplying_builders if item not in builders)
+        calls.extend(item for item in observation.supplying_calls if item not in calls)
+    return key
+
+
+def _attach_call_sites(result: Observations) -> None:
+    """A binding of an agent a builder's caller supplies is a binding of the agent that call builds (#1148)."""
+
+    for key, binding in result.bindings.items():
+        if key[:2] in result.supplied:
+            binding["call_sites"] = list(result.supplied[key[:2]][1])
+
+
 def _observe_source(result: Observations, root: Path, source: ToolSourceConfig) -> None:
     """Each reader's unlocated gaps cover its input file, not other sources.
 
@@ -1046,11 +1067,7 @@ def _observe_source(result: Observations, root: Path, source: ToolSourceConfig) 
     for item in loaded:
         for observation in item.binding_observations:
             path = _source_path(root, observation.source)
-            constructed.add((path, observation.agent))
-            if observation.supplying_builders:
-                builders, calls = result.supplied.setdefault((path, observation.agent), ([], []))
-                builders.extend(item for item in observation.supplying_builders if item not in builders)
-                calls.extend(item for item in observation.supplying_calls if item not in calls)
+            constructed.add(_note_supplied(result, path, observation))
             if observation.handoff_issues:
                 guessed_handoffs.setdefault((path, observation.agent), {}).update(observation.handoff_issues)
             if observation.source_identity_fallback:
@@ -1382,11 +1399,6 @@ def _observe_source(result: Observations, root: Path, source: ToolSourceConfig) 
             result.bindings[key]["binding_location"] = listed[0]
             if len(listed) > 1:
                 result.bindings[key]["construction_sites"] = listed
-    # A binding of an agent a builder's caller supplies is a binding of the
-    # agent that call builds, not of every agent the builder names (#1148).
-    for key, binding in result.bindings.items():
-        if key[:2] in result.supplied:
-            binding["call_sites"] = list(result.supplied[key[:2]][1])
 
     settings_by_agent: dict[tuple[str, str], dict[str, str] | None] = {}
     settings_issues: dict[tuple[str, str], set[str]] = {}
@@ -1871,9 +1883,6 @@ def compare(
                     doubts = sorted(kept)
         candidate_change = kind
         kind, uncertainty, caveats = _settle_row(kind, uncertainty, key, before, after, base, head, target_moves)
-        # A binding a builder's caller supplies is the binding of the agent
-        # that call builds (#1148): the question names it.
-        agent = _built_by(key[1], before if after is None else after, base if after is None else head)
         rows.append(
             {
                 "agent": key[1],
@@ -1910,11 +1919,7 @@ def compare(
                 "review_question": (
                     f"Resolve the named uncertainty before treating {key[1]}.{key[2]} as {candidate_change}."
                     if uncertainty
-                    else f"Should {agent} hold {key[2]} {_bound(after)} rather than {_bound(before)}?"
-                    if only_condition
-                    else f"Should {agent} have this {kind} binding to {key[2]}? Review what the tool object is and where it is built."
-                    if _noun(before, after) == "tool object"
-                    else f"Should {agent} have this {kind} binding to {key[2]}? Review the before/after signature and implementation locations."
+                    else _review_question(key, kind, before, after, base, head, only_condition=only_condition)
                 ),
             }
         )
@@ -2767,6 +2772,26 @@ def _raise_writes(
                 side.gap(message, source=source, agent=agent, tool=tool, doubts=(DOUBT_CONSTRUCTION,))
 
 
+def _review_question(
+    key: tuple[str, str, str],
+    kind: str,
+    before: dict[str, Any] | None,
+    after: dict[str, Any] | None,
+    base: Observations,
+    head: Observations,
+    *,
+    only_condition: bool,
+) -> str:
+    """A stated row's question, asked of the agent the calls that supplied its lists build (#1148)."""
+
+    agent = _built_by(key[1], before if after is None else after, base if after is None else head)
+    if only_condition:
+        return f"Should {agent} hold {key[2]} {_bound(after)} rather than {_bound(before)}?"
+    if _noun(before, after) == "tool object":
+        return f"Should {agent} have this {kind} binding to {key[2]}? Review what the tool object is and where it is built."
+    return f"Should {agent} have this {kind} binding to {key[2]}? Review the before/after signature and implementation locations."
+
+
 def _built_by(agent: str, binding: dict[str, Any] | None, side: Observations) -> str:
     """``agent``, or the agent the calls that supplied its lists build, spelled from the repository root (#1148)."""
 
@@ -3549,10 +3574,7 @@ def _print_rows(payload: dict[str, Any], _one_line: Any) -> None:
                     f"  {side}: {_one_line(value.get('signature') or value['tool'])} at {_one_line(value.get('binding_location'))}"
                     + (f" (also listed at {_one_line(', '.join(also))})" if also else "")
                 )
-                if value.get("call_sites"):
-                    # The agent the call that supplied its lists builds (#1148).
-                    sites = value["call_sites"]
-                    typer.echo(f"    built by the call{'s' if len(sites) > 1 else ''} at {_one_line(', '.join(sites))}")
+                _print_call_sites(value, _one_line)
                 if value.get("agent_settings"):
                     settings = value["agent_settings"]
                     typer.echo("    declared settings: " + ", ".join(f"{key}={item}" for key, item in settings.items()))
@@ -3593,6 +3615,14 @@ def _print_rows(payload: dict[str, Any], _one_line: Any) -> None:
     for side in ("base", "head"):
         for limit in payload[side]["limits"]:
             typer.echo(f"  {side} limit: {_one_line(limit)}")
+
+
+def _print_call_sites(value: dict[str, Any], _one_line: Any) -> None:
+    """The calls that built the agent a side is about, when a builder's caller supplies its lists (#1148)."""
+
+    sites = value.get("call_sites") or []
+    if sites:
+        typer.echo(f"    built by the call{'s' if len(sites) > 1 else ''} at {_one_line(', '.join(sites))}")
 
 
 def _print_caveats(row: dict[str, Any], _one_line: Any) -> None:
