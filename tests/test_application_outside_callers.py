@@ -1,0 +1,388 @@
+"""#1148: a call of a builder outside the derived scope builds another agent of the name.
+
+When a builder's parameters supply an agent's lists, every call of it builds
+its own agent under the name the construction gives. A scope derived from the
+change (``svc``) reads the calls inside it; one above it (``main.py``) builds
+an agent of that name with lists the comparison never read. The benchmark's
+first rule is that ``compared`` is never answered while a binding is
+unobservable, so:
+
+- a call outside the read scope, by any route the search cannot rule out, is a
+  caller census the comparison did not establish: the answer is ``partial``
+  and every row of the agent carries it as a caveat that names the place;
+- a search that did not finish is the same caveat, naming why;
+- every row of such an agent, and its review question, names the call that
+  built the agent it is about (``svc/default_agent.py:3``);
+- with no call outside the scope, the removal is established.
+"""
+
+from __future__ import annotations
+
+import pytest
+from test_application_diff import commit, run
+from test_application_diff import repo as repo
+from typer.testing import CliRunner
+
+from agents_shipgate.cli import application_evidence
+from agents_shipgate.cli.application_caveats import ELSEWHERE, reason_class
+from agents_shipgate.cli.application_evidence import build_index
+from agents_shipgate.cli.main import app
+
+SDK_BUILDERS = '''from agents import Agent, function_tool
+
+@function_tool
+def read_record(record_id: str) -> str:
+    """Read a record."""
+    return record_id
+
+@function_tool
+def delete_record(record_id: str) -> str:
+    """Delete a record."""
+    return record_id
+
+def build(tools):
+    return Agent(name="records", instructions="Manage records.", tools=tools)
+'''
+ADK_BUILDERS = '''from google.adk.agents import LlmAgent
+
+def read_record(record_id: str) -> str:
+    """Read a record."""
+    return record_id
+
+def delete_record(record_id: str) -> str:
+    """Delete a record."""
+    return record_id
+
+def build(tools):
+    return LlmAgent(name="records", model="gemini-2.0-flash", instruction="Manage records.", tools=tools)
+'''
+BUILDERS = {"sdk": SDK_BUILDERS, "adk": ADK_BUILDERS}
+#: The issue's unchanged caller, at the repository root.
+MAIN = """from svc.builders import build, delete_record, read_record
+
+privileged_agent = build([read_record, delete_record])
+"""
+BEFORE = """from svc.builders import build, delete_record, read_record
+
+default_agent = build([read_record, delete_record])
+"""
+AFTER = """from svc.builders import build, read_record
+
+default_agent = build([read_record])
+"""
+
+
+def _base(framework: str, **extra: str | None) -> dict[str, str | None]:
+    files: dict[str, str | None] = {
+        "svc/__init__.py": "",
+        "svc/builders.py": BUILDERS[framework],
+        "svc/default_agent.py": BEFORE,
+    }
+    files.update(extra)
+    return files
+
+
+def _text(repo, base: str, head: str, *args: str) -> str:
+    result = CliRunner().invoke(
+        app, ["diff", "--application", "--workspace", str(repo), "--base", base, "--head", head, *args]
+    )
+    assert result.exit_code == 0, result.output
+    return result.output
+
+
+def _removed(payload: dict) -> dict:
+    (row,) = [row for row in payload["rows"] if row["tool"] == "delete_record"]
+    return row
+
+
+def _caveat_places(row: dict) -> set[str]:
+    return {caveat["at"] for caveat in row["caveats"]}
+
+
+# -- the issue's four files --------------------------------------------------
+
+
+@pytest.mark.parametrize("framework", ["sdk", "adk"])
+def test_a_caller_above_the_derived_scope_keeps_the_removal_from_being_compared(repo, framework):
+    base = commit(repo, _base(framework, **{"main.py": MAIN}))
+    head = commit(repo, {"svc/default_agent.py": AFTER})
+    result = run(repo, base, head)
+    assert result["scope_selection"]["scopes"] == ["svc"]
+    assert result["comparison_status"] == "partial"
+    row = _removed(result)
+    # Stated about the call that built the agent read, with the unread call
+    # above the scope as its caveat, on both sides.
+    assert row["change"] == "removed"
+    assert {caveat["side"] for caveat in row["caveats"]} == {"base", "head"}
+    assert _caveat_places(row) == {"main.py:3"}
+    for caveat in row["caveats"]:
+        assert "the repository's main.py:3 calls build" in caveat["reason"]
+        assert reason_class(caveat["reason"]) == ELSEWHERE
+    assert row["before"]["call_sites"] == ["svc/default_agent.py:3"]
+    assert "records, as built by the call at svc/default_agent.py:3," in row["review_question"]
+    (finding,) = result["summary"]["findings"]
+    assert finding["status"] == "partial"
+    assert [question["question"] for question in finding["questions"]] == [
+        "Is it intended that records, as built by the call at svc/default_agent.py:3, no longer holds delete_record?"
+    ]
+    text = _text(repo, base, head)
+    assert text.startswith("Application comparison: partial")
+    assert "the repository's main.py:3 calls build" in text
+    assert "built by the call at svc/default_agent.py:3" in text
+    assert "Is it intended that records, as built by the call at svc/default_agent.py:3," in text
+
+
+@pytest.mark.parametrize("framework", ["sdk", "adk"])
+def test_with_no_caller_outside_the_scope_the_removal_is_established_about_its_call(repo, framework):
+    base = commit(repo, _base(framework))
+    head = commit(repo, {"svc/default_agent.py": AFTER})
+    result = run(repo, base, head)
+    assert result["comparison_status"] == "compared"
+    row = _removed(result)
+    assert row["change"] == "removed"
+    assert row["caveats"] == []
+    assert row["uncertainty"] == {}
+    assert row["before"]["call_sites"] == ["svc/default_agent.py:3"]
+    assert result["summary"]["findings"][0]["questions"][0]["question"] == (
+        "Is it intended that records, as built by the call at svc/default_agent.py:3, no longer holds delete_record?"
+    )
+
+
+@pytest.mark.parametrize("framework", ["sdk", "adk"])
+def test_a_caller_inside_the_scope_stays_partial_and_is_no_outside_caller(repo, framework):
+    base = commit(repo, _base(framework, **{"svc/main.py": MAIN}))
+    head = commit(repo, {"svc/default_agent.py": AFTER})
+    result = run(repo, base, head)
+    assert result["comparison_status"] == "partial"
+    # Both calls are read: the agent is built twice, so no row is stated.
+    assert [row for row in result["rows"] if row["change"] != "not_established"] == []
+    assert any("more than once" in reason for reason in result["head"]["limits"])
+    assert not any("outside the read scope" in reason for reason in result["head"]["limits"])
+    # The search names no outside caller, since the only other call is read;
+    # from a narrower scope, both calls are outside it.
+    index = _index(repo, head)
+    assert index.outside_callers([("svc/builders.py", "build")], "svc") == ([], None)
+    assert [item.place for item in index.outside_callers([("svc/builders.py", "build")], "svc/sub")[0]] == [
+        "svc/default_agent.py:3",
+        "svc/main.py:3",
+    ]
+
+
+@pytest.mark.parametrize("framework", ["sdk", "adk"])
+def test_the_repository_root_reads_every_call_and_an_explicit_scope_names_the_one_above(repo, framework):
+    base = commit(repo, _base(framework, **{"main.py": MAIN}))
+    head = commit(repo, {"svc/default_agent.py": AFTER})
+    whole = run(repo, base, head, "--scope", ".")
+    assert whole["comparison_status"] == "partial"
+    assert [row for row in whole["rows"] if row["change"] != "not_established"] == []
+    assert not any("outside the read scope" in limit for limit in whole["head"]["limits"])
+    explicit = run(repo, base, head, "--scope", "svc")
+    assert explicit["comparison_status"] == "partial"
+    assert _caveat_places(_removed(explicit)) == {"main.py:3"}
+
+
+def test_a_test_that_calls_the_builder_is_not_a_caller(repo):
+    # Test code is not the application (#876): it neither establishes nor
+    # doubts an agent.
+    base = commit(repo, _base("sdk", **{"tests/test_records.py": MAIN}))
+    head = commit(repo, {"svc/default_agent.py": AFTER})
+    result = run(repo, base, head)
+    assert result["comparison_status"] == "compared"
+    assert _removed(result)["before"]["call_sites"] == ["svc/default_agent.py:3"]
+
+
+# -- the benchmark's rule: no `compared` while a caller is unread --------------
+
+#: Every route by which code outside the scope may call the builder, each
+#: with the line the caveat names.
+ROUTES = {
+    "a_direct_call": (MAIN, "main.py:3"),
+    "an_alias": ("from svc.builders import build\nb = build\nagent = b([])\n", "main.py:2"),
+    "an_unused_import_of_a_name_used_later": (
+        "from svc.builders import build as make\n\n\ndef run():\n    return make([])\n",
+        "main.py:5",
+    ),
+    "an_attribute": ("import svc.builders\n\nagent = svc.builders.build([])\n", "main.py:3"),
+    "a_module_alias": ("from svc import builders as b\n\nagent = b.build([])\n", "main.py:3"),
+    "a_relative_module": ("from .svc import builders\n\nagent = builders.build([])\n", "main.py:3"),
+    "getattr_on_the_module": (
+        "from svc import builders\n\nagent = getattr(builders, 'build')([])\n",
+        "main.py:3",
+    ),
+    "the_module_dict": ("import svc.builders as b\n\nagent = b.__dict__['build']([])\n", "main.py:3"),
+    "a_star_import": ("from svc.builders import *\n\nagent = build([])\n", "main.py:1"),
+    "a_literal_import_module": (
+        "import importlib\n\nagent = importlib.import_module('svc.builders').build([])\n",
+        "main.py:3",
+    ),
+    "a_computed_import_module": (
+        "import importlib\nimport sys\n\nmodule = importlib.import_module(sys.argv[1])\nagent = module.build([])\n",
+        "main.py:4",
+    ),
+    "a_computed_import_handed_on": (
+        "import importlib\n\n\ndef load(name):\n    return importlib.import_module(name)\n",
+        "main.py:5",
+    ),
+    "dunder_import": ("agent = __import__('svc.builders').builders.build([])\n", "main.py:1"),
+    "a_sys_modules_lookup": (
+        "import sys\nimport svc.builders  # noqa\n\nagent = sys.modules['svc.builders'].build([])\n",
+        "main.py:4",
+    ),
+    "a_computed_sys_modules_lookup": (
+        "import sys\n\nagent = getattr(sys.modules[sys.argv[1]], sys.argv[2])([])\n",
+        "main.py:3",
+    ),
+    "exec": ("exec(open('cmd.txt').read())\n", "main.py:1"),
+    "eval_of_a_literal_naming_it": ("agent = eval('__import__(\"svc.builders\")')\n", "main.py:1"),
+    "a_string_entry_point": (
+        "from pkgutil import resolve_name\n\nfactory = resolve_name('svc.builders:build')\n",
+        "main.py:3",
+    ),
+    "a_frame_s_globals": ("import sys\n\n\ndef grab():\n    return sys._getframe(1).f_globals\n", "main.py:5"),
+    "its_own_namespace": (
+        "from svc.builders import build  # noqa\n\nagent = globals()['bu' + 'ild']([])\n",
+        "main.py:3",
+    ),
+    "its_own_module_entry": (
+        "import sys\nfrom svc.builders import build  # noqa\n\nagent = getattr(sys.modules[__name__], 'bu' + 'ild')([])\n",
+        "main.py:4",
+    ),
+    "a_loader_under_another_name": (
+        "import sys\nfrom importlib import import_module as load\n\nagent = load(sys.argv[1]).build([])\n",
+        "main.py:4",
+    ),
+    "a_loader_held_as_a_value": (
+        "import importlib\nimport sys\n\nload = importlib.import_module\nagent = load(sys.argv[1]).build([])\n",
+        "main.py:4",
+    ),
+    "a_loader_looked_up_by_name": (
+        "import importlib\nimport sys\n\nagent = getattr(importlib, sys.argv[1])(sys.argv[2]).build([])\n",
+        "main.py:4",
+    ),
+}
+
+
+@pytest.mark.parametrize("route", sorted(ROUTES))
+def test_no_compared_answer_while_a_caller_of_the_builder_is_unread(repo, route):
+    caller, place = ROUTES[route]
+    base = commit(repo, _base("sdk", **{"main.py": caller, "__init__.py": ""}))
+    head = commit(repo, {"svc/default_agent.py": AFTER})
+    result = run(repo, base, head)
+    assert result["comparison_status"] == "partial", route
+    row = _removed(result)
+    assert row["change"] == "removed"
+    assert _caveat_places(row) == {place}, row["caveats"]
+
+
+def test_a_re_export_above_the_builder_carries_it_to_its_importers(repo):
+    # ``svc/__init__.py`` re-exports the builder; the call above the scope
+    # imports it from there, through a second, aliased re-export.
+    base = commit(
+        repo,
+        _base(
+            "sdk",
+            **{
+                "svc/__init__.py": "from .builders import build\n",
+                "lib/__init__.py": "",
+                "lib/facade.py": "from svc import build as make  # re-exported\n",
+                "main.py": "from lib.facade import make\n\nagent = make([])\n",
+            },
+        ),
+    )
+    head = commit(repo, {"svc/default_agent.py": AFTER})
+    result = run(repo, base, head)
+    assert result["comparison_status"] == "partial"
+    # Only the call is a place: the unused re-export in lib/facade.py is not.
+    assert _caveat_places(_removed(result)) == {"main.py:3"}
+
+
+def test_a_registry_that_holds_the_builder_is_followed(repo):
+    base = commit(
+        repo,
+        _base(
+            "sdk",
+            **{
+                "svc/registry.py": "from svc.builders import build\n\nBUILDERS = {'records': build}\n",
+                "main.py": "from svc.registry import BUILDERS\n\nagent = BUILDERS['records']([])\n",
+            },
+        ),
+    )
+    head = commit(repo, {"svc/default_agent.py": AFTER})
+    result = run(repo, base, head)
+    # The registry is a value use inside the scope, which the reader already
+    # names; the search names the call through it above the scope too.
+    assert result["comparison_status"] == "partial"
+    assert any("the repository's main.py:3 uses BUILDERS" in limit for limit in result["head"]["limits"])
+
+
+#: Code outside the scope that provably reaches no builder, each with what the
+#: search sets aside.
+UNRELATED = {
+    "another_name_of_the_module": "from svc.builders import read_record\n\nprint(read_record('1'))\n",
+    "another_attribute_of_the_module": "import svc.builders\n\nprint(svc.builders.read_record)\n",
+    "another_module_of_the_package": "import svc.config\n\nprint(svc.config.VALUE)\n",
+    "a_literal_import_of_other_code": "import importlib\n\njson = importlib.import_module('json')\n",
+    "a_computed_import_read_for_other_names": (
+        "import importlib\nimport sys\n\nplugin = importlib.import_module(sys.argv[1])\nplugin.setup()\n"
+    ),
+    "a_membership_test": "import sys\n\nloaded = 'svc' in sys.modules\n",
+    "a_method_named_eval": "def score(model):\n    model.eval()\n    return model\n",
+    "a_method_named_reload": "def refresh(settings, path):\n    current = settings.reload(path)\n    return current\n",
+    "a_literal_getattr_on_the_machinery": "import importlib\n\nutil = getattr(importlib, 'util')\n",
+    "a_local_build": "def build(tools):\n    return list(tools)\n\nresult = build([1])\n",
+    "a_docstring": '"""Calls svc.builders:build on start-up."""\n',
+}
+
+
+@pytest.mark.parametrize("shape", sorted(UNRELATED))
+def test_code_that_provably_reaches_no_builder_is_not_a_caller(repo, shape):
+    base = commit(
+        repo,
+        _base("sdk", **{"main.py": UNRELATED[shape], "svc/config.py": "VALUE = 1\n"}),
+    )
+    head = commit(repo, {"svc/default_agent.py": AFTER})
+    result = run(repo, base, head)
+    assert result["comparison_status"] == "compared", result["head"]["limits"]
+    assert _removed(result)["before"]["call_sites"] == ["svc/default_agent.py:3"]
+
+
+# -- a search that does not finish ---------------------------------------------
+
+
+def test_an_unparsable_file_outside_the_scope_leaves_the_census_open(repo):
+    base = commit(repo, _base("sdk", **{"tools/broken.py": "def broken(:\n"}))
+    head = commit(repo, {"svc/default_agent.py": AFTER})
+    result = run(repo, base, head)
+    assert result["comparison_status"] == "partial"
+    row = _removed(result)
+    assert row["change"] == "removed"
+    assert row["caveats"]
+    for caveat in row["caveats"]:
+        assert "the search did not finish (tools/broken.py could not be parsed)" in caveat["reason"]
+        assert reason_class(caveat["reason"]) == ELSEWHERE
+
+
+def test_a_file_over_the_bound_leaves_the_census_open(repo, monkeypatch):
+    monkeypatch.setattr(application_evidence, "MAX_FILE_BYTES", 400)
+    base = commit(repo, _base("sdk", **{"tools/large.py": "VALUE = 1\n" * 60}))
+    head = commit(repo, {"svc/default_agent.py": AFTER})
+    result = run(repo, base, head)
+    assert result["comparison_status"] == "partial"
+    for caveat in _removed(result)["caveats"]:
+        assert "the search did not finish" in caveat["reason"]
+        assert "exceeds 400 bytes" in caveat["reason"]
+
+
+def test_an_unreadable_file_is_classed_as_the_census_it_leaves_open():
+    index = build_index(
+        [("svc/builders.py", "a", 10), ("main.py", "b", 10)],
+        lambda pending: {"svc/builders.py": SDK_BUILDERS},
+        is_test=lambda path: False,
+    )
+    assert index.outside_callers([("svc/builders.py", "build")], "svc") == ([], "main.py could not be read")
+
+
+def _index(repo, commit_id):
+    from agents_shipgate.cli.application_diff import _evidence
+
+    return _evidence(repo, commit_id, {})

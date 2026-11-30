@@ -464,6 +464,31 @@ class EvidenceIndex:
     #: namespace write). ``"*"`` holds writes into a module the search
     #: cannot name, which may be any module (#1250 review).
     external_bindings: dict[str, set[str | None]] = field(default_factory=dict)
+    #: ``path -> text`` of every product file searched, for the questions
+    #: asked of the whole repository later: who calls a builder (#1148).
+    texts: dict[str, str] = field(default_factory=dict, repr=False)
+    _callers: dict[tuple[tuple[tuple[str, str], ...], str], tuple[list[Interference], str | None]] = field(
+        default_factory=dict, repr=False
+    )
+
+    def outside_callers(self, builders: list[tuple[str, str]], scope: str) -> tuple[list[Interference], str | None]:
+        """Every place outside ``scope`` that may call one of ``builders``, and why the search did not finish.
+
+        ``builders`` are ``(repository-relative module path, function name)``;
+        ``scope`` is the repository-relative directory the comparison read. A
+        place is code that may reach one of the builder functions by any route
+        the search cannot rule out (#1148): see :class:`_CallerSearch`. The
+        second value is None when every product file was searched; otherwise
+        the places found so far are no complete answer.
+        """
+
+        if self.incomplete is not None:
+            return [], self.incomplete
+        key = (tuple(sorted(set(builders))), scope)
+        if key not in self._callers:
+            search = _CallerSearch(self, builders)
+            self._callers[key] = search.outside(scope)
+        return self._callers[key]
 
     def rebinding(self, family: str, roots: set[str], *, path_changed: bool = False) -> list[Interference]:
         """Evidence that what a framework name resolves to is not the framework's.
@@ -568,6 +593,7 @@ def build_index(
     scans = _scan_modules(index, product, texts)
     if scans is not None:
         _link_modules(index, scans)
+        index.texts = {path: texts[path] for path, _, _ in product}
     return index
 
 
@@ -1600,3 +1626,639 @@ def _is_replace(func: ast.expr) -> bool:
     return (isinstance(func, ast.Name) and func.id == "replace") or (
         isinstance(func, ast.Attribute) and func.attr == "replace" and _root_name(func) == "dataclasses"
     )
+
+
+# -- Who else may call a builder (#1148) ----------------------------------
+
+#: Calls that hand back a module chosen by their arguments: by a name, by a
+#: file path, or by an object of it. (``reload`` hands back the module it is
+#: given, which was reached another way the search reads.)
+_MODULE_LOADERS = frozenset(
+    {
+        "import_module",
+        "__import__",
+        "load_module",
+        "module_from_spec",
+        "spec_from_file_location",
+        "spec_from_loader",
+        "load_source",
+        "load_compiled",
+        "load_package",
+        "run_path",
+        "run_module",
+        "getmodule",
+        "resolve_name",
+        "SourceFileLoader",
+        "SourcelessFileLoader",
+        "zipimporter",
+    }
+)
+#: What reads another frame's or function's globals, and what reaches every
+#: live object: a builder is reached through them with no name spelled.
+_INTROSPECTION_ATTRIBUTES = frozenset({"f_globals", "f_locals", "__globals__"})
+_INTROSPECTION_CALLS = frozenset({"get_objects", "get_referrers", "get_referents"})
+#: A module's attributes that reach every name it binds.
+_NAMESPACE_DUNDERS = frozenset({"__dict__", "__getattr__", "__getattribute__", "__loader__", "__spec__"})
+#: Modules whose attributes load modules, run code or reach every object: an
+#: attribute of one looked up by a name the search cannot read may be any of
+#: those (``getattr(importlib, name)``).
+_MACHINERY = frozenset({"importlib", "imp", "runpy", "pkgutil", "inspect", "zipimport", "sys", "builtins", "gc"})
+#: Words a file must spell to reach a builder by run-time lookup, beside the
+#: builder's names and its modules'.
+_DYNAMIC_WORDS = _MODULE_LOADERS | _INTROSPECTION_ATTRIBUTES | _INTROSPECTION_CALLS | _MACHINERY | {
+    "modules",
+    "exec",
+    "eval",
+    "__builtins__",
+}
+#: What a machinery module's attribute may be that reaches a builder.
+_REACHING_ATTRIBUTES = _MODULE_LOADERS | _INTROSPECTION_CALLS | {"exec", "eval", "modules", "_getframe", "currentframe"}
+_STAR_IMPORT = re.compile(r"(?<!\w)import\s+\*")
+#: The most rounds of re-exports followed out of a builder's module.
+MAX_CARRIER_ROUNDS = 16
+
+
+def _join(stem: str, tail: str) -> str:
+    return f"{stem}/{tail}" if stem else tail
+
+
+def _segments(path: str) -> set[str]:
+    """The names an import of ``path`` can spell: its directories and its module's stem."""
+
+    parts = PurePosixPath(path).parts
+    words = set(parts[:-1])
+    stem = PurePosixPath(parts[-1]).stem if parts else ""
+    if stem and stem != "__init__":
+        words.add(stem)
+    return words
+
+
+def _module_level(tree: ast.Module) -> list[ast.stmt]:
+    """Every statement that runs at module scope: inside ``if``, ``try``, ``with`` and loops too."""
+
+    found: list[ast.stmt] = []
+    pending: list[ast.stmt] = list(tree.body)
+    while pending:
+        node = pending.pop(0)
+        found.append(node)
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
+            continue
+        for name in ("body", "orelse", "finalbody", "handlers"):
+            for child in getattr(node, name, []) or []:
+                if isinstance(child, ast.ExceptHandler):
+                    pending.extend(child.body)
+                elif isinstance(child, ast.stmt):
+                    pending.append(child)
+        for case in getattr(node, "cases", []) or []:
+            pending.extend(case.body)
+    return found
+
+
+def _target_names(target: ast.expr) -> set[str]:
+    """The module names an assignment to ``target`` binds, or whose value it changes (``REG[k] = …``)."""
+
+    if isinstance(target, ast.Name):
+        return {target.id}
+    if isinstance(target, ast.Tuple | ast.List):
+        return set().union(*(_target_names(item) for item in target.elts)) if target.elts else set()
+    if isinstance(target, ast.Starred):
+        return _target_names(target.value)
+    root = _root_name(target)
+    return {root} if root is not None else set()
+
+
+def _holds(value: ast.expr, names: set[str]) -> bool:
+    """Whether ``value`` holds one of ``names`` itself, not only what calling it returns."""
+
+    parents = {id(child): parent for parent in ast.walk(value) for child in ast.iter_child_nodes(parent)}
+    for node in ast.walk(value):
+        if not (isinstance(node, ast.Name) and node.id in names and isinstance(node.ctx, ast.Load)):
+            continue
+        parent = parents.get(id(node))
+        if not (isinstance(parent, ast.Call) and parent.func is node):
+            return True
+    return False
+
+
+class _CallerSearch:
+    """Who may call a builder outside the read scope (#1148).
+
+    Another call of a builder whose parameters supply an agent's lists
+    constructs another agent under the same name, with lists the comparison
+    never read. Every product file the index holds is read by syntax; a file
+    is a possible caller when it
+
+    - uses a name it imports from a module that binds a builder: the
+      builder's own module or one that re-exports it (``from .builders import
+      build`` in ``svc/__init__.py``), through any chain of re-exports and
+      module-level aliases (``make = build``, ``REGISTRY = {"r": build}``);
+      star-imports from one; or reads its own namespace while it binds one
+      (``globals()``);
+    - follows a module that binds a builder, or a package above one, to the
+      builder (``svc.builders.build``, ``b.build`` after ``from svc import
+      builders as b``) or to its namespace (``__dict__``), or hands such a
+      module on as a value (``getattr(builders, name)``);
+    - loads a module by a name or a file path that is a builder's module, a
+      re-exporter or a package above one, or by one it computes, unless what
+      it loads is discarded or only read for attributes that are no
+      builder's name and no module's on the way to one
+      (``importlib.import_module(name).setup()``); or reads ``sys.modules``
+      other than by a literal name of other code;
+    - names a builder with its module in a string (``"svc.builders:build"``);
+    - may run code from a string (``exec``, ``eval``, unless handed a literal
+      that spells none of the words above), reads another frame's or
+      function's globals, or reaches every live object.
+
+    Only a name an import provably binds to something else, or an attribute
+    chain that provably leaves the builder's modules, is set aside. An import
+    is matched to repository files generously, by path suffix, so a
+    coincidence errs toward a caller. Code outside the repository and test
+    code are not read.
+    """
+
+    def __init__(self, index: EvidenceIndex, builders: list[tuple[str, str]]) -> None:
+        self.index = index
+        self.paths = set(index.paths)
+        self.by_suffix = _Modules(index.paths).by_suffix
+        #: ``module path -> names it binds to a builder``.
+        self.names: dict[str, set[str]] = {}
+        #: ``module path -> {name: (stem, relative)}``: names it binds, at
+        #: module level, to a module that reaches a builder.
+        self.module_refs: dict[str, dict[str, tuple[str, bool]]] = {}
+        for path, name in builders:
+            self.names.setdefault(path, set()).add(name)
+        self.trees: dict[str, ast.Module] = {}
+        self.incomplete: str | None = None
+
+    # -- resolution ---------------------------------------------------------
+    def targets(self, stem: str, relative: bool) -> list[str]:
+        """The repository modules an import of ``stem`` may load: exactly when relative, else by path suffix."""
+
+        if relative:
+            spelled = [f"{stem}.py", f"{stem}/__init__.py"] if stem else ["__init__.py"]
+            return [path for path in spelled if path in self.paths]
+        return [*self.by_suffix.get(f"{stem}.py", []), *self.by_suffix.get(f"{stem}/__init__.py", [])]
+
+    def carried(self, stem: str, relative: bool) -> set[str]:
+        """The builder names a module ``stem`` names binds."""
+
+        found: set[str] = set()
+        for path in self.targets(stem, relative):
+            found |= self.names.get(path, set())
+        return found
+
+    def refs(self, stem: str, relative: bool) -> dict[str, tuple[str, bool]]:
+        """The names a module ``stem`` names binds to a module that reaches a builder."""
+
+        found: dict[str, tuple[str, bool]] = {}
+        for path in self.targets(stem, relative):
+            found.update(self.module_refs.get(path, {}))
+        return found
+
+    def reaches(self, stem: str, relative: bool) -> bool:
+        """Whether a module ``stem`` names binds a builder or a module on the way to one, or is a package above one."""
+
+        if self.carried(stem, relative) or self.refs(stem, relative):
+            return True
+        holders = [*self.names, *self.module_refs]
+        if relative:
+            return any(path.startswith(stem + "/") for path in holders) if stem else bool(holders)
+        return any(f"/{stem}/" in f"/{path}" for path in holders)
+
+    def from_stem(self, path: str, node: ast.ImportFrom) -> tuple[str, bool]:
+        """The module ``from … import`` at ``path`` names: ``(stem, relative)``."""
+
+        module = (node.module or "").replace(".", "/")
+        if not node.level:
+            return module, False
+        base = PurePosixPath(path).parent
+        for _ in range(node.level - 1):
+            base = base.parent
+        return _join("" if str(base) in {"", "."} else base.as_posix(), module), True
+
+    def names_module(self, text: str) -> bool:
+        """Whether a literal module name or file path may be a builder's module, a re-exporter or above one."""
+
+        if not text or (text.startswith(".") and not text.startswith("./")):
+            return True  # Relative to a package the call computes.
+        if "/" in text or "\\" in text or text.endswith((".py", ".pyc")):
+            path = text.replace("\\", "/").removeprefix("./")
+            if path.startswith("/") or ".." in path.split("/"):
+                return True  # Outside what the search can name.
+            return self.reaches(path.removesuffix(".pyc").removesuffix(".py").rstrip("/"), False)
+        return self.reaches(text.split(":", 1)[0].replace(".", "/"), False)
+
+    @property
+    def all_names(self) -> set[str]:
+        found: set[str] = set()
+        for names in self.names.values():
+            found |= names
+        return found
+
+    def words(self, *, dynamic: bool) -> re.Pattern[str]:
+        """What a file must spell to reach a builder: its names, its modules' and, for a caller, run-time lookup."""
+
+        words = set(_DYNAMIC_WORDS) if dynamic else set()
+        for path, names in self.names.items():
+            words |= names | _segments(path)
+        for path, refs in self.module_refs.items():
+            words |= set(refs) | _segments(path)
+        ordered = sorted((re.escape(word) for word in words if word), key=len, reverse=True)
+        return re.compile(r"(?<!\w)(?:" + "|".join(ordered) + r")(?!\w)")
+
+    def reaching_words(self) -> set[str]:
+        """Every attribute that may lead to a builder: its names, a namespace, a module on the way to one."""
+
+        words = set(_NAMESPACE_DUNDERS) | self.all_names
+        for path in [*self.names, *self.module_refs]:
+            words |= _segments(path) | set(self.module_refs.get(path, {}))
+        return words
+
+    def string_names(self) -> re.Pattern[str] | None:
+        """A builder named with its module in a string: ``"svc.builders:build"``, ``"builders.build"``."""
+
+        spelled = sorted(
+            {
+                f"{re.escape(_module_tail(path))}[.:]{re.escape(name)}"
+                for path, names in self.names.items()
+                for name in names
+            }
+        )
+        return re.compile(r"(?<!\w)(?:" + "|".join(spelled) + r")(?!\w)") if spelled else None
+
+    # -- the search -----------------------------------------------------------
+    def _candidate(self, path: str, pattern: re.Pattern[str]) -> bool:
+        text = self.index.texts[path]
+        # An identifier is read normalized (NFKC): non-ASCII text is always read.
+        return not text.isascii() or pattern.search(text) is not None or _STAR_IMPORT.search(text) is not None
+
+    def _tree(self, path: str) -> ast.Module | None:
+        if path not in self.trees:
+            try:
+                self.trees[path] = parse_python(self.index.texts[path], filename=path)
+            except (SyntaxError, ValueError, RecursionError):
+                self.incomplete = f"{path} could not be parsed"
+                return None
+        return self.trees[path]
+
+    def _settle_carriers(self) -> None:
+        """Every module that re-exports a builder, or a module on the way to one, through any chain."""
+
+        for _ in range(MAX_CARRIER_ROUNDS):
+            pattern = self.words(dynamic=False)
+            grown = False
+            for path in sorted(self.paths):
+                if not self._candidate(path, pattern):
+                    continue
+                tree = self._tree(path)
+                if tree is None:
+                    return
+                try:
+                    names, refs = self._module_bindings(path, tree)
+                except RecursionError:
+                    self.incomplete = f"{path} is nested too deeply to search"
+                    return
+                if names != self.names.get(path, set()) or refs != self.module_refs.get(path, {}):
+                    grown = True
+                if names:
+                    self.names[path] = names
+                if refs:
+                    self.module_refs[path] = refs
+            if not grown:
+                return
+        self.incomplete = f"re-exports of the builder pass through more than {MAX_CARRIER_ROUNDS} rounds"
+
+    def _module_bindings(self, path: str, tree: ast.Module) -> tuple[set[str], dict[str, tuple[str, bool]]]:
+        """The names ``path`` binds at module level to a builder, and to a module that reaches one."""
+
+        names = set(self.names.get(path, set()))
+        refs = dict(self.module_refs.get(path, {}))
+        statements = _module_level(tree)
+        for node in statements:
+            if isinstance(node, ast.ImportFrom):
+                stem, relative = self.from_stem(path, node)
+                carried, held = self.carried(stem, relative), self.refs(stem, relative)
+                for alias in node.names:
+                    if alias.name == "*":
+                        names |= carried
+                        refs.update(held)
+                        continue
+                    bound = alias.asname or alias.name
+                    if alias.name in carried:
+                        names.add(bound)
+                    if alias.name in held:
+                        refs[bound] = held[alias.name]
+                    elif self.reaches(_join(stem, alias.name), relative):
+                        refs[bound] = (_join(stem, alias.name), relative)
+            elif isinstance(node, ast.Import):
+                for alias in node.names:
+                    stem = alias.name.replace(".", "/") if alias.asname else alias.name.split(".", 1)[0]
+                    if self.reaches(stem, False):
+                        refs[alias.asname or stem] = (stem, False)
+        grown = True
+        while grown:
+            grown = False
+            for node in statements:
+                if not (isinstance(node, ast.Assign | ast.AnnAssign | ast.AugAssign) and node.value is not None):
+                    continue
+                if not _holds(node.value, names):
+                    continue
+                for target in node.targets if isinstance(node, ast.Assign) else [node.target]:
+                    added = _target_names(target) - names
+                    if added:
+                        names |= added
+                        grown = True
+        return names, refs
+
+    def outside(self, scope: str) -> tuple[list[Interference], str | None]:
+        """Each file outside ``scope`` that may call a builder, at its first such place; and why not all were read."""
+
+        self._settle_carriers()
+        if self.incomplete is not None:
+            return [], self.incomplete
+        pattern = self.words(dynamic=True)
+        strings = self.string_names()
+        reaching = self.reaching_words()
+        found: list[Interference] = []
+        for path in sorted(self.index.texts):
+            if path == scope or path.startswith(scope + "/") or not self._candidate(path, pattern):
+                continue
+            tree = self._tree(path)
+            if tree is None:
+                return found, self.incomplete
+            try:
+                place = _CallerScan(self, path, tree, pattern=pattern, strings=strings, reaching=reaching).first()
+            except RecursionError:
+                return found, f"{path} is nested too deeply to search"
+            if place is not None:
+                found.append(Interference("caller", path, place[0], place[1]))
+        return found, None
+
+
+class _CallerScan:
+    """One file's first place that may call a builder (:class:`_CallerSearch`)."""
+
+    def __init__(
+        self,
+        search: _CallerSearch,
+        path: str,
+        tree: ast.Module,
+        *,
+        pattern: re.Pattern[str],
+        strings: re.Pattern[str] | None,
+        reaching: set[str],
+    ) -> None:
+        self.search = search
+        self.path = path
+        self.tree = tree
+        self.words = pattern
+        self.strings = strings
+        self.reaching = reaching
+        self.parents = {id(child): parent for parent in ast.walk(tree) for child in ast.iter_child_nodes(parent)}
+        #: ``bound name -> the builder name its import binds``.
+        self.builders: dict[str, str] = {}
+        #: ``bound name -> (stem, relative)`` of a module that reaches a builder.
+        self.modules: dict[str, tuple[str, bool]] = {}
+        #: Names bound to a module loader by import (``from importlib import
+        #: import_module as load``), and to a machinery module.
+        self.loaders: set[str] = set()
+        self.machinery: set[str] = {"__builtins__"}
+        self.sys_names: set[str] = set()
+        self.sys_modules: set[str] = set()
+        self.builtins_names: set[str] = {"__builtins__"}
+        self.places: list[tuple[int, str]] = []
+
+    def first(self) -> tuple[int, str] | None:
+        self._bind()
+        for node in ast.walk(self.tree):
+            self._node(node)
+        return min(self.places) if self.places else None
+
+    def _bind(self) -> None:
+        search = self.search
+        for node in ast.walk(self.tree):
+            if isinstance(node, ast.ImportFrom):
+                self._bind_from(node)
+            elif isinstance(node, ast.Import):
+                for alias in node.names:
+                    top = alias.name.split(".", 1)[0]
+                    if alias.name == "sys":
+                        self.sys_names.add(alias.asname or "sys")
+                    elif alias.name == "builtins":
+                        self.builtins_names.add(alias.asname or "builtins")
+                    if top in _MACHINERY:
+                        self.machinery.add(alias.asname or top)
+                    stem = alias.name.replace(".", "/") if alias.asname else top
+                    if search.reaches(stem, False):
+                        self.modules[alias.asname or stem] = (stem, False)
+
+    def _bind_from(self, node: ast.ImportFrom) -> None:
+        search = self.search
+        stem, relative = search.from_stem(self.path, node)
+        if not node.level and node.module == "sys":
+            self.sys_modules.update(alias.asname or alias.name for alias in node.names if alias.name == "modules")
+        for alias in node.names:
+            # A loader under another name loads as the loader does; a module
+            # of the machinery (``from importlib import util``) is one too.
+            if alias.name in _MODULE_LOADERS:
+                self.loaders.add(alias.asname or alias.name)
+            elif not node.level and (node.module or "").split(".", 1)[0] in _MACHINERY:
+                self.machinery.add(alias.asname or alias.name)
+        carried, held = search.carried(stem, relative), search.refs(stem, relative)
+        for alias in node.names:
+            if alias.name == "*":
+                if search.reaches(stem, relative):
+                    self._place(node, f"imports * from {'.' * node.level}{node.module or ''}")
+                continue
+            bound = alias.asname or alias.name
+            if alias.name in carried:
+                self.builders[bound] = alias.name
+            if alias.name in held:
+                self.modules[bound] = held[alias.name]
+            elif search.reaches(_join(stem, alias.name), relative):
+                self.modules[bound] = (_join(stem, alias.name), relative)
+
+    def _place(self, node: ast.AST, text: str) -> None:
+        self.places.append((getattr(node, "lineno", 1), text))
+
+    def _node(self, node: ast.AST) -> None:
+        parent = self.parents.get(id(node))
+        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
+            self._name(node, parent)
+        elif isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Load):
+            receiver = node.value
+            if isinstance(receiver, ast.Name) and receiver.id in self.sys_names and node.attr == "modules":
+                self._module_table(node, parent)
+            if isinstance(receiver, ast.Name) and receiver.id in self.builtins_names and node.attr in {"exec", "eval"}:
+                self._place(node, f"may run code from a string ({node.attr})")
+            if node.attr in _INTROSPECTION_ATTRIBUTES:
+                self._place(node, f"reads {node.attr}")
+            if node.attr in _MODULE_LOADERS and not (isinstance(parent, ast.Call) and parent.func is node):
+                self._place(node, f"holds the module loader {node.attr} as a value")
+            if isinstance(receiver, ast.Name) and receiver.id in self.machinery and node.attr in _NAMESPACE_DUNDERS:
+                self._place(node, f"reads {receiver.id}.{node.attr}")
+        elif isinstance(node, ast.Subscript) and isinstance(node.value, ast.Name) and node.value.id in self.builtins_names:
+            self._place(node, "may run code from a string (a built-in looked up by name)")
+        elif isinstance(node, ast.ImportFrom) and node.module == "builtins" and not node.level:
+            if any(alias.name in {"exec", "eval", "*"} for alias in node.names):
+                self._place(node, "may run code from a string (imported from builtins)")
+        elif isinstance(node, ast.Call):
+            self._call(node)
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str) and self.strings is not None:
+            # A bare string statement (a docstring) is never run.
+            if not isinstance(parent, ast.Expr) and self.strings.search(node.value):
+                self._place(node, f"names a builder in the string {_short(node)}")
+
+    def _name(self, node: ast.Name, parent: ast.AST | None) -> None:
+        if node.id in self.builders:
+            called = isinstance(parent, ast.Call) and parent.func is node
+            self._place(node, f"{'calls' if called else 'uses'} {self.builders[node.id]}")
+        if node.id in self.modules:
+            self._chain(node)
+        if node.id in {"exec", "eval"} and not self._literal_code(node, parent):
+            self._place(node, f"may run code from a string ({node.id})")
+        if node.id in self.sys_modules:
+            self._module_table(node, parent)
+        if node.id in {"globals", "vars", "locals"} and isinstance(parent, ast.Call) and self._own_namespace_reaches():
+            self._place(node, f"reads its own namespace ({node.id}), which may hold a builder")
+        if node.id in self.loaders and not (isinstance(parent, ast.Call) and parent.func is node):
+            self._place(node, f"holds the module loader {node.id} as a value")
+        if node.id in {"vars", "dir"} and isinstance(parent, ast.Call) and parent.args:
+            target = parent.args[0]
+            if isinstance(target, ast.Name) and target.id in self.machinery:
+                self._place(node, f"reads {node.id}({target.id})")
+
+    def _own_namespace_reaches(self) -> bool:
+        """Whether this module binds a builder, or a module on the way to one."""
+
+        return bool(self.builders or self.modules)
+
+    def _call(self, node: ast.Call) -> None:
+        func = node.func
+        spelled = func.id if isinstance(func, ast.Name) else func.attr if isinstance(func, ast.Attribute) else None
+        if spelled == "getattr" and len(node.args) >= 2:
+            self._getattr(node, node.args[0], node.args[1])
+        if spelled in _INTROSPECTION_CALLS:
+            self._place(node, f"calls {spelled}")
+        if spelled not in _MODULE_LOADERS and not (isinstance(func, ast.Name) and func.id in self.loaders):
+            return
+        values = [*node.args, *(keyword.value for keyword in node.keywords)]
+        texts = [value.value for value in values if isinstance(value, ast.Constant) and isinstance(value.value, str)]
+        if node.args and len(texts) == len(values):
+            named = next((text for text in texts if self.search.names_module(text)), None)
+            if named is not None:
+                self._place(node, f"loads {named!r}")
+        elif not self._plain_use(node):
+            self._place(node, f"loads a module it names at run time ({spelled})")
+
+    def _getattr(self, node: ast.Call, receiver: ast.expr, attribute: ast.expr) -> None:
+        """``getattr`` of a frame's globals, or of a machinery module's loader or of a name it computes."""
+
+        literal = attribute.value if isinstance(attribute, ast.Constant) and isinstance(attribute.value, str) else None
+        if literal in _INTROSPECTION_ATTRIBUTES:
+            self._place(node, f"reads {literal}")
+        if isinstance(receiver, ast.Name) and receiver.id in self.machinery | self.builtins_names:
+            if literal is None or literal in _REACHING_ATTRIBUTES:
+                self._place(node, f"looks up {_short(attribute)} on {receiver.id}")
+
+    def _chain(self, name: ast.Name) -> None:
+        """Follow a module that reaches a builder through its attributes; place where it does."""
+
+        stem, relative = self.modules[name.id]
+        current: ast.expr = name
+        spelled = [name.id]
+        while True:
+            parent = self.parents.get(id(current))
+            if not (isinstance(parent, ast.Attribute) and parent.value is current):
+                self._place(name, f"uses {'.'.join(spelled)} as a value")
+                return
+            attr = parent.attr
+            spelled.append(attr)
+            if attr in self.search.carried(stem, relative) or attr in _NAMESPACE_DUNDERS:
+                self._place(name, f"uses {'.'.join(spelled)}")
+                return
+            held = self.search.refs(stem, relative)
+            if attr in held:
+                stem, relative = held[attr]
+            elif self.search.reaches(_join(stem, attr), relative):
+                stem = _join(stem, attr)
+            else:
+                return  # Another name of the module, which is no builder.
+            current = parent
+
+    def _module_table(self, node: ast.expr, parent: ast.AST | None) -> None:
+        """A read of ``sys.modules``: a place unless by a literal name of other code, or a membership test."""
+
+        if isinstance(parent, ast.Subscript) and parent.value is node:
+            if isinstance(parent.ctx, ast.Load):
+                self._looked_up(parent, parent.slice)
+            return  # A store or a delete is the rebinding search's.
+        if isinstance(parent, ast.Compare) and node in parent.comparators:
+            return  # ``name in sys.modules``.
+        call = self.parents.get(id(parent)) if parent is not None else None
+        if (
+            isinstance(parent, ast.Attribute)
+            and parent.value is node
+            and parent.attr in {"get", "pop", "setdefault"}
+            and isinstance(call, ast.Call)
+            and call.func is parent
+        ):
+            self._looked_up(call, call.args[0] if call.args else None)
+            return
+        self._place(node, "reads sys.modules")
+
+    def _looked_up(self, lookup: ast.expr, key: ast.expr | None) -> None:
+        if isinstance(key, ast.Constant) and isinstance(key.value, str):
+            if self.search.names_module(key.value):
+                self._place(lookup, f"looks up {key.value!r} in sys.modules")
+        elif isinstance(key, ast.Name) and key.id == "__name__":
+            # This module itself: its own namespace, as ``globals()`` is.
+            if self._own_namespace_reaches() and not self._plain_use(lookup):
+                self._place(lookup, "reads its own namespace (sys.modules[__name__]), which may hold a builder")
+        elif not self._plain_use(lookup):
+            self._place(lookup, "looks a module up in sys.modules by a name it computes")
+
+    def _literal_code(self, node: ast.Name, parent: ast.AST | None) -> bool:
+        """``exec("…")`` or ``eval("…")`` of a literal that spells nothing that reaches a builder."""
+
+        if not (isinstance(parent, ast.Call) and parent.func is node and parent.args and not parent.keywords):
+            return False
+        code = parent.args[0]
+        if not (isinstance(code, ast.Constant) and isinstance(code.value, str)):
+            return False
+        return self.words.search(code.value) is None and _STAR_IMPORT.search(code.value) is None
+
+    def _plain_use(self, node: ast.expr) -> bool:
+        """A loaded module is discarded, or only read for attributes that reach no builder."""
+
+        parent = self.parents.get(id(node))
+        if isinstance(parent, ast.Expr):
+            return True
+        if isinstance(parent, ast.Attribute) and parent.value is node:
+            return self._plain_attributes(parent)
+        if not (isinstance(parent, ast.Assign | ast.AnnAssign) and parent.value is node):
+            return False
+        targets = parent.targets if isinstance(parent, ast.Assign) else [parent.target]
+        if not all(isinstance(target, ast.Name) for target in targets):
+            return False
+        bound = {target.id for target in targets if isinstance(target, ast.Name)}
+        for use in ast.walk(self.tree):
+            if not (isinstance(use, ast.Name) and use.id in bound and isinstance(use.ctx, ast.Load)):
+                continue
+            holder = self.parents.get(id(use))
+            if not (isinstance(holder, ast.Attribute) and holder.value is use and self._plain_attributes(holder)):
+                return False
+        return True
+
+    def _plain_attributes(self, attribute: ast.Attribute) -> bool:
+        """Every attribute of the chain that starts at ``attribute`` reaches no builder."""
+
+        current: ast.AST = attribute
+        while isinstance(current, ast.Attribute):
+            if current.attr in self.reaching:
+                return False
+            parent = self.parents.get(id(current))
+            if not (isinstance(parent, ast.Attribute) and parent.value is current):
+                return True
+            current = parent
+        return True
