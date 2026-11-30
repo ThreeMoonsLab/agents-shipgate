@@ -24,13 +24,17 @@ git checkout change
 agents-shipgate diff --base main
 ```
 
-All three exports were imported into fresh local repositories and their base/head commit IDs matched provenance.json exactly. The captured JSON `workspace` and the provenance `imported_module` are temporary paths on the capture machine; a replay reports its own paths there, which is not a mismatch. The demo JavaScript passed a syntax check. The SVG was rendered with a static image renderer and the resulting PNG was visually inspected for readability and clipping. On 2026-11-29 a coding agent served this directory with a local static HTTP server and played `demo.html` once through in the Claude desktop app's built-in browser pane (Chrome 156). Results:
+All three exports were imported into fresh local repositories and their base/head commit IDs matched provenance.json exactly. The captured JSON `workspace` and the provenance `imported_module` are temporary paths on the capture machine; a replay reports its own paths there, which is not a mismatch. The demo JavaScript passed a syntax check. The SVG was rendered with a static image renderer and the resulting PNG was visually inspected for readability and clipping. On 2026-11-29 a coding agent served this directory with a local static HTTP server and played `demo.html` in the Claude desktop app's built-in browser pane (Chrome 156).
+
+The first run found a bug. Dragging the position slider back to 0 during playback could make the elapsed time slightly negative. That threw a console error and froze playback at 0 seconds, with the button stuck on Pause. Elapsed time is now clamped at 0.
+
+The fixed page was then played again. In that run:
 
 - The five scenes appeared at 0, 8, 18, 35 and 48 seconds. The first shows the changed allow rule, and the last offers the same review on the reader's own branch.
-- Play, pause and the position slider worked.
-- Playback stopped at 60 seconds and offered Replay.
+- Play and pause worked, and so did the position slider, including three drags back to 0 during playback.
+- Playback stopped at 60 seconds and offered Replay, which restarted it from 0.
 - The console logged no errors.
-- The transcript, card, provenance and still links all loaded.
+- The demo's three footer links loaded, and so did `still.png`.
 
 No person has reviewed the playback yet, and no other browser was tried. Review it before publication.
 
