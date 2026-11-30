@@ -3360,7 +3360,7 @@ def _compare_scopes(
         # under the name its construction gives (#1148).
         _outside_callers(old, old_scope, base_index)
         _outside_callers(new, scope, head_index)
-        moves =_align_exact_moves(workspace, base_commit, head_commit, old, new)
+        moves = _align_exact_moves(workspace, base_commit, head_commit, old, new)
         target_moves = {m["base_source"]: m["head_source"] for m in moves}
         _unobserved_agent_gaps(
             old, new, scratch / "base" / old_scope, scratch / "head" / scope, target_moves
