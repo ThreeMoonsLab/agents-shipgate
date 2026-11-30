@@ -428,6 +428,10 @@ class Interference:
     target: str | None = None
     module: str | None = None
     copy: bool = False
+    #: The receiver's one binding in its module is the import it is tied to:
+    #: only then may a write through it be set aside as another agent's
+    #: (``from m import x`` then ``x = other`` may be anything; #1250 review).
+    sole_import: bool = False
 
     @property
     def place(self) -> str:
@@ -454,6 +458,12 @@ class EvidenceIndex:
     #: Every repository path some repository import may load (generous: by
     #: path suffix, so a module is never taken for one nothing imports).
     imported_paths: set[str] = field(default_factory=set)
+    #: ``module path -> names other code binds in it from outside``
+    #: (``other.x = …``, ``del other.x``, ``setattr(other, "x", …)``); None
+    #: for a write that may bind any name (a computed ``setattr``, a
+    #: namespace write). ``"*"`` holds writes into a module the search
+    #: cannot name, which may be any module (#1250 review).
+    external_bindings: dict[str, set[str | None]] = field(default_factory=dict)
 
     def rebinding(self, family: str, roots: set[str], *, path_changed: bool = False) -> list[Interference]:
         """Evidence that what a framework name resolves to is not the framework's.
@@ -616,6 +626,10 @@ def _link_modules(index: EvidenceIndex, scans: dict[str, _ModuleScan]) -> None:
     for path, scan in scans.items():
         for module in scan.import_names:
             index.imported_paths.update(other for other in modules(module, path) if other != path)
+    for path, scan in scans.items():
+        for module, name in scan.module_writes:
+            for written in ["*"] if module is None else modules(module, path):
+                index.external_bindings.setdefault(written, set()).add(name)
     reexported = _reexported_names(scans, modules)
     for path, scan in scans.items():
         for module, name, line, text in scan.reexport_writes:
@@ -774,6 +788,13 @@ class _ModuleScan:
         self.import_names: list[str] = []
         self._bound_names: set[str] | None = None
         self._binding_sites: dict[str, list[ast.AST]] | None = None
+        #: Writes into a module's namespace from here: ``(dotted module or
+        #: None if it cannot be named, name or None for any)``.
+        self.module_writes: list[tuple[str | None, str | None]] = []
+        #: Names bound to a module looked up at run time (``m =
+        #: importlib.import_module(…)``, ``m = sys.modules[…]``), with the
+        #: dotted module when the lookup names it, else None.
+        self.dynamic_modules: dict[str, str | None] = {}
 
     # -- bindings -------------------------------------------------------
     def _bind_imports(self) -> None:
@@ -898,6 +919,14 @@ class _ModuleScan:
     def run(self) -> None:
         self._bind_imports()
         self._bind_values()
+        self.dynamic_modules = {
+            target.id: self._looked_up(node.value)
+            for node in ast.walk(self.tree)
+            if isinstance(node, ast.Assign | ast.AnnAssign | ast.NamedExpr) and node.value is not None
+            and self._dynamic_module(node.value)
+            for target in (node.targets if isinstance(node, ast.Assign) else [node.target])
+            if isinstance(target, ast.Name)
+        }
         self._local_exports()
         classes = self._enclosing_classes()
         for node in ast.walk(self.tree):
@@ -1062,6 +1091,7 @@ class _ModuleScan:
             self._subscript_target(statement, target, classes, verb)
 
     def _attribute_target(self, statement: ast.stmt, target: ast.Attribute, classes: dict[int, str], verb: str) -> None:
+        self._module_write(target.value, target.attr)
         root = _root_name(target.value)
         if root in self.framework:
             # Any attribute of a framework name: ``agents.Agent = …``,
@@ -1100,6 +1130,7 @@ class _ModuleScan:
             self.path_writes.append((self.path, statement.lineno))
         elif _is_namespace(holder):
             owner = holder.value if isinstance(holder, ast.Attribute) else (holder.args[0] if isinstance(holder, ast.Call) and holder.args else None)
+            self._module_write(owner, None)
             key = target.slice.value if isinstance(target.slice, ast.Constant) else None
             if (owner is not None and _root_name(owner) in self.framework) or key in _EXPORTS:
                 families = _EXPORTS.get(key) if isinstance(key, str) else None
@@ -1130,6 +1161,7 @@ class _ModuleScan:
     def _setattr_call(self, node: ast.Call, classes: dict[int, str]) -> None:
         owner = node.args[0]
         key = node.args[1].value if len(node.args) > 1 and isinstance(node.args[1], ast.Constant) else None
+        self._module_write(owner, key if isinstance(key, str) else None)
         if _root_name(owner) in self.framework:
             self._add("framework_name", node, f"calls {_short(node)}", self._family_of(_root_name(owner)) or BOTH)
         elif isinstance(key, str) and key in _EXPORTS:
@@ -1148,6 +1180,7 @@ class _ModuleScan:
         holder = func.value
         if _is_namespace(holder) and func.attr in {"update", "setdefault", "__setitem__"}:
             owner = holder.value if isinstance(holder, ast.Attribute) else (holder.args[0] if isinstance(holder, ast.Call) and holder.args else None)
+            self._module_write(owner, None)
             keys = {keyword.arg for keyword in node.keywords} | {
                 key.value
                 for argument in node.args
@@ -1185,7 +1218,10 @@ class _ModuleScan:
         if isinstance(receiver, ast.Name) and root is not None:
             if root in self.imported:
                 module, name, _local = self.imported[root]
-                self._add("capability", node, text, target=name or root, module=module, copy=copy)
+                self._add(
+                    "capability", node, text, target=name or root, module=module, copy=copy,
+                    sole_import=self._only_imported(root),
+                )
                 return
             if root in self.agents:
                 self._add("capability", node, text, target=root, copy=copy)
@@ -1194,9 +1230,80 @@ class _ModuleScan:
         if held is not None:
             # ``app.support_agent.tools = …`` after ``import app``: the agent the
             # imported module holds under that name.
-            self._add("capability", node, text, target=held[1], module=held[0], copy=copy)
+            self._add(
+                "capability", node, text, target=held[1], module=held[0], copy=copy,
+                sole_import=self._only_imported(_root_name(receiver)),
+            )
             return
         self._add("capability", node, text, copy=copy)
+
+    def _only_imported(self, name: str | None) -> bool:
+        """Whether ``name``'s one binding in this module is an import."""
+
+        sites = self._bindings(name or "")
+        return len(sites) == 1 and isinstance(sites[0], ast.alias)
+
+    def _module_write(self, receiver: ast.expr | None, name: str | None) -> None:
+        """Record a write into a module's namespace from here (#1250 review).
+
+        ``other.x = …``, ``del other.x``, ``setattr(other, "x", …)`` bind ``x``
+        in ``other``; a computed ``setattr`` or a namespace write
+        (``vars(other)[k] = …``) may bind any name. A module looked up at run
+        time (``sys.modules[…]``, ``importlib.import_module(…)``) may be any
+        module.
+        """
+
+        if receiver is None:
+            return
+        dotted = self._module_of(receiver)
+        if dotted is not None:
+            self.module_writes.append((dotted, name))
+        elif self._dynamic_module(receiver):
+            looked_up = self._looked_up(receiver)
+            self.module_writes.append((looked_up, name if looked_up else None))
+        elif isinstance(receiver, ast.Name) and receiver.id in self.dynamic_modules:
+            looked_up = self.dynamic_modules[receiver.id]
+            self.module_writes.append((looked_up, name if looked_up else None))
+
+    def _module_of(self, receiver: ast.expr) -> str | None:
+        """The dotted module ``receiver`` names: a name bound to a module, or an attribute chain of one."""
+
+        chain: list[str] = []
+        current = receiver
+        while isinstance(current, ast.Attribute):
+            chain.insert(0, current.attr)
+            current = current.value
+        if isinstance(current, ast.Name) and current.id in self.module_names:
+            return ".".join([self.module_names[current.id], *chain])
+        return None
+
+    def _looked_up(self, node: ast.expr) -> str | None:
+        """The dotted module a run-time lookup names, or None: ``sys.modules[__name__]`` is this
+        module, and ``sys.modules["a.b"]``, ``sys.modules.get("a.b")`` or ``import_module("a.b")`` is ``a.b``."""
+
+        key = node.slice if isinstance(node, ast.Subscript) else (node.args[0] if isinstance(node, ast.Call) and node.args else None)
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name | ast.Attribute):
+            spelled = node.func.id if isinstance(node.func, ast.Name) else node.func.attr
+            if spelled not in {"import_module", "get", "reload"}:
+                return None  # ``__import__("a.b")`` hands back ``a``.
+        if isinstance(key, ast.Name) and key.id == "__name__":
+            return self.path.removesuffix(".py").removesuffix("/__init__").replace("/", ".")
+        if isinstance(key, ast.Constant) and isinstance(key.value, str) and key.value and not key.value.startswith("."):
+            return key.value
+        return None
+
+    def _dynamic_module(self, node: ast.expr) -> bool:
+        """``sys.modules[…]``, ``sys.modules.get(…)``, or a call of ``import_module``, ``__import__`` or ``reload``."""
+
+        if isinstance(node, ast.Subscript):
+            return self._is_sys(node.value, "modules")
+        if not isinstance(node, ast.Call):
+            return False
+        func = node.func
+        spelled = func.id if isinstance(func, ast.Name) else func.attr if isinstance(func, ast.Attribute) else None
+        if isinstance(func, ast.Attribute) and spelled == "get":
+            return self._is_sys(func.value, "modules")
+        return spelled in {"import_module", "__import__", "reload"}
 
     def _module_attribute(self, value: ast.expr) -> tuple[str, str] | None:
         """``(module, name)`` for ``<module>.<name>`` or ``<package>.<module>.<name>``; None otherwise.

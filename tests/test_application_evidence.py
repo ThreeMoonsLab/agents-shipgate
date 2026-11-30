@@ -873,8 +873,10 @@ def test_a_tied_write_is_set_aside_only_for_another_agent_the_comparison_read():
     from agents_shipgate.cli.application_diff import _reaches
     from agents_shipgate.cli.application_evidence import Interference
 
-    def write(target, module):
-        return Interference("capability", "main.py", 3, "calls x.tools.clear()", target=target, module=module)
+    def write(target, module, sole_import=True):
+        return Interference(
+            "capability", "main.py", 3, "calls x.tools.clear()", target=target, module=module, sole_import=sole_import
+        )
 
     mine, other = ({"support_agent", "default_agent"}, "svc/app.py"), ({"billing_agent"}, "svc/billing.py")
     assert _reaches(write("default_agent", "svc.app"), *mine, [(other[1], other[0])]) is True
@@ -890,6 +892,11 @@ def test_a_tied_write_is_set_aside_only_for_another_agent_the_comparison_read():
     # when the name is, and never another agent's.
     assert _reaches(write("support_agent", ""), *mine, [(other[1], other[0])]) is True
     assert _reaches(write("billing_agent", ""), *mine, [(other[1], other[0])]) is None
+    # #1250 review, round 6: an import that is not the name's one binding
+    # where the write is (`from svc.billing import billing_agent` then
+    # `billing_agent = …`) sets nothing aside; a write to this agent is still its.
+    assert _reaches(write("billing_agent", "svc.billing", False), *mine, [(other[1], other[0])]) is None
+    assert _reaches(write("default_agent", "svc.app", False), *mine, [(other[1], other[0])]) is True
 
 
 _OTHER_DEFAULT = 'from agents import Agent\n\ndefault = Agent(name="other", instructions="x", tools=[])\n'
@@ -1014,6 +1021,84 @@ def test_a_name_is_settled_only_where_every_binding_in_its_scope_is_the_agent():
         "def run():\n    proposer = build()\n    proposer.tools.clear()\n"
     ), {"proposer"}, 2)
     assert split.holds("proposer", 3) and not split.holds("proposer", 7) and not split.holds("proposer")
+    # An agent whose module cannot be read has nothing settled, in the same
+    # shape: cinescout-ai#9's Google ADK agents carry a location with no line
+    # (`app/agent.py`), and a plain set there crashed `_raise_writes`.
+    from pathlib import Path
+
+    from agents_shipgate.cli.application_diff import _agent_names
+
+    for location in ("app/agent.py", "app/agent.py:1"):
+        names, unread = _agent_names(Path("/nonexistent"), "app/agent.py", location, "adk_agent")
+        assert names == {"adk_agent"} and not unread.without({"x"}).holds("adk_agent"), location
+
+
+_OTHER_AGENT_X = 'from agents import Agent\n\nx = Agent(name="b", instructions="x", tools=[])\n'
+_THIRD = {
+    "attribute": "from svc import app, other\n\nother.x = app.support_agent\n",
+    "setattr": "from svc import app, other\n\nsetattr(other, 'x', app.support_agent)\n",
+    "computed-setattr": "from svc import app, other\n\nname = 'x'\nsetattr(other, name, app.support_agent)\n",
+    "namespace": "from svc import app, other\n\nvars(other)['x'] = app.support_agent\n",
+    "sys-modules": "import sys\n\nfrom svc import app\n\nsys.modules['svc.other'].x = app.support_agent\n",
+}
+
+
+@pytest.mark.parametrize("form", list(_THIRD))
+@pytest.mark.parametrize("write", ["main.py", "svc/other.py"])
+def test_a_name_another_module_binds_from_outside_is_never_set_aside(repo, form, write):
+    # #1250 review, round 6: third.py binds `x` in svc/other.py; a write
+    # through `x`, from main.py or inside svc/other.py, may be support_agent's.
+    files = {"svc/__init__.py": "", "svc/other.py": _OTHER_AGENT_X, "third.py": _THIRD[form]}
+    if write == "main.py":
+        files["main.py"] = "from svc.other import x\n\nx.tools.clear()\n"
+    else:
+        files["svc/other.py"] = _OTHER_AGENT_X + "\n\ndef strip():\n    x.tools.clear()\n"
+    base = commit(repo, {**files, "svc/app.py": _readme(BASE_TOOLS)})
+    head = commit(repo, {**files, "svc/app.py": _readme()})
+
+    result = run(repo, base, head)
+
+    [row] = [row for row in result["rows"] if row["tool"] == "issue_refund"]
+    assert row["change"] == "not_established" or row["caveats"], row
+    assert result["comparison_status"] != "compared"
+
+
+def test_an_import_rebound_in_the_importing_module_sets_nothing_aside(repo):
+    # #1250 review, round 6: `x` is b's settled name in svc/m.py, but main.py
+    # rebinds it after importing it.
+    files = {
+        "svc/__init__.py": "",
+        "svc/m.py": _OTHER_AGENT_X,
+        "main.py": "from svc import app\nfrom svc.m import x\n\nx = app.support_agent\nx.tools.clear()\n",
+    }
+    base = commit(repo, {**files, "svc/app.py": _readme(BASE_TOOLS)})
+    head = commit(repo, {**files, "svc/app.py": _readme()})
+
+    result = run(repo, base, head)
+
+    [row] = [row for row in result["rows"] if row["tool"] == "issue_refund"]
+    named = [*_reasons(row), *(caveat["reason"] for caveat in row["caveats"])]
+    assert any("main.py:5" in reason for reason in named), row
+
+
+def test_writes_into_a_module_namespace_are_recorded_as_its_bindings():
+    index = _index({
+        "svc/__init__.py": "",
+        "svc/other.py": "x = 1\n",
+        "a.py": "from svc import other\n\nother.x = 2\ndel other.y\nsetattr(other, 'z', 3)\n",
+        "b.py": "import svc.other\n\nsvc.other.w = 4\n",
+        "c.py": "from svc import other\n\nsetattr(other, name, 5)\n",
+        "d.py": "import importlib\n\nm = importlib.import_module(name)\nm.v = 6\n",
+        "e.py": "from svc import other\n\nvalue = object()\nvalue.x = 7\nother.x.attr = 8\n",
+        "svc/self_patch.py": "import sys\n\nsys.modules[__name__].s = 1\nme = sys.modules[__name__]\nme.t = 2\n",
+        "f.py": "import sys\n\nsys.modules['svc.self_patch'].u = 3\n",
+    })
+    assert index.external_bindings["svc/other.py"] == {"x", "y", "z", "w", None}
+    assert index.external_bindings["*"] == {None}
+    # A lookup the search can name binds in that module only.
+    assert index.external_bindings["svc/self_patch.py"] == {"s", "t", "u"}
+    # `value.x = 7` is no module; `other.x.attr = 8` writes into what `x` holds, not `other`.
+    assert "attr" not in index.external_bindings["svc/other.py"]
 
 
 @pytest.mark.parametrize("regular", [True, False], ids=["regular-package", "namespace-package"])

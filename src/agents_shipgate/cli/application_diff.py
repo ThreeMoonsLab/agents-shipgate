@@ -2165,7 +2165,7 @@ def _evidence(workspace: Path, commit: str, cache: dict[str, EvidenceIndex]) -> 
     return cache[commit]
 
 
-def _agent_names(root: Path, source: str, location: str | None, name: str) -> tuple[set[str], set[str]]:
+def _agent_names(root: Path, source: str, location: str | None, name: str) -> tuple[set[str], _Settled]:
     """The names an agent is known by in its module, and those of them surely bound to it.
 
     The first: its identity, what its construction is assigned to, and every
@@ -2179,11 +2179,11 @@ def _agent_names(root: Path, source: str, location: str | None, name: str) -> tu
     path, _, line = (location or "").rpartition(":")
     file = root / source
     if not line.isdecimal() or not file.is_file():
-        return names, set()
+        return names, _Settled()
     try:
         tree = parse_python(file.read_bytes(), filename=file)
     except (SyntaxError, ValueError, RecursionError, OSError):
-        return names, set()
+        return names, _Settled()
     for node in ast.walk(tree):
         if isinstance(node, ast.Assign | ast.AnnAssign) and node.value is not None:
             if node.value.lineno <= int(line) <= (node.value.end_lineno or node.value.lineno):
@@ -2261,6 +2261,13 @@ class _Settled:
 
     module: frozenset[str] = frozenset()
     functions: tuple[tuple[int, int, frozenset[str], frozenset[str]], ...] = ()
+
+    def without(self, bound_elsewhere: set[str | None]) -> _Settled:
+        """These names, less those other modules bind in this one (None: any name), at module scope."""
+
+        if None in bound_elsewhere:
+            return _Settled(frozenset(), self.functions)
+        return _Settled(self.module - {name for name in bound_elsewhere if name is not None}, self.functions)
 
     def holds(self, name: str, line: int | None = None) -> bool:
         """Whether ``name`` read at ``line`` of the module (None: as an import reads it) is surely the agent."""
@@ -2460,9 +2467,12 @@ def _surely(other: set[str] | _Settled, item: Interference) -> bool:
     """Whether the name a write is tied to is surely the other agent where the write reads it.
 
     A write in the agent's own module reads the name in its own function, or
-    at module scope; a write through an import reads it at module scope.
+    at module scope; a write through an import reads it at module scope, and
+    only when that import is the name's one binding where the write is.
     """
 
+    if item.module is not None and not item.sole_import:
+        return False
     if isinstance(other, _Settled):
         return other.holds(item.target or "", item.line if item.module is None else None)
     return item.target in other
@@ -2701,6 +2711,13 @@ def _raise_writes(
             *_agent_names(root, key[0], (side.agents.get(key) or {}).get("location"), key[1]),
         )
         for key in side.agents
+    }
+    # A name another module binds in the agent's module from outside
+    # (``other.x = app.support_agent``) is not settled there (#1250 review).
+    elsewhere = evidence.external_bindings
+    known = {
+        key: (path, names, settled.without(elsewhere.get(path, set()) | elsewhere.get("*", set())))
+        for key, (path, names, settled) in known.items()
     }
     for source, agent in sorted(agents):
         module, names, _ = known[(source, agent)]

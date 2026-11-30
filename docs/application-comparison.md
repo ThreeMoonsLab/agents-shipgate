@@ -327,7 +327,10 @@ a name that is no agent the comparison read is a caveat; only a write tied to
 another agent, through an import that names that agent's module by whole
 dotted components (`app` is not `svc.myapp`) and a name every binding of
 which, in the scope the write reads it from, is that agent's construction or
-an alias of it, is set aside. A module too deeply nested to
+an alias of it, is set aside; and only when no module binds that name in it
+from outside (`other.x = …`, `setattr(other, "x", …)`; a computed `setattr`
+or a namespace write binds any name) and an import the write goes through is
+the name's one binding where the write is. A module too deeply nested to
 search leaves the search incomplete. A relative import no file provides is
 not answered: there is nothing to search. What no search answers — reflection, `exec`,
 names built at run time, code outside the repository — is stated once per
