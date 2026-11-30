@@ -15,7 +15,10 @@ and emits two kinds of statement:
   that reaches a constructor. It names the agents whose constructors were read
   to bind X, or says that they were not read.
 
-The statement rules, fixed before any statement was scored:
+The statement rules, fixed before any statement was scored. Rules 2 and 4
+carry wording revised after scoring, in the review of #1248: rule 2 names the
+unread cases the probe now records, and rule 4 names the function-name match
+the scored code already made. The results file lists each revision.
 
 1. A constructor is a directly imported OpenAI Agents SDK or Google ADK agent
    class (``changed_lines._CONSTRUCTORS``), or a class defined in the
@@ -34,7 +37,7 @@ The statement rules, fixed before any statement was scored:
    ``agent = Constructor(...)`` in the same scope. ``super().__init__(...)``
    in a direct subclass is a constructor too. It follows at most four hops
    between functions or modules. Anything else is recorded as not read, with
-   its location, and so is a ``git grep`` that fails.
+   its location, and so is a ``git grep`` that fails or reports an error.
 3. An element is touched when one of its own lines, or the line of a hop on
    its path, is a changed line on that side.
 4. A touched element is stated only when the same element text does not reach
@@ -287,11 +290,8 @@ class Side:
             for text in words:
                 command += ["-e", text]
             done = _run_grep(self.repo, [*command, self.ref, "--", "*.py"])
-            if done.returncode not in (0, 1):
-                # 1 means no match; anything else means the search itself was not made.
-                self.unread[f"*.py (git grep for {', '.join(words)})"] = (
-                    f"`git grep` exited {done.returncode}; the files it would find were not read."
-                )
+            if (failure := _grep_failure(done)) is not None:
+                self.unread[f"*.py (git grep for {', '.join(words)})"] = failure
             prefix = f"{self.ref}:"
             found = [os.fsdecode(raw).removeprefix(prefix) for raw in done.stdout.split(b"\0") if raw]
             self._greps[key] = sorted(path for path in found if not is_test_path(path)) if done.returncode == 0 else []
@@ -328,6 +328,19 @@ def _run_grep(repo: Path, command: list[str]) -> subprocess.CompletedProcess:
         command, cwd=repo, capture_output=True, timeout=60, check=False,
         env={**os.environ, "GIT_NO_LAZY_FETCH": "1", "GIT_TERMINAL_PROMPT": "0"},
     )
+
+
+def _grep_failure(done: subprocess.CompletedProcess) -> str | None:
+    """Why a search may have missed files, or None when it read every file.
+
+    Exit 1 means no match, but git grep also exits 1 when it could not read a
+    blob; it then says so on stderr. The stderr text is not kept: it can name
+    machine-local paths.
+    """
+    if done.returncode in (0, 1) and not done.stderr.strip():
+        return None
+    stderr = " and wrote to stderr" if done.stderr.strip() else ""
+    return f"`git grep` exited {done.returncode}{stderr}; the files it would find were not read."
 
 
 def _import_root(path: str, stem: str) -> str:

@@ -327,19 +327,29 @@ the committed probe with three and two workers. The output is committed as
 [`b-statements-1149.output.json`](b-statements-1149.output.json), SHA-256
 `a7d8fdbe51e4df26c92e71b458b495bf7bc51b230dc148d45a46f5082297b199`.
 
-**Revision after scoring (one, after review).** The review found two inputs
-the probe could fail to read without saying so:
+**Revisions after scoring.** There are two, both from the review of #1248.
+Each makes the probe record an input it could fail to read without saying so.
 
-- `Side.grep` ignored `git grep`'s exit code. Any code other than 0 (matches)
-  or 1 (no match) is now recorded as unread, and the member becomes `partial`.
-- The caller list was cut at 25 with no record. The cut is now recorded as
-  not read, beside the statement it limits.
+1. **Commit `89a53a81b1`.**
+   - `Side.grep` ignored `git grep`'s exit code. Any code other than 0
+     (matches) or 1 (no match) is now recorded as unread, and the member
+     becomes `partial`.
+   - The caller list was cut at 25 with no record. The cut is now recorded as
+     not read, beside the statement it limits.
+   - The docstring gains the three behaviours listed above.
+   - All 49 were rerun twice, with three and two workers.
+2. **The commit after `b6352464e8`.**
+   - A blob `git grep` cannot read makes it exit 1, the code for "no match",
+     and say so only on stderr. Any stderr from the search is now recorded as
+     unread too.
+   - The docstring's heading for the rules notes that rules 2 and 4 carry
+     wording revised after scoring.
+   - All 49 were rerun once, with three workers.
 
-The docstring also gains the three behaviours listed above. A test covers each
-of the two fixes. All 49 were rerun with the revised probe, twice, with three
-and two workers. Both runs are byte-identical to the committed output: SHA
-`a7d8fdbe…b199`, unchanged. Neither path fired on the development set, so no
-statement changes.
+Each fix has a test; the missing-blob one deletes a real loose object. Every
+rerun is byte-identical to the committed output: SHA `a7d8fdbe…b199`,
+unchanged. No revised path fired on the development set, so no statement
+changes.
 
 This was not a blind trial. The probe was built on the development set the
 rule is applied to. While building it, the author read the issue's shape
@@ -374,7 +384,9 @@ Scoring FEDOT.MAS#38#1 by agent membership instead (see its row) adds one
 false statement, which gives 104 true and 42 false. One element was withheld,
 skye-next#17's `send_message`; a withheld element is not a statement.
 
-Coverage of the 18 is the same under both readings:
+Coverage of the 18 is the same under the frozen and behavioural readings.
+Scoring FEDOT.MAS#38#1 by membership removes FEDOT.MAS#38 from it: 6 members,
+or 7 with A860-5 to A860-8.
 
 | | Count |
 | --- | ---: |
@@ -447,14 +459,15 @@ the 18, and makes no false statement on any of the 49. Otherwise continue
 
 | Condition | Required | Measured | Met |
 | --- | --- | --- | --- |
-| The 18 with a true statement of an inventory change | at least 9 | 7 (8 with the post-scoring additions) | no |
-| False statements on the 49 | 0 | 41 under the frozen Definitions (48 under the behavioural reading), in 9 members | no |
+| The 18 with a true statement of an inventory change | at least 9 | 7, or 8 with the post-scoring additions. Scoring FEDOT.MAS#38#1 by membership: 6, or 7 | no |
+| False statements on the 49 | 0 | 41 in 9 members under the frozen Definitions; 48 in 8 members under the behavioural reading; 42 in 10 members scoring FEDOT.MAS#38#1 by membership | no |
 
 **Decision: continue #874 alone.** The decision rests on both conditions
 failing.
 
-Condition 1 is close to its threshold: 7, or 8, against 9. It also depends on
-the inventory and on judgement calls, such as FEDOT.MAS#38#1.
+Condition 1 is close to its threshold: 7, or 8, against 9 (6 or 7 if
+FEDOT.MAS#38#1 is scored by membership). It also depends on the inventory and
+on judgement calls such as that one.
 
 Condition 2 is the robust one. 28 of the false statements cannot be
 disputed: llm-agent-for-ai-studio#23's 18 and #19's 10. Each states a tool
@@ -462,5 +475,5 @@ removed and added again on an agent that holds it on both sides, because the
 construction moved. Every reading tried leaves at least those 28.
 
 One scorer applied the rule mechanically, on the development set the probe
-was built against. The holdout was not opened. The probe's one revision
+was built against. The holdout was not opened. The probe's two revisions
 after scoring left its output byte-identical.

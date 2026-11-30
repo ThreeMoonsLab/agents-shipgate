@@ -351,6 +351,37 @@ def test_b_statements_report_a_failed_search_as_unread(tmp_path, monkeypatch) ->
     assert all("`git grep` exited 128" in entry["reason"] for entry in result["unread"])
 
 
+def test_b_statements_report_a_search_over_a_missing_blob_as_unread(tmp_path) -> None:
+    # git grep exits 1, not 128, when it cannot read a blob, and says so only on stderr.
+    other = "from agents import Agent\nhelper = Agent(name='Helper', tools=[probe])\n"
+    agent = "from agents import Agent\nagent = Agent(name='X', tools=[lookup])\n"
+    repo = tmp_path / "owner__project"
+    repo.mkdir()
+
+    def git(*args):
+        return subprocess.check_output(["git", *args], cwd=repo, text=True).strip()
+
+    git("init", "-q")
+    pins = []
+    for text in (agent, agent.replace("[lookup]", "[lookup, track]")):
+        (repo / "agent.py").write_text(text, encoding="utf-8")
+        (repo / "other.py").write_text(other, encoding="utf-8")
+        git("add", "-A")
+        git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "-qm", "pin")
+        pins.append(git("rev-parse", "HEAD"))
+    blob = git("rev-parse", f"{pins[1]}:other.py")
+    (repo / ".git" / "objects" / blob[:2] / blob[2:]).unlink()
+
+    result = b_statements.inspect_member({
+        "slug": "case", "repository": "owner/project", "merge_base": pins[0], "head": pins[1],
+    }, tmp_path)
+
+    assert result["status"] == "partial"
+    searches = [entry for entry in result["unread"] if entry["path"].startswith("*.py (git grep")]
+    assert {entry["side"] for entry in searches} == {"base", "head"}
+    assert all("wrote to stderr" in entry["reason"] for entry in searches)
+
+
 def test_b_statements_report_callers_beyond_the_limit_as_unread(tmp_path, monkeypatch) -> None:
     monkeypatch.setattr(b_statements, "_MAX_CALLERS", 1)
     factory = "from agents import Agent\n\ndef build(tools):\n    return Agent(name='X', tools=tools)\n"
