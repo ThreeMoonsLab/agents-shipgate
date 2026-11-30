@@ -410,8 +410,6 @@ _BUILTIN_NAMES = _BUILTINS
 MAX_FILES = 20_000
 MAX_BYTES = 128 * 1024 * 1024
 MAX_FILE_BYTES = 2_000_000
-#: The largest executable file without an extension the search reads to see whether it is a Python script.
-MAX_SCRIPT_BYTES = 256 * 1024
 #: The most places one doubt names before it counts the rest.
 MAX_PLACES = 3
 
@@ -522,32 +520,39 @@ def build_index(
     read_blobs: Callable[[list[tuple[str, str, int]]], dict[str, str]],
     *,
     is_test: Callable[[str], bool],
+    read_heads: Callable[[list[tuple[str, str, int]]], dict[str, bytes]] | None = None,
 ) -> EvidenceIndex:
-    """Search ``files`` once: ``(path, object, size)`` of every ``.py`` blob, and of
-    every executable file without an extension, which is searched only when it
-    is a Python script."""
+    """Search ``files`` once: ``(path, object, size)`` of every ``.py`` blob, and of every
+    file without an extension, which is searched when its first line runs Python.
+
+    A Python script counts toward the bounds as a module does: one too large,
+    or one that does not decode, leaves the search incomplete (#1250 review).
+    """
 
     index = EvidenceIndex()
     product = [item for item in files if not is_test(item[0])]
     modules = [item for item in product if item[0].endswith(".py")]
-    index.files = len(modules)
+    candidates = [item for item in product if not item[0].endswith(".py")]
+    if read_heads is None:
+        read = read_blobs(candidates)
+        heads = {path: text.encode("utf-8").split(b"\n", 1)[0] for path, text in read.items()}
+    else:
+        heads = read_heads(candidates) if candidates else {}
+    unheaded = next((path for path, _, _ in candidates if path not in heads), None)
+    scripts = [item for item in candidates if _python_script(heads.get(item[0], b""))]
+    product = modules + scripts
+    index.files = len(product)
     index.paths = sorted(path for path, _, _ in modules)
-    index.incomplete = _over_bounds(modules)
+    index.incomplete = _over_bounds(product)
+    if index.incomplete is None and unheaded is not None and read_heads is not None:
+        index.incomplete = f"{unheaded} could not be read"
     if index.incomplete is not None:
         return index
-    # A file without ``.py`` that runs Python (a ``python`` shebang) can rebind
-    # framework names before it runs the agent; it is never importable. One
-    # larger than MAX_SCRIPT_BYTES, or that does not decode, is not read as one
-    # (#1147 review).
-    candidates = [item for item in product if not item[0].endswith(".py") and item[2] <= MAX_SCRIPT_BYTES]
-    texts = read_blobs(modules + candidates)
-    missing = next((path for path, _, _ in modules if path not in texts), None)
+    texts = read_blobs(product)
+    missing = next((path for path, _, _ in product if path not in texts), None)
     if missing is not None:
         index.incomplete = f"{missing} could not be read"
         return index
-    scripts = [item for item in candidates if _python_script(texts.get(item[0], ""))]
-    index.files += len(scripts)
-    product = modules + scripts
     for path in index.paths:
         _note_module_name(index, path)
     scans = _scan_modules(index, product, texts)
@@ -556,11 +561,11 @@ def build_index(
     return index
 
 
-def _python_script(text: str) -> bool:
+def _python_script(head: bytes) -> bool:
     """Whether a file's first line is a shebang that runs Python."""
 
-    first = text.split("\n", 1)[0]
-    return first.startswith("#!") and "python" in first
+    first = head.split(b"\n", 1)[0]
+    return first.startswith(b"#!") and b"python" in first
 
 
 def _over_bounds(product: list[tuple[str, str, int]]) -> str | None:
@@ -590,7 +595,7 @@ def _scan_modules(
         except (SyntaxError, ValueError, RecursionError):
             index.incomplete = f"{path} could not be parsed"
             return None
-        scan = _ModuleScan(path, tree, index.local_roots)
+        scan = _ModuleScan(path, tree, index.local_roots, frozenset(index.paths))
         try:
             scan.run()
         except RecursionError:
@@ -727,10 +732,18 @@ def _short(node: ast.AST) -> str:
 class _ModuleScan:
     """One module's evidence; names resolve through this module's own imports only."""
 
-    def __init__(self, path: str, tree: ast.Module, local_roots: set[str]) -> None:
+    def __init__(
+        self, path: str, tree: ast.Module, local_roots: set[str], module_paths: frozenset[str] = frozenset()
+    ) -> None:
         self.path = path
         self.tree = tree
         self.local_roots = local_roots
+        #: Every ``.py`` path of the repository, to tell ``from pkg import mod``
+        #: (a module) from ``from pkg import value``.
+        self.module_paths = module_paths
+        #: Names this module binds to a module, by the dotted module they name
+        #: (``import a.b`` binds ``a``; ``from pkg import mod`` binds ``pkg.mod``).
+        self.module_names: dict[str, str] = {}
         self.items: list[Interference] = []
         self.path_writes: list[tuple[str, int]] = []
         self.local_exports: list[tuple[str, int]] = []
@@ -785,6 +798,7 @@ class _ModuleScan:
                 self.builtins_names.add(bound)
             else:
                 self.imported[bound] = (alias.name, "", top in self.local_roots)
+                self.module_names[bound] = alias.name if alias.asname else top
 
     def _bind_import_from(self, node: ast.ImportFrom) -> None:
         module = node.module or ""
@@ -805,8 +819,30 @@ class _ModuleScan:
                 self.sys_attrs[bound] = alias.name
             else:
                 self.imported[bound] = (module, alias.name, local)
-                if local:
-                    self.local_imports.append((bound, module, alias.name))
+                self.local_imports.append((bound, module, alias.name))
+                dotted = self._imported_module(node, module, alias.name)
+                if dotted is not None:
+                    self.module_names[bound] = dotted
+
+    def _imported_module(self, node: ast.ImportFrom, module: str, name: str) -> str | None:
+        """The dotted module ``from module import name`` binds, when the repository holds it as a module."""
+
+        if node.level:
+            base = PurePosixPath(self.path).parent
+            for _ in range(node.level - 1):
+                base = base.parent
+            stem = (base / module.replace(".", "/") / name) if module else base / name
+            candidates = {f"{stem.as_posix()}.py", f"{stem.as_posix()}/__init__.py"}
+            if candidates & self.module_paths:
+                return f"{module}.{name}" if module else name
+            return None
+        stem = f"{module}.{name}".replace(".", "/") if module else name
+        for path in self.module_paths:
+            if path == f"{stem}.py" or path.endswith(f"/{stem}.py") or path == f"{stem}/__init__.py" or path.endswith(
+                f"/{stem}/__init__.py"
+            ):
+                return f"{module}.{name}" if module else name
+        return None
 
     def _family_of(self, name: str | None) -> frozenset[str] | None:
         if name in self.framework:
@@ -912,8 +948,10 @@ class _ModuleScan:
         """
 
         root = _root_name(receiver)
-        if root not in self.imported or not self.imported[root][2]:
-            return  # Not imported from repository code.
+        if root not in self.imported:
+            return  # Not imported: no module can re-export into it.
+        # Followed for every import: only a repository module resolves, so a
+        # write through a namespace package is found too (#1250 review).
         module, name, _ = self.imported[root]
         if not name:
             chain: list[str] = []
@@ -1161,15 +1199,22 @@ class _ModuleScan:
         self._add("capability", node, text, copy=copy)
 
     def _module_attribute(self, value: ast.expr) -> tuple[str, str] | None:
-        """``(module, name)`` for ``<imported module>.<name>``; None for anything else."""
+        """``(module, name)`` for ``<module>.<name>`` or ``<package>.<module>.<name>``; None otherwise.
 
-        if not (isinstance(value, ast.Attribute) and isinstance(value.value, ast.Name)):
+        Only a name bound to a module counts (``import app``, ``import pkg.app``,
+        ``from pkg import app`` where the repository holds ``pkg/app.py``):
+        ``registry.agent`` after ``from app import registry`` is an attribute
+        of a value, which the search does not follow (#1250 review).
+        """
+
+        chain: list[str] = []
+        current = value
+        while isinstance(current, ast.Attribute):
+            chain.insert(0, current.attr)
+            current = current.value
+        if not chain or not isinstance(current, ast.Name) or current.id not in self.module_names:
             return None
-        imported = self.imported.get(value.value.id)
-        if imported is None:
-            return None
-        module, name, _local = imported
-        return (module if not name else f"{module}.{name}" if module else name), value.attr
+        return ".".join([self.module_names[current.id], *chain[:-1]]), chain[-1]
 
     def _escapes(self, node: ast.Call) -> None:
         """An agent handed to code the repository does not hold, other than a known consumer."""
@@ -1252,22 +1297,32 @@ def _binding_sites(tree: ast.Module) -> dict[str, list[ast.AST]]:
         for child in ast.iter_child_nodes(parent):
             parents[id(child)] = parent
     for node in ast.walk(tree):
-        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
-            sites.setdefault(node.name, []).append(node)
-        elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store | ast.Del):
-            owner = parents.get(id(node))
-            direct = isinstance(owner, ast.Assign | ast.AnnAssign) and node in (
-                owner.targets if isinstance(owner, ast.Assign) else [owner.target]
-            )
-            sites.setdefault(node.id, []).append(owner if direct else node)  # type: ignore[arg-type]
-        elif isinstance(node, ast.arg):
-            sites.setdefault(node.arg, []).append(node)
-        elif isinstance(node, ast.ExceptHandler | ast.MatchAs | ast.MatchStar) and node.name:
-            sites.setdefault(node.name, []).append(node)
-        elif isinstance(node, ast.Global | ast.Nonlocal):
-            for bound in node.names:
-                sites.setdefault(bound, []).append(node)
+        for name, site in _bindings_of(node, parents):
+            sites.setdefault(name, []).append(site)
     return sites
+
+
+def _bindings_of(node: ast.AST, parents: dict[int, ast.AST]) -> list[tuple[str, ast.AST]]:
+    """The names one node binds, each with the statement or node that binds it."""
+
+    if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
+        return [(node.name, node)]
+    if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store | ast.Del):
+        owner = parents.get(id(node))
+        direct = isinstance(owner, ast.Assign | ast.AnnAssign) and node in (
+            owner.targets if isinstance(owner, ast.Assign) else [owner.target]
+        )
+        return [(node.id, owner if direct else node)]  # type: ignore[list-item]
+    if isinstance(node, ast.arg):
+        return [(node.arg, node)]
+    if isinstance(node, ast.ExceptHandler | ast.MatchAs | ast.MatchStar) and node.name:
+        return [(node.name, node)]
+    if isinstance(node, ast.Global | ast.Nonlocal):
+        return [(bound, node) for bound in node.names]
+    if isinstance(node, ast.alias) and node.name != "*":
+        # An import binds its name too (``from app import support_agent as payload``).
+        return [(node.asname or node.name.split(".", 1)[0], node)]
+    return []
 
 
 def _is_namespace(node: ast.expr) -> bool:

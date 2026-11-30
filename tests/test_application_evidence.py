@@ -42,6 +42,7 @@ from typer.testing import CliRunner
 
 from agents_shipgate.cli.application_caveats import CALLER, reason_class
 from agents_shipgate.cli.application_evidence import (
+    MAX_FILE_BYTES,
     build_index,
     consumer_line,
     escape_line,
@@ -686,19 +687,27 @@ def test_a_module_too_deep_to_scan_answers_nothing(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "extra",
-    ["import app\n\napp.support_agent.tools = [app.lookup_order]\n", "import app as a\n\na.support_agent.tools.clear()\n"],
-    ids=["module-attribute-assign", "module-alias-clear"],
+    "outside",
+    [
+        "from svc import app\n\napp.support_agent.tools = [app.lookup_order]\n",
+        "import svc.app as a\n\na.support_agent.tools.clear()\n",
+        # A dotted import chain (#1250 review, round 2).
+        "import svc.app\n\nsvc.app.support_agent.tools.clear()\n",
+    ],
+    ids=["from-package-import-module", "module-alias-clear", "dotted-chain"],
 )
-def test_a_write_through_an_imported_module_attribute_names_the_agent(repo, extra):
-    base = commit(repo, {"app.py": _readme(BASE_TOOLS), "extra.py": extra})
-    head = commit(repo, {"app.py": _readme()})
+def test_a_write_through_an_imported_module_attribute_names_the_agent(repo, outside):
+    # The write is outside the derived scope `svc`, so only the search sees it
+    # (the reader withholds a write inside the scope on its own).
+    files = {"svc/__init__.py": "", "main.py": outside}
+    base = commit(repo, {**files, "svc/app.py": _readme(BASE_TOOLS)})
+    head = commit(repo, {"svc/app.py": _readme()})
 
     result = run(repo, base, head)
 
     [row] = [row for row in result["rows"] if row["tool"] == "issue_refund"]
     assert row["change"] == "not_established"
-    assert any("extra.py:3" in reason for reason in _reasons(row))
+    assert any("main.py:3" in reason for reason in _reasons(row))
 
 
 @pytest.mark.parametrize(
@@ -824,3 +833,114 @@ def test_a_python_script_without_an_extension_is_searched():
     index = build_index(files, lambda pending: {path: texts[path] for path, _, _ in pending}, is_test=lambda _: False)
     assert [(item.kind, item.place) for item in index.items] == [("framework_name", "bin/run:4")]
     assert index.paths == ["app.py"]
+
+
+# -- #1250 review, round 2 -------------------------------------------------------
+
+_ALIAS = "\ndefault_agent = support_agent\n"
+
+
+@pytest.mark.parametrize(
+    ("app_extra", "outside", "withheld"),
+    [
+        # `registry` is a value, not a module: its attribute is not followed,
+        # so the write is a caveat, not set aside.
+        ("\nregistry = {}\n", "from svc.app import registry\n\nregistry.agent.tools.clear()\n", False),
+        # An alias of the agent names it.
+        (_ALIAS, "from svc import app\n\napp.default_agent.tools.clear()\n", True),
+        (_ALIAS, "from svc.app import default_agent\n\ndefault_agent.tools.clear()\n", True),
+        ("", "from svc.app import support_agent\n\nsupport_agent.tools.clear()\n", True),
+    ],
+    ids=["value-attribute", "module-alias-attribute", "imported-alias", "imported-agent"],
+)
+def test_a_write_outside_the_scope_is_withheld_or_a_caveat_never_dropped(repo, app_extra, outside, withheld):
+    files = {"svc/__init__.py": "", "main.py": outside}
+    base = commit(repo, {**files, "svc/app.py": _readme(BASE_TOOLS) + app_extra})
+    head = commit(repo, {"svc/app.py": _readme() + app_extra})
+
+    result = run(repo, base, head)
+
+    [row] = [row for row in result["rows"] if row["tool"] == "issue_refund"]
+    if withheld:
+        assert row["change"] == "not_established"
+        assert any("main.py:3" in reason for reason in _reasons(row))
+    else:
+        assert row["change"] == "not_established" or any("main.py:3" in c["reason"] for c in row["caveats"])
+        assert result["comparison_status"] == "partial"
+
+
+def test_a_tied_write_is_set_aside_only_for_another_agent_the_comparison_read():
+    from agents_shipgate.cli.application_diff import _reaches
+    from agents_shipgate.cli.application_evidence import Interference
+
+    def write(target, module):
+        return Interference("capability", "main.py", 3, "calls x.tools.clear()", target=target, module=module)
+
+    mine, other = ({"support_agent", "default_agent"}, "svc/app.py"), ({"billing_agent"}, "svc/billing.py")
+    assert _reaches(write("default_agent", "svc.app"), *mine, [(other[1], other[0])]) is True
+    assert _reaches(write("billing_agent", "svc.billing"), *mine, [(other[1], other[0])]) is False
+    # A name that is no agent the comparison read: not established, a caveat.
+    assert _reaches(write("registry", "svc.app"), *mine, [(other[1], other[0])]) is None
+    assert _reaches(write("support_agent", "vendor.app"), *mine, [(other[1], other[0])]) is None
+
+
+@pytest.mark.parametrize("regular", [True, False], ids=["regular-package", "namespace-package"])
+def test_a_write_into_a_re_exported_framework_name_is_found_through_any_package(repo, regular):
+    # #1250 review, round 2: "regular packages only" narrows what counts as
+    # an answer, never what counts as a write.
+    files = {
+        "lib/bridge.py": "from agents import Agent as Carrier\n",
+        "patch.py": "from lib.bridge import Carrier\n\nCarrier.__pydantic_validator__ = None\n",
+    }
+    if regular:
+        files["lib/__init__.py"] = ""
+    base = commit(repo, {"app.py": _readme(), **files})
+    head = commit(repo, {"app.py": _readme(refund=DOUBLED)})
+
+    result = run(repo, base, head)
+
+    [row] = result["rows"]
+    assert row["caveats"] and any("patch.py:3" in caveat["reason"] for caveat in row["caveats"])
+
+
+def test_a_name_an_import_binds_is_no_plain_value(repo):
+    manager = (
+        "class Request:\n    pass\n\n\npayload = Request()\n\n\n"
+        "def strip():\n    from app import support_agent as payload\n    payload.tools.clear()\n"
+    )
+    base = commit(repo, {"app.py": _readme(BASE_TOOLS), "manager.py": manager})
+    head = commit(repo, {"app.py": _readme()})
+
+    result = run(repo, base, head)
+
+    assert not _stated_without_doubt(result)
+
+
+@pytest.mark.parametrize("size", [1000, 300 * 1024], ids=["small", "over-256k"])
+def test_a_python_script_without_an_extension_is_searched_end_to_end(repo, size):
+    body = "#!/usr/bin/env python3\nimport agents\n\nagents.Agent = object\n"
+    body += "#" + "x" * (size - len(body)) + "\n"
+    base = commit(repo, {"app.py": _readme(), "bin/serve": body})
+    head = commit(repo, {"app.py": _readme(refund=DOUBLED)})
+
+    result = run(repo, base, head)
+
+    [row] = result["rows"]
+    assert row["caveats"] and any("bin/serve:4" in caveat["reason"] for caveat in row["caveats"])
+
+
+def test_a_python_script_the_search_cannot_read_leaves_it_incomplete():
+    big = "#!/usr/bin/env python\n" + "#" * (MAX_FILE_BYTES + 1) + "\n"
+    texts = {"bin/big": big, "app.py": "x = 1\n"}
+    files = [(path, str(number), len(text)) for number, (path, text) in enumerate(sorted(texts.items()))]
+    index = build_index(files, lambda pending: {path: texts[path] for path, _, _ in pending}, is_test=lambda _: False)
+    assert index.incomplete == f"bin/big exceeds {MAX_FILE_BYTES} bytes"
+    # A script whose head reads as Python but whose text does not decode.
+    heads = {"bin/run": b"#!/usr/bin/python3"}
+    index = build_index(
+        [("bin/run", "1", 20), ("app.py", "2", 6)],
+        lambda pending: {path: "x = 1\n" for path, _, _ in pending if path == "app.py"},
+        is_test=lambda _: False,
+        read_heads=lambda pending: {path: heads[path] for path, _, _ in pending},
+    )
+    assert index.incomplete == "bin/run could not be read"

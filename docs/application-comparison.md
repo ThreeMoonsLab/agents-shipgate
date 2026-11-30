@@ -314,8 +314,13 @@ module is recorded for the agent as doubting which definitions it binds, so
 it stays even where the agent binds nothing on that side. Repository code is
 a module or a regular package the repository holds; a directory without
 `__init__.py` is not, so a vendor package of that name stays code the
-repository does not hold. An executable file without an extension is
-searched when its first line runs Python. A module too deeply nested to
+repository does not hold. A file without an extension is searched when its
+first line runs Python, and counts toward the bounds as a module does: one too
+large, or one that does not decode, leaves the search incomplete. A write is
+looked for through every import, a namespace package's included: only what
+counts as an answer is narrowed to regular packages. A write the search ties to
+a name that is no agent the comparison read is a caveat; only a write tied to
+another agent is set aside. A module too deeply nested to
 search leaves the search incomplete. A relative import no file provides is
 not answered: there is nothing to search. What no search answers — reflection, `exec`,
 names built at run time, code outside the repository — is stated once per

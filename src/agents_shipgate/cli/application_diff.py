@@ -461,6 +461,23 @@ def _batch_blobs(workspace: Path, pending: list[tuple[str, str, int]]) -> dict[s
     reads; a blob a read does not return is simply absent."""
 
     texts: dict[str, str] = {}
+    for name, data in _iter_blobs(workspace, pending):
+        try:
+            texts[name] = decode_python_source(data)
+        except UnicodeError:
+            pass
+    return texts
+
+
+def _batch_heads(workspace: Path, pending: list[tuple[str, str, int]]) -> dict[str, bytes]:
+    """``path -> first line`` (at most 512 bytes) of each blob, read as ``_batch_blobs`` reads (#1250 review)."""
+
+    return {name: data[:512].split(b"\n", 1)[0] for name, data in _iter_blobs(workspace, pending)}
+
+
+def _iter_blobs(workspace: Path, pending: list[tuple[str, str, int]]) -> Iterable[tuple[str, bytes]]:
+    """Each ``(path, bytes)`` of ``(path, object, size)`` blobs, in bounded ``cat-file --batch`` reads."""
+
     chunk: list[tuple[str, str, int]] = []
     total = 0
     for item in [*pending, None]:
@@ -482,13 +499,9 @@ def _batch_blobs(workspace: Path, pending: list[tuple[str, str, int]]) -> dict[s
             ]:
                 break
             start = header_end + 1
-            try:
-                texts[name] = decode_python_source(output[start : start + size])
-            except UnicodeError:
-                pass
+            yield name, output[start : start + size]
             offset = start + size + 1
         chunk, total = ([item], item[2]) if item is not None else ([], 0)
-    return texts
 
 
 def _git_layout(workspace: Path, commit: str, scope: str) -> RepositoryLayout:
@@ -2035,8 +2048,8 @@ def _escape_at(root: Path, path: str, line: int, name: str) -> bool:
 
 def _repository_python(workspace: Path, commit: str) -> list[tuple[str, str, int]] | None:
     """``(path, object, size)`` of every regular ``.py`` file in the commit, and of every
-    executable file without an extension (a script the search reads when it runs
-    Python), or None if unlisted."""
+    regular file without an extension (a script the search reads when its first
+    line runs Python), or None if unlisted."""
 
     output = _run_git_bounded_output(
         workspace,
@@ -2051,8 +2064,7 @@ def _repository_python(workspace: Path, commit: str) -> list[tuple[str, str, int
         fields = meta.split()
         if fields[:1] not in ([b"100644"], [b"100755"]) or len(fields) != 4:
             continue
-        script = fields[0] == b"100755" and b"." not in name.rsplit(b"/", 1)[-1]
-        if name.endswith(b".py") or script:
+        if name.endswith(b".py") or b"." not in name.rsplit(b"/", 1)[-1]:
             files.append((name.decode("utf-8", errors="replace"), fields[2].decode("ascii"), int(fields[3])))
     return files
 
@@ -2066,7 +2078,10 @@ def _evidence(workspace: Path, commit: str, cache: dict[str, EvidenceIndex]) -> 
             cache[commit] = EvidenceIndex(incomplete="the repository's file listing could not be read")
         else:
             cache[commit] = build_index(
-                files, lambda pending: _batch_blobs(workspace, pending), is_test=_is_test_path
+                files,
+                lambda pending: _batch_blobs(workspace, pending),
+                is_test=_is_test_path,
+                read_heads=lambda pending: _batch_heads(workspace, pending),
             )
     return cache[commit]
 
@@ -2088,20 +2103,48 @@ def _agent_names(root: Path, source: str, location: str | None, name: str) -> se
             if node.value.lineno <= int(line) <= (node.value.end_lineno or node.value.lineno):
                 targets = node.targets if isinstance(node, ast.Assign) else [node.target]
                 names.update(target.id for target in targets if isinstance(target, ast.Name))
+    # A module-level alias names it too (`default_agent = support_agent`; #1250 review).
+    aliases = [
+        (node.value.id, {target.id for target in node.targets if isinstance(target, ast.Name)})
+        for node in tree.body
+        if isinstance(node, ast.Assign) and isinstance(node.value, ast.Name)
+    ]
+    grown = True
+    while grown:
+        grown = False
+        for value, targets in aliases:
+            if value in names and targets - names:
+                names |= targets
+                grown = True
     return names
 
 
-def _reaches(item: Interference, names: set[str], module: str) -> bool | None:
-    """Whether a write or escape is about this agent: True, False, or None when not identified."""
+def _in_module(item: Interference, module: str) -> bool:
+    """Whether a write or escape the search tied to a name is about ``module``'s name of it."""
+
+    if item.module is None:
+        return item.path == module
+    dotted = module.removesuffix(".py").removesuffix("/__init__").replace("/", ".")
+    return not item.module or dotted.endswith(item.module) or item.module.endswith(dotted)
+
+
+def _reaches(
+    item: Interference, names: set[str], module: str, others: list[tuple[str, set[str]]] | None = None
+) -> bool | None:
+    """Whether a write or escape is about this agent.
+
+    True when it names this agent in its module; False only when it names
+    another agent the comparison read (``others``, ``(module, names)``); None
+    when the search cannot say, which is a caveat for a write (#1250 review).
+    """
 
     if item.target is None:
         return None
-    if item.target not in names:
+    if item.target in names and _in_module(item, module):
+        return True
+    if any(item.target in other and _in_module(item, path) for path, other in others or []):
         return False
-    dotted = module.removesuffix(".py").removesuffix("/__init__").replace("/", ".")
-    if item.module is None:
-        return item.path == module
-    return not item.module or dotted.endswith(item.module) or item.module.endswith(dotted)
+    return None
 
 
 def _places(items: list[Interference], scope: str) -> str:
@@ -2331,12 +2374,19 @@ def _raise_writes(
         if key[1] in names_touched or key[0] in sources_touched or None in sources_touched
     }
     writes = evidence.writes_and_escapes()
+    known = {
+        key: (
+            key[0] if not repository_scope else f"{repository_scope}/{key[0]}",
+            _agent_names(root, key[0], (side.agents.get(key) or {}).get("location"), key[1]),
+        )
+        for key in side.agents
+    }
     for source, agent in sorted(agents):
-        names = _agent_names(root, source, (side.agents.get((source, agent)) or {}).get("location"), agent)
-        module = source if not repository_scope else f"{repository_scope}/{source}"
+        module, names = known[(source, agent)]
+        others = [value for key, value in known.items() if key != (source, agent)]
         withheld, caveats = [], []
         for item in writes:
-            about = _reaches(item, names, module)
+            about = _reaches(item, names, module, others)
             if about is False or (about is None and item.kind == "escape"):
                 continue
             (withheld if about and item.kind == "capability" and not item.copy else caveats).append(item)
