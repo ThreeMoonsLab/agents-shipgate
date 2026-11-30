@@ -38,6 +38,7 @@ summarize = _module("summarize")
 pool_script = _module("pool")
 run = _module("run")
 changed_lines = _module("changed_lines")
+b_statements = _module("b_statements")
 DEVELOPMENT = json.loads((BENCH / "development.json").read_text(encoding="utf-8"))
 HOLDOUT = json.loads((BENCH / "holdout.json").read_text(encoding="utf-8"))
 POOL = json.loads((BENCH / "pool.json").read_text(encoding="utf-8"))
@@ -163,6 +164,237 @@ def test_changed_lines_reads_only_edited_sides_and_retains_unread_files(tmp_path
     assert result["unread"] == [{
         "path": "broken.py", "side": "head", "reason": "Could not read Python source.",
     }]
+
+
+def _b_statements(tmp_path: Path, base: dict[str, str], head: dict[str, str | None]) -> dict:
+    """Commit ``base`` then ``head`` (``None`` deletes a file) and run the B probe on the pair."""
+    repo = tmp_path / "owner__project"
+    repo.mkdir()
+
+    def git(*args):
+        return subprocess.check_output(["git", *args], cwd=repo, text=True).strip()
+
+    git("init", "-q")
+    pins = []
+    for files in (base, head):
+        for path, text in files.items():
+            target = repo / path
+            if text is None:
+                target.unlink()
+                continue
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(text, encoding="utf-8")
+        git("add", "-A")
+        git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "-qm", "pin")
+        pins.append(git("rev-parse", "HEAD"))
+    return b_statements.inspect_member({
+        "slug": "case", "repository": "owner/project", "merge_base": pins[0], "head": pins[1],
+    }, tmp_path)
+
+
+_B_TOOLS = """from agents import function_tool
+
+@function_tool
+def lookup(order: str) -> str:
+    return order
+
+def track(order):
+    return order
+
+def refund(order):
+    return order
+
+BASE_TOOLS = [lookup, track]
+"""
+_B_FACTORY = """from agents import Agent
+
+def build_agent(name, tools):
+    return Agent(name=name, tools=[*tools])
+"""
+_B_SERVICE = """from app.factory import build_agent
+from app.tools import BASE_TOOLS
+
+def make():
+    return build_agent("Support", BASE_TOOLS)
+"""
+
+
+def test_b_statements_follow_a_builder_parameter_to_the_named_agent(tmp_path) -> None:
+    head_tools = _B_TOOLS.replace("    return order\n\ndef track", "    return order.upper()\n\ndef track", 1)
+    head_tools = head_tools.replace("[lookup, track]", "[lookup, track, refund]")
+    result = _b_statements(
+        tmp_path, {"app/tools.py": _B_TOOLS, "app/factory.py": _B_FACTORY, "app/service.py": _B_SERVICE},
+        {"app/tools.py": head_tools},
+    )
+
+    assert result["status"] == "read"
+    body, element = result["statements"]
+    assert (body["kind"], body["tool"], body["path"], body["line"]) == ("body", "lookup", "app/tools.py", 5)
+    assert body["tool_by"] == ["decorated", "named in a list"]
+    assert body["reaches"] == [{
+        "constructor": "agents.Agent", "argument": "tools", "at": "app/factory.py:4", "agent": "'Support'",
+    }]
+    assert (element["change"], element["element"], element["line"]) == ("adds", "refund", 13)
+    reach, = element["reaches"]
+    assert reach["agent"] == "'Support'"
+    assert reach["other_side"] == "the same list was read"
+    assert reach["via"] == [
+        "app/tools.py:13: assigned to `BASE_TOOLS`",
+        "app/service.py:2: imported from `app/tools.py`",
+        "app/service.py:5: passed as `tools` to `build_agent`",
+        "app/factory.py:4: unpacked into the list",
+        "app/factory.py:4: `tools=`",
+    ]
+
+
+def test_b_statements_do_not_state_an_element_that_moves_between_lists_of_one_agent(tmp_path) -> None:
+    base = "from agents import Agent\nA = [one, two]\nB = [three]\nagent = Agent(name='X', tools=A + B)\n"
+    head = base.replace("A = [one, two]", "A = [one]").replace("B = [three]", "B = [three, two]")
+    result = _b_statements(tmp_path, {"agent.py": base}, {"agent.py": head})
+
+    assert result["statements"] == []
+    assert result["withheld"] == []
+
+
+def test_b_statements_withhold_when_the_other_side_list_was_not_read(tmp_path) -> None:
+    base = "from agents import Agent\nagent = Agent(name='X', tools=registry.load())\n"
+    head = "from agents import Agent\nagent = Agent(name='X', tools=[lookup])\n"
+    result = _b_statements(tmp_path, {"agent.py": base}, {"agent.py": head})
+
+    assert result["statements"] == []
+    withheld, = result["withheld"]
+    assert (withheld["side"], withheld["element"], withheld["constructor_at"]) == ("head", "lookup", "agent.py:2")
+    assert withheld["reason"] == "a list reaching this constructor on the other side was not read"
+
+
+def test_b_statements_read_function_local_imports_and_name_conditions(tmp_path) -> None:
+    base = (
+        "def build(flag):\n"
+        "    from google.adk.agents import LlmAgent\n"
+        "    from tools import search\n"
+        "    tools = [search]\n"
+        "    return LlmAgent(name='finder', tools=tools)\n"
+    )
+    head = base.replace(
+        "    tools = [search]\n", "    tools = [search]\n    if flag:\n        tools.append(fetch)\n",
+    )
+    result = _b_statements(tmp_path, {"app.py": base, "tools.py": "def search():\n    pass\n"}, {"app.py": head})
+
+    statement, = result["statements"]
+    assert (statement["change"], statement["element"], statement["line"]) == ("adds", "fetch", 6)
+    reach, = statement["reaches"]
+    assert reach["constructor"] == "google.adk.agents.LlmAgent"
+    assert reach["agent"] == "'finder'"
+    assert reach["conditions"] == ["if flag"]
+    assert reach["other_side"] == "every list reaching this constructor was read"
+
+
+def test_b_statements_say_when_no_constructor_was_read_on_the_other_side(tmp_path) -> None:
+    head = "from agents import Agent\nhelper = Agent(name='Helper', handoffs=[billing])\n"
+    result = _b_statements(tmp_path, {"other.py": "x = 1\n"}, {"agent.py": head})
+
+    statement, = result["statements"]
+    assert (statement["change"], statement["element"]) == ("adds", "billing")
+    assert statement["reaches"][0]["other_side"] == "no constructor of this identity was read"
+    assert statement["reaches"][0]["argument"] == "handoffs"
+
+
+def test_b_statements_ignore_formatting_comments_and_test_files(tmp_path) -> None:
+    base = (
+        "from agents import Agent, function_tool\n\n@function_tool\ndef lookup(order):\n    return order\n\n"
+        "agent = Agent(name='X', tools=[lookup])\n"
+    )
+    head = base.replace("    return order\n", "    # a comment only\n    return (order)\n")
+    head = head.replace("tools=[lookup]", "tools=[\n    lookup,\n]")
+    test = "from agents import Agent\nagent = Agent(name='T', tools=[probe])\n"
+    result = _b_statements(
+        tmp_path, {"agent.py": base, "tests/test_agent.py": test},
+        {"agent.py": head, "tests/test_agent.py": test.replace("[probe]", "[probe, other]")},
+    )
+
+    assert result["statements"] == []
+    assert b_statements.is_test_path("pkg/tests/agent.py")
+    assert b_statements.is_test_path("test_agent.py") and b_statements.is_test_path("conftest.py")
+    assert not b_statements.is_test_path("app/contest.py")
+
+
+def test_b_statements_resolve_a_subclass_constructor_and_self_attributes(tmp_path) -> None:
+    base = (
+        "from agents import Agent\n\n"
+        "class Base(Agent):\n"
+        "    def __init__(self, tools):\n"
+        "        self.extra = [audit]\n"
+        "        super().__init__(name='Worker', tools=[*tools, *self.extra])\n\n"
+        "def make():\n"
+        "    return Base(tools=[search])\n"
+    )
+    head = base.replace("self.extra = [audit]", "self.extra = [audit, export]")
+    result = _b_statements(tmp_path, {"agent.py": base}, {"agent.py": head})
+
+    statement, = result["statements"]
+    assert (statement["element"], statement["line"]) == ("export", 5)
+    reach, = statement["reaches"]
+    assert reach["constructor"] == "agents.Agent subclass Base"
+    assert reach["via"][0] == "agent.py:5: assigned to `self.extra`"
+
+
+def test_b_statements_report_a_failed_search_as_unread(tmp_path, monkeypatch) -> None:
+    def failed_grep(repo, command):
+        return subprocess.CompletedProcess(command, 128, b"", b"fatal: unable to search")
+
+    monkeypatch.setattr(b_statements, "_run_grep", failed_grep)
+    agent = "from agents import Agent\nagent = Agent(name='X', tools=[lookup])\n"
+    result = _b_statements(tmp_path, {"agent.py": agent}, {"agent.py": agent.replace("[lookup]", "[lookup, track]")})
+
+    assert result["status"] == "partial"
+    assert {entry["side"] for entry in result["unread"]} == {"base", "head"}
+    assert all("`git grep` exited 128" in entry["reason"] for entry in result["unread"])
+
+
+def test_b_statements_report_a_search_over_a_missing_blob_as_unread(tmp_path) -> None:
+    # git grep exits 1, not 128, when it cannot read a blob, and says so only on stderr.
+    other = "from agents import Agent\nhelper = Agent(name='Helper', tools=[probe])\n"
+    agent = "from agents import Agent\nagent = Agent(name='X', tools=[lookup])\n"
+    repo = tmp_path / "owner__project"
+    repo.mkdir()
+
+    def git(*args):
+        return subprocess.check_output(["git", *args], cwd=repo, text=True).strip()
+
+    git("init", "-q")
+    pins = []
+    for text in (agent, agent.replace("[lookup]", "[lookup, track]")):
+        (repo / "agent.py").write_text(text, encoding="utf-8")
+        (repo / "other.py").write_text(other, encoding="utf-8")
+        git("add", "-A")
+        git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "-qm", "pin")
+        pins.append(git("rev-parse", "HEAD"))
+    blob = git("rev-parse", f"{pins[1]}:other.py")
+    (repo / ".git" / "objects" / blob[:2] / blob[2:]).unlink()
+
+    result = b_statements.inspect_member({
+        "slug": "case", "repository": "owner/project", "merge_base": pins[0], "head": pins[1],
+    }, tmp_path)
+
+    assert result["status"] == "partial"
+    searches = [entry for entry in result["unread"] if entry["path"].startswith("*.py (git grep")]
+    assert {entry["side"] for entry in searches} == {"base", "head"}
+    assert all("wrote to stderr" in entry["reason"] for entry in searches)
+
+
+def test_b_statements_report_callers_beyond_the_limit_as_unread(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(b_statements, "_MAX_CALLERS", 1)
+    factory = "from agents import Agent\n\ndef build(tools):\n    return Agent(name='X', tools=tools)\n"
+    callers = "from factory import build\n\none = build([lookup])\ntwo = build([track])\n"
+    result = _b_statements(
+        tmp_path, {"factory.py": factory, "app.py": callers},
+        {"app.py": callers.replace("[lookup]", "[lookup, refund]")},
+    )
+
+    statement, = result["statements"]
+    assert statement["element"] == "refund"
+    reach, = statement["reaches"]
+    assert "factory.py:3: callers of `build` beyond the first 1 were not read" in reach["not_read"]
 
 
 def test_the_development_corpus_is_pinned_and_unique() -> None:
