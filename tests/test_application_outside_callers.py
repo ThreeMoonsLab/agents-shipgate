@@ -263,7 +263,182 @@ ROUTES = {
         "import importlib\nimport sys\n\nagent = getattr(importlib, sys.argv[1])(sys.argv[2]).build([])\n",
         "main.py:4",
     ),
+    # #1148 review: whatever reads a string that spells the builder's module
+    # (pydoc, Django's import_string, kombu's symbol_by_name, an entry point).
+    "pydoc_locate_of_the_module": (
+        "import pydoc\n\nagent = pydoc.locate('svc.builders').build([])\n",
+        "main.py:3",
+    ),
+    "pydoc_locate_of_the_builder": ("import pydoc\n\nagent = pydoc.locate('svc.builders.build')([])\n", "main.py:3"),
+    "pydoc_locate_of_a_computed_name": (
+        "import pydoc\nimport sys\n\nagent = pydoc.locate(sys.argv[1])([])\n",
+        "main.py:4",
+    ),
+    "an_f_string_for_any_loader": (
+        "from django.utils.module_loading import import_string\n\nNAME = 'build'\n"
+        "agent = import_string(f'svc.builders.{NAME}')([])\n",
+        "main.py:4",
+    ),
+    "pieces_joined_for_any_loader": (
+        "from kombu.utils.imports import symbol_by_name\n\nMOD = 'svc.builders'\n"
+        "agent = symbol_by_name(MOD + ':build')([])\n",
+        "main.py:3",
+    ),
+    "a_package_installed_under_another_prefix": (
+        "from mypkg.svc.builders import build\n\nagent = build([])\n",
+        "main.py:3",
+    ),
+    "a_remapped_module_import": ("import mypkg.svc.builders\n\nagent = mypkg.svc.builders.build([])\n", "main.py:3"),
+    "the_builder_through_its_module_however_reached": (
+        "import registry\n\nagent = registry.lookup('svc').builders.build([])\n",
+        "main.py:3",
+    ),
 }
+
+
+def test_a_module_name_kept_in_another_file_is_a_caller(repo):
+    # The name lives in settings.py; main.py appends ``.build`` to it.
+    base = commit(
+        repo,
+        _base(
+            "sdk",
+            **{
+                "settings.py": "import os\nFACTORY = os.environ.get('FACTORY', 'svc.builders')\n",
+                "main.py": "from django.utils.module_loading import import_string\nimport settings\n\n"
+                "agent = import_string(settings.FACTORY + '.build')([])\n",
+            },
+        ),
+    )
+    head = commit(repo, {"svc/default_agent.py": AFTER})
+    result = run(repo, base, head)
+    assert result["comparison_status"] == "partial"
+    (reason,) = {caveat["reason"] for caveat in _removed(result)["caveats"]}
+    assert "the repository's main.py:4 names '.build' in a string" in reason
+    assert "the repository's settings.py:2 names 'svc.builders' in a string" in reason
+
+
+def test_an_entry_point_in_a_config_file_is_a_caller(repo):
+    pyproject = (
+        "[project]\nname = 'x'\nversion = '0'\n"
+        "[project.entry-points.'x.agents']\nrecords = 'svc.builders:build'\n"
+    )
+    loader = (
+        "from importlib.metadata import entry_points\n\n"
+        "for ep in entry_points(group='x.agents'):\n    agent = ep.load()([])\n"
+    )
+    base = commit(repo, _base("sdk", **{"pyproject.toml": pyproject, "main.py": loader}))
+    head = commit(repo, {"svc/default_agent.py": AFTER})
+    result = run(repo, base, head)
+    assert result["comparison_status"] == "partial"
+    assert _caveat_places(_removed(result)) == {"pyproject.toml:5"}
+
+
+def test_a_config_file_that_names_no_builder_is_not_a_caller(repo):
+    pyproject = (
+        "[project]\nname = 'svc'\nversion = '0'\n[tool.setuptools]\npackages = ['svc', 'svc.config']\n"
+        "[tool.app]\nserve = 'svc.default_agent:app'\nhome = 'https://example.com/svc/builders'\n"
+    )
+    base = commit(repo, _base("sdk", **{"pyproject.toml": pyproject, "svc/config.py": "VALUE = 1\n"}))
+    head = commit(repo, {"svc/default_agent.py": AFTER})
+    assert run(repo, base, head)["comparison_status"] == "compared"
+
+
+def _notebook(*cells: str) -> str:
+    import json
+
+    return json.dumps(
+        {
+            "cells": [{"cell_type": "code", "source": cell.splitlines(keepends=True)} for cell in cells],
+            "metadata": {},
+            "nbformat": 4,
+            "nbformat_minor": 5,
+        }
+    )
+
+
+def test_a_notebook_cell_that_calls_the_builder_is_a_caller(repo):
+    notebook = _notebook("%pip install agents\nimport os", "from svc.builders import build\nagent = build([])")
+    base = commit(repo, _base("sdk", **{"demo.ipynb": notebook}))
+    head = commit(repo, {"svc/default_agent.py": AFTER})
+    result = run(repo, base, head)
+    assert result["comparison_status"] == "partial"
+    row = _removed(result)
+    assert _caveat_places(row) == {"demo.ipynb:1"}
+    assert "the repository's demo.ipynb:1 calls build (code cell 2, line 2)" in row["caveats"][0]["reason"]
+
+
+def test_a_notebook_whose_code_does_not_parse_leaves_the_census_open(repo):
+    notebook = _notebook("from svc.builders import build\nagent = build([)")
+    base = commit(repo, _base("sdk", **{"demo.ipynb": notebook}))
+    head = commit(repo, {"svc/default_agent.py": AFTER})
+    result = run(repo, base, head)
+    assert result["comparison_status"] == "partial"
+    assert "demo.ipynb:1 has code cells that do not parse" in _removed(result)["caveats"][0]["reason"]
+
+
+def test_a_notebook_that_reaches_no_builder_is_not_a_caller(repo):
+    notebook = _notebook("%matplotlib inline\nimport json\nprint(json.dumps({'svc': 1}))")
+    base = commit(repo, _base("sdk", **{"demo.ipynb": notebook}))
+    head = commit(repo, {"svc/default_agent.py": AFTER})
+    assert run(repo, base, head)["comparison_status"] == "compared"
+
+
+def test_a_script_without_an_extension_is_placed_at_its_own_line(repo):
+    script = "#!/usr/bin/env python3\nfrom svc.builders import build\nagent = build([])\n"
+    base = commit(repo, _base("sdk", **{"bin/run": script}))
+    head = commit(repo, {"svc/default_agent.py": AFTER})
+    result = run(repo, base, head)
+    assert _caveat_places(_removed(result)) == {"bin/run:3"}
+
+
+def test_a_re_export_chain_past_the_round_bound_leaves_the_census_open(repo):
+    # lib/z00 re-exports from lib/z01 … lib/z19 from svc.builders: read in
+    # path order, each round settles one more link, so 20 links pass the
+    # 16-round bound.
+    files = {"lib/__init__.py": ""}
+    for index in range(20):
+        source, name = ("svc.builders", "build") if index == 19 else (f"lib.z{index + 1:02d}", "make")
+        files[f"lib/z{index:02d}.py"] = f"from {source} import {name} as make\n"
+    files["main.py"] = "from lib.z00 import make\n\nagent = make([])\n"
+    base = commit(repo, _base("sdk", **files))
+    head = commit(repo, {"svc/default_agent.py": AFTER})
+    result = run(repo, base, head)
+    assert result["comparison_status"] == "partial"
+    for caveat in _removed(result)["caveats"]:
+        assert "re-exports of the builder pass through more than 16 rounds" in caveat["reason"]
+
+
+def test_the_answer_states_what_the_outside_search_cannot_see(repo):
+    base = commit(repo, _base("sdk"))
+    head = commit(repo, {"svc/default_agent.py": AFTER})
+    result = run(repo, base, head)
+    assert result["comparison_status"] == "compared"
+    (assumption,) = [item for item in result.get("assumptions", []) if "no caller outside the read scope" in item]
+    for unseen in ("outside the repository", "submodule", "JSON", "name built at run time", "notebook"):
+        assert unseen in assumption
+    assert f"Assumed: {assumption}" in _text(repo, base, head)
+    # At the repository's root every call is read: nothing is assumed of callers.
+    whole = run(repo, base, head, "--scope", ".")
+    assert not any("no caller outside the read scope" in item for item in whole.get("assumptions", []))
+
+
+def test_a_config_file_over_the_bound_leaves_the_census_open(repo, monkeypatch):
+    monkeypatch.setattr(application_evidence, "MAX_TEXT_FILE_BYTES", 100)
+    base = commit(repo, _base("sdk", **{"deploy.yaml": "name: records\n" * 20}))
+    head = commit(repo, {"svc/default_agent.py": AFTER})
+    result = run(repo, base, head)
+    assert result["comparison_status"] == "partial"
+    for caveat in _removed(result)["caveats"]:
+        assert "the search did not finish (deploy.yaml exceeds 100 bytes)" in caveat["reason"]
+
+
+def test_an_unreadable_config_file_leaves_the_census_open():
+    index = build_index(
+        [("svc/builders.py", "a", 10)], lambda pending: {"svc/builders.py": SDK_BUILDERS}, is_test=lambda path: False
+    )
+    index.text_files = [("deploy.yaml", "b", 10)]
+    index.read_texts = lambda pending: {}
+    assert index.outside_callers([("svc/builders.py", "build")], "svc") == ([], "deploy.yaml could not be read")
 
 
 @pytest.mark.parametrize("route", sorted(ROUTES))
@@ -376,6 +551,10 @@ UNRELATED = {
     "a_literal_getattr_on_the_machinery": "import importlib\n\nutil = getattr(importlib, 'util')\n",
     "a_local_build": "def build(tools):\n    return list(tools)\n\nresult = build([1])\n",
     "a_docstring": '"""Calls svc.builders:build on start-up."""\n',
+    "a_string_that_leaves_the_module_for_another_name": "TARGET = 'svc.builders.read_record'\n",
+    "a_string_that_names_another_attribute_of_a_calling_module": "SERVE = 'svc.default_agent:app'\n",
+    "a_url": "HOME = 'https://example.com/svc/builders'\n",
+    "a_package_list": "PACKAGES = ['svc', 'svc.config']\n",
 }
 
 

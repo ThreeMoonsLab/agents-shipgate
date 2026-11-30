@@ -33,6 +33,7 @@ from agents_shipgate.cli.application_evidence import (
     ADK,
     MAX_PLACES,
     SDK,
+    TEXT_SUFFIXES,
     EvidenceIndex,
     Interference,
     Stop,
@@ -1673,7 +1674,10 @@ def _reads_the_same(
     )
 
 
-_REASON_PLACE = re.compile(r"[\w.\-/]+\.py:\d+")
+#: A place a reason names: a Python file's line, or any file's line the
+#: evidence search spells from the repository root (``the repository's
+#: bin/run:3``, a script or a notebook; #1148).
+_REASON_PLACE = re.compile(r"(?<=the repository's )[\w.\-/]+:\d+|[\w.\-/]+\.py:\d+")
 _IMPORT_PLACE = re.compile(r"an import at ([\w.\-/]+\.py:\d+) retains")
 
 
@@ -2124,6 +2128,23 @@ _ASSUMPTION = (
     "(reflection, exec, computed imports). Every Python file of the repository was searched "
     "for both on each side, and a whole-program doubt is raised only where that search found one."
 )
+#: What the search for a builder's callers outside the read scope cannot
+#: see (#1148), stated once per answer whenever that search ran.
+_OUTSIDE_ASSUMPTION = (
+    "A builder whose parameters supply an agent's lists is assumed to have no caller outside the "
+    "read scope but those named: every Python file, notebook and TOML, CFG, INI and YAML file of "
+    "the repository, test code aside, was searched for one on each side, but a call from code "
+    "outside the repository or a submodule, from another kind of file (JSON, a shell script, a "
+    "Dockerfile), or through a name built at run time from pieces that spell none of the builder's "
+    "modules is not seen."
+)
+
+
+def _assumptions(*, answered: bool, searched: bool) -> dict[str, list[str]]:
+    """The top-level ``assumptions`` of an answer: each search's, when it ran; nothing when neither did."""
+
+    stated = ([_ASSUMPTION] if answered else []) + ([_OUTSIDE_ASSUMPTION] if searched else [])
+    return {"assumptions": stated} if stated else {}
 
 
 def _consumer_at(root: Path, path: str, line: int, local_roots: set[str]) -> bool:
@@ -2150,10 +2171,8 @@ def _escape_at(root: Path, path: str, line: int, name: str) -> bool:
         return False
 
 
-def _repository_python(workspace: Path, commit: str) -> list[tuple[str, str, int]] | None:
-    """``(path, object, size)`` of every regular ``.py`` file in the commit, and of every
-    regular file without an extension (a script the search reads when its first
-    line runs Python), or None if unlisted."""
+def _repository_blobs(workspace: Path, commit: str) -> list[tuple[bytes, str, int]] | None:
+    """``(path, object, size)`` of every regular file in the commit, or None if unlisted."""
 
     output = _run_git_bounded_output(
         workspace,
@@ -2168,25 +2187,51 @@ def _repository_python(workspace: Path, commit: str) -> list[tuple[str, str, int
         fields = meta.split()
         if fields[:1] not in ([b"100644"], [b"100755"]) or len(fields) != 4:
             continue
-        if name.endswith(b".py") or b"." not in name.rsplit(b"/", 1)[-1]:
-            files.append((name.decode("utf-8", errors="replace"), fields[2].decode("ascii"), int(fields[3])))
+        files.append((name, fields[2].decode("ascii"), int(fields[3])))
     return files
+
+
+def _repository_python(workspace: Path, commit: str) -> list[tuple[str, str, int]] | None:
+    """``(path, object, size)`` of every regular ``.py`` file in the commit, and of every
+    regular file without an extension (a script the search reads when its first
+    line runs Python), or None if unlisted."""
+
+    files = _repository_blobs(workspace, commit)
+    return None if files is None else _python_blobs(files)
+
+
+def _python_blobs(files: list[tuple[bytes, str, int]]) -> list[tuple[str, str, int]]:
+    return [
+        (name.decode("utf-8", errors="replace"), oid, size)
+        for name, oid, size in files
+        if name.endswith(b".py") or b"." not in name.rsplit(b"/", 1)[-1]
+    ]
+
+
+def _text_blobs(files: list[tuple[bytes, str, int]]) -> list[tuple[str, str, int]]:
+    """The config and notebook files a call of a builder can be named in (#1148), test code aside."""
+
+    found = [(name.decode("utf-8", errors="replace"), oid, size) for name, oid, size in files]
+    return [item for item in found if item[0].lower().endswith(TEXT_SUFFIXES) and not _is_test_path(item[0])]
 
 
 def _evidence(workspace: Path, commit: str, cache: dict[str, EvidenceIndex]) -> EvidenceIndex:
     """One search of the commit's whole repository, shared by every scope that asks."""
 
     if commit not in cache:
-        files = _repository_python(workspace, commit)
+        files = _repository_blobs(workspace, commit)
         if files is None:
             cache[commit] = EvidenceIndex(incomplete="the repository's file listing could not be read")
         else:
             cache[commit] = build_index(
-                files,
+                _python_blobs(files),
                 lambda pending: _batch_blobs(workspace, pending),
                 is_test=_is_test_path,
                 read_heads=lambda pending: _batch_heads(workspace, pending),
             )
+            # Read only when a caller search asks for them (#1148).
+            cache[commit].text_files = _text_blobs(files)
+            cache[commit].read_texts = lambda pending: _batch_blobs(workspace, pending)
     return cache[commit]
 
 
@@ -2799,7 +2844,7 @@ def _built_by(agent: str, binding: dict[str, Any] | None, side: Observations) ->
     return built_by(agent, [_location(side.scope, site) or site for site in sites])
 
 
-def _outside_callers(side: Observations, scope: str, index: Callable[[], EvidenceIndex]) -> None:
+def _outside_callers(side: Observations, scope: str, index: Callable[[], EvidenceIndex]) -> bool:
     """Name the calls of a builder outside the read scope, for an agent its caller supplies (#1148).
 
     Each call of a builder whose parameters supply an agent's lists
@@ -2812,11 +2857,12 @@ def _outside_callers(side: Observations, scope: str, index: Callable[[], Evidenc
     (``application_evidence._CallerSearch``). One found, or a search that did not finish, is a caller
     census the comparison did not establish: every row of the agent states
     its change as read, about the call that supplied it, with the places as
-    a caveat (#1147).
+    a caveat (#1147). Returns whether the search ran: what it cannot see is
+    then the answer's assumption (``_OUTSIDE_ASSUMPTION``).
     """
 
     if scope in {"", "."} or not side.supplied:
-        return
+        return False
     evidence = index()
     sources = {item["path"]: item["type"] for item in side.sources}
     for (source, agent), (builders, _calls) in sorted(side.supplied.items()):
@@ -2847,6 +2893,7 @@ def _outside_callers(side: Observations, scope: str, index: Callable[[], Evidenc
         bindings = [key[2] for key in side.bindings if key[:2] == (source, agent)]
         for tool in [None, *bindings]:
             side.gap(message, source=source, agent=agent, tool=tool, doubts=(DOUBT_CONSTRUCTION,))
+    return True
 
 
 def _caveat_place(scope: str, place: str | None) -> str | None:
@@ -3358,8 +3405,7 @@ def _compare_scopes(
         _raise_writes(new, scope, new_root, head_index, touched_base | touched_head)
         # A call of a builder outside the read scope builds another agent
         # under the name its construction gives (#1148).
-        _outside_callers(old, old_scope, base_index)
-        _outside_callers(new, scope, head_index)
+        searched = _outside_callers(old, old_scope, base_index) | _outside_callers(new, scope, head_index)
         moves = _align_exact_moves(workspace, base_commit, head_commit, old, new)
         target_moves = {m["base_source"]: m["head_source"] for m in moves}
         _unobserved_agent_gaps(
@@ -3393,7 +3439,7 @@ def _compare_scopes(
         **({"read_same": read_same} if read_same else {}),
         # What the answer assumes where it raised no whole-program doubt
         # (#1147, part 2): present only when a doubt was answered so.
-        **({"assumptions": [_ASSUMPTION]} if answered else {}),
+        **_assumptions(answered=bool(answered), searched=searched),
         "limits": list(_LIMITS),
     }
 
@@ -3498,10 +3544,9 @@ def _combined(
             for row in item["rows"]
         ],
         **({"read_same": read_same} if read_same else {}),
-        **(
-            {"assumptions": [_ASSUMPTION]}
-            if any(item.get("assumptions") for item in comparisons)
-            else {}
+        **_assumptions(
+            answered=any(_ASSUMPTION in item.get("assumptions", []) for item in comparisons),
+            searched=any(_OUTSIDE_ASSUMPTION in item.get("assumptions", []) for item in comparisons),
         ),
         "comparisons": comparisons,
         "scope_selection": scope_selection,

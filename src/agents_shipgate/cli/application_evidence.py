@@ -43,6 +43,7 @@ a per-row doubt. Nothing here imports or runs repository code.
 from __future__ import annotations
 
 import ast
+import json
 import re
 import sys
 from collections.abc import Callable
@@ -467,9 +468,23 @@ class EvidenceIndex:
     #: ``path -> text`` of every product file searched, for the questions
     #: asked of the whole repository later: who calls a builder (#1148).
     texts: dict[str, str] = field(default_factory=dict, repr=False)
+    #: ``(path, object, size)`` of every config and notebook file
+    #: (``TEXT_SUFFIXES``), test code aside, and how to read them: a call of a
+    #: builder can be named there (an entry point, a notebook cell). Read only
+    #: when a caller search runs (#1148).
+    text_files: list[tuple[str, str, int]] = field(default_factory=list, repr=False)
+    read_texts: Callable[[list[tuple[str, str, int]]], dict[str, str]] | None = field(default=None, repr=False)
+    _other_texts: tuple[dict[str, str], str | None] | None = field(default=None, repr=False)
     _callers: dict[tuple[tuple[tuple[str, str], ...], str], tuple[list[Interference], str | None]] = field(
         default_factory=dict, repr=False
     )
+
+    def other_texts(self) -> tuple[dict[str, str], str | None]:
+        """``path -> text`` of the config and notebook files, and why they were not all read, or None."""
+
+        if self._other_texts is None:
+            self._other_texts = _read_other_texts(self.text_files, self.read_texts)
+        return self._other_texts
 
     def outside_callers(self, builders: list[tuple[str, str]], scope: str) -> tuple[list[Interference], str | None]:
         """Every place outside ``scope`` that may call one of ``builders``, and why the search did not finish.
@@ -1670,12 +1685,76 @@ _DYNAMIC_WORDS = _MODULE_LOADERS | _INTROSPECTION_ATTRIBUTES | _INTROSPECTION_CA
     "exec",
     "eval",
     "__builtins__",
+    "pydoc",
 }
 #: What a machinery module's attribute may be that reaches a builder.
 _REACHING_ATTRIBUTES = _MODULE_LOADERS | _INTROSPECTION_CALLS | {"exec", "eval", "modules", "_getframe", "currentframe"}
 _STAR_IMPORT = re.compile(r"(?<!\w)import\s+\*")
 #: The most rounds of re-exports followed out of a builder's module.
 MAX_CARRIER_ROUNDS = 16
+#: Files other than Python that can name a builder for code to call: entry
+#: points and other configuration (``records = "svc.builders:build"``), and
+#: notebooks, whose code cells are read as Python.
+TEXT_SUFFIXES = (".toml", ".cfg", ".ini", ".yaml", ".yml", ".ipynb")
+MAX_TEXT_FILES = 20_000
+MAX_TEXT_BYTES = 128 * 1024 * 1024
+MAX_TEXT_FILE_BYTES = 16 * 1024 * 1024
+#: A dotted, colon or path spelling in a string: ``svc.builders``,
+#: ``svc.builders:build``, ``svc/builders.py``, a piece such as ``svc.builders.``
+#: (its rest computed) or ``.build`` (appended to a module named elsewhere).
+_SPELLING = re.compile(r"([.:]?)([A-Za-z_]\w*(?:[./\\:][A-Za-z_]\w*)*)([./\\:]?)")
+_URL = re.compile(r"[A-Za-z][\w+.\-]*://\S*")
+#: Lines of a notebook cell that IPython runs as a magic or a shell command.
+_MAGIC = re.compile(r"^\s*[%!]")
+
+
+def _read_other_texts(
+    files: list[tuple[str, str, int]], read: Callable[[list[tuple[str, str, int]]], dict[str, str]] | None
+) -> tuple[dict[str, str], str | None]:
+    """Read the config and notebook files within their bounds; a file over them, or unread, leaves the search open."""
+
+    if not files:
+        return {}, None
+    if read is None:
+        return {}, "the repository's config and notebook files were not read"
+    if len(files) > MAX_TEXT_FILES:
+        return {}, f"the repository holds more than {MAX_TEXT_FILES} config and notebook files"
+    if sum(size for _, _, size in files) > MAX_TEXT_BYTES:
+        return {}, f"the repository's config and notebook files exceed {MAX_TEXT_BYTES // (1024 * 1024)} MB"
+    large = next((path for path, _, size in files if size > MAX_TEXT_FILE_BYTES), None)
+    if large is not None:
+        return {}, f"{large} exceeds {MAX_TEXT_FILE_BYTES} bytes"
+    texts = read(files)
+    missing = next((path for path, _, _ in files if path not in texts), None)
+    if missing is not None:
+        return texts, f"{missing} could not be read"
+    return texts, None
+
+
+def _notebook_code(text: str) -> tuple[str, list[tuple[int, int]]] | None:
+    """A notebook's code cells as one module, magics and shell lines blanked, and for each of
+    its lines ``(cell number, line in the cell)``; None if it is not a notebook."""
+
+    try:
+        document = json.loads(text)
+    except (ValueError, RecursionError):
+        return None
+    cells = document.get("cells") if isinstance(document, dict) else None
+    if not isinstance(cells, list):
+        return None
+    lines: list[str] = []
+    where: list[tuple[int, int]] = []
+    for number, cell in enumerate(cells, 1):
+        if not isinstance(cell, dict) or cell.get("cell_type") != "code":
+            continue
+        source = cell.get("source", "")
+        source = "".join(part for part in source if isinstance(part, str)) if isinstance(source, list) else source
+        if not isinstance(source, str):
+            return None
+        for offset, line in enumerate(source.splitlines(), 1):
+            lines.append("" if _MAGIC.match(line) else line)
+            where.append((number, offset))
+    return "\n".join(lines) + "\n", where
 
 
 def _join(stem: str, tail: str) -> str:
@@ -1789,15 +1868,30 @@ class _CallerSearch:
             self.names.setdefault(path, set()).add(name)
         self.trees: dict[str, ast.Module] = {}
         self.incomplete: str | None = None
+        #: Settled with the carriers: every attribute that may lead to a
+        #: builder, and ``module name -> builder names``.
+        self._reaching: set[str] = set()
+        self._tails: dict[str, set[str]] = {}
 
     # -- resolution ---------------------------------------------------------
     def targets(self, stem: str, relative: bool) -> list[str]:
-        """The repository modules an import of ``stem`` may load: exactly when relative, else by path suffix."""
+        """The repository modules an import of ``stem`` may load: exactly when relative, else by path suffix.
+
+        An absolute import matches a module whose path ends in it (``svc.builders``
+        is ``src/svc/builders.py``), and one whose whole path ends it, for a
+        package installed under another prefix (``mypkg.svc.builders`` is
+        ``svc/builders.py``).
+        """
 
         if relative:
             spelled = [f"{stem}.py", f"{stem}/__init__.py"] if stem else ["__init__.py"]
             return [path for path in spelled if path in self.paths]
-        return [*self.by_suffix.get(f"{stem}.py", []), *self.by_suffix.get(f"{stem}/__init__.py", [])]
+        found = [*self.by_suffix.get(f"{stem}.py", []), *self.by_suffix.get(f"{stem}/__init__.py", [])]
+        parts = stem.split("/")
+        for start in range(1, len(parts)):
+            tail = "/".join(parts[start:])
+            found.extend(path for path in (f"{tail}.py", f"{tail}/__init__.py") if path in self.paths)
+        return list(dict.fromkeys(found))
 
     def carried(self, stem: str, relative: bool) -> set[str]:
         """The builder names a module ``stem`` names binds."""
@@ -1823,7 +1917,24 @@ class _CallerSearch:
         holders = [*self.names, *self.module_refs]
         if relative:
             return any(path.startswith(stem + "/") for path in holders) if stem else bool(holders)
-        return any(f"/{stem}/" in f"/{path}" for path in holders)
+        if any(f"/{stem}/" in f"/{path}" for path in holders):
+            return True
+        # A package installed under another prefix: ``mypkg.svc`` above ``svc/builders.py``.
+        parts = stem.split("/")
+        return any(path.startswith("/".join(parts[start:]) + "/") for start in range(1, len(parts)) for path in holders)
+
+    def import_binding(self, alias: ast.alias) -> tuple[str | None, str]:
+        """The name ``import a.b.c [as m]`` binds to a module that reaches a builder, and that module's stem.
+
+        ``import a.b.c`` binds ``a``, which reaches a builder when ``a`` or
+        ``a.b.c`` does; ``as m`` binds ``a.b.c`` itself. None when neither does.
+        """
+
+        full = alias.name.replace(".", "/")
+        if alias.asname:
+            return (alias.asname, full) if self.reaches(full, False) else (None, full)
+        top = full.split("/", 1)[0]
+        return (top, top) if self.reaches(top, False) or self.reaches(full, False) else (None, top)
 
     def from_stem(self, path: str, node: ast.ImportFrom) -> tuple[str, bool]:
         """The module ``from … import`` at ``path`` names: ``(stem, relative)``."""
@@ -1846,7 +1957,7 @@ class _CallerSearch:
             if path.startswith("/") or ".." in path.split("/"):
                 return True  # Outside what the search can name.
             return self.reaches(path.removesuffix(".pyc").removesuffix(".py").rstrip("/"), False)
-        return self.reaches(text.split(":", 1)[0].replace(".", "/"), False)
+        return self.reaches(text.split(":", 1)[0].replace(".", "/"), False) or self.spelled_module(text) is not None
 
     @property
     def all_names(self) -> set[str]:
@@ -1874,17 +1985,54 @@ class _CallerSearch:
             words |= _segments(path) | set(self.module_refs.get(path, {}))
         return words
 
-    def string_names(self) -> re.Pattern[str] | None:
-        """A builder named with its module in a string: ``"svc.builders:build"``, ``"builders.build"``."""
+    def spelled_module(self, text: str, *, whole: bool = True) -> tuple[int, str] | None:
+        """The first spelling in ``text`` that may name a builder's module, a module that reaches one, or a builder.
 
-        spelled = sorted(
-            {
-                f"{re.escape(_module_tail(path))}[.:]{re.escape(name)}"
-                for path, names in self.names.items()
-                for name in names
-            }
-        )
-        return re.compile(r"(?<!\w)(?:" + "|".join(spelled) + r")(?!\w)") if spelled else None
+        Whatever reads the string — ``pydoc.locate``, an ``import_string``, an
+        entry point — a dotted, colon or path spelling of such a module is a
+        place: ``svc.builders``, ``svc.builders:build``, ``svc/builders.py``,
+        ``mypkg.svc.builders``, a piece whose rest is computed
+        (``f"svc.builders.{name}"``, ``"svc." + rest``) and ``.build``
+        appended to a module named elsewhere. A spelling that leaves the
+        module for a name that is no builder (``svc.builders.read_record``,
+        ``svc.default_agent:app``) is set aside, and so is a lone word unless it
+        is the whole string (``"builders"``); ``whole`` False reads no lone word
+        (a config file). Returns ``(offset, spelling)``.
+        """
+
+        text = _URL.sub(lambda found: " " * len(found.group(0)), text)
+        stripped = text.strip()
+        for match in _SPELLING.finditer(text):
+            leading, body, trailing = match.groups()
+            comps = re.split(r"[./\\:]", re.sub(r"\.py[cw]?(?=:|$)", "", body))
+            alone = whole and stripped in {body, match.group(0)}
+            if self._spelling_reaches(comps, leading=bool(leading), trailing=bool(trailing), whole=alone):
+                return match.start(), match.group(0)
+        return None
+
+    def _spelling_reaches(self, comps: list[str], *, leading: bool, trailing: bool, whole: bool) -> bool:
+        if leading and comps[0] in self.all_names:
+            return True  # ``.build``, appended to a module named elsewhere.
+        stem = ""
+        for k, comp in enumerate(comps):
+            stem = _join(stem, comp)
+            holds = self.carried(stem, False) | set(self.refs(stem, False))
+            if k + 1 < len(comps):
+                if comps[k + 1] in holds:
+                    return True  # ``svc.builders.build``, ``svc.builders:build``.
+                continue
+            if holds and (k >= 1 or whole or trailing):
+                return True  # The module itself: ``svc.builders``, or ``svc.builders.`` and more.
+            return trailing and self.reaches(stem, False)  # ``svc.`` and a computed rest.
+        return False
+
+    def module_tails(self) -> dict[str, set[str]]:
+        """``module name -> builder names``: ``x.builders.build`` names one, whatever ``x`` is."""
+
+        tails: dict[str, set[str]] = {}
+        for path, names in self.names.items():
+            tails.setdefault(_module_tail(path), set()).update(names)
+        return tails
 
     # -- the search -----------------------------------------------------------
     def _candidate(self, path: str, pattern: re.Pattern[str]) -> bool:
@@ -1939,9 +2087,9 @@ class _CallerSearch:
                 self._imported_from(path, node, names, refs)
             elif isinstance(node, ast.Import):
                 for alias in node.names:
-                    stem = alias.name.replace(".", "/") if alias.asname else alias.name.split(".", 1)[0]
-                    if self.reaches(stem, False):
-                        refs[alias.asname or stem] = (stem, False)
+                    bound, stem = self.import_binding(alias)
+                    if bound is not None:
+                        refs[bound] = (stem, False)
         self._aliased(statements, names)
         return names, refs
 
@@ -1995,22 +2143,64 @@ class _CallerSearch:
         if self.incomplete is not None:
             return [], self.incomplete
         pattern = self.words(dynamic=True)
-        strings = self.string_names()
-        reaching = self.reaching_words()
+        self._reaching, self._tails = self.reaching_words(), self.module_tails()
+        found, unfinished = self._python_places(scope, pattern)
+        if unfinished is not None:
+            return found, unfinished
+        texts, unread = self.index.other_texts()
+        for path in sorted(texts):
+            if path == scope or path.startswith(scope + "/"):
+                continue
+            place = self._text_place(path, texts[path], pattern)
+            if place is not None:
+                found.append(Interference("caller", path, place[0], place[1]))
+        return found, unread
+
+    def _python_places(self, scope: str, pattern: re.Pattern[str]) -> tuple[list[Interference], str | None]:
+        """Each Python file outside ``scope`` that may call a builder, at its first such place."""
+
         found: list[Interference] = []
         for path in sorted(self.index.texts):
             if path == scope or path.startswith(scope + "/") or not self._candidate(path, pattern):
                 continue
             tree = self._tree(path)
             if tree is None:
-                return found, self.incomplete
+                return found, self.incomplete  # A defence: the index parsed every file.
             try:
-                place = _CallerScan(self, path, tree, pattern=pattern, strings=strings, reaching=reaching).first()
+                place = self._scan(path, tree, pattern).first()
             except RecursionError:
-                return found, f"{path} is nested too deeply to search"
+                return found, f"{path} is nested too deeply to search"  # A defence: the scan does not recurse.
             if place is not None:
                 found.append(Interference("caller", path, place[0], place[1]))
         return found, None
+
+    def _scan(self, path: str, tree: ast.Module, pattern: re.Pattern[str]) -> _CallerScan:
+        return _CallerScan(self, path, tree, pattern=pattern, reaching=self._reaching, tails=self._tails)
+
+    def _text_place(self, path: str, text: str, pattern: re.Pattern[str]) -> tuple[int, str] | None:
+        """Where a config file names a builder's module, or a notebook's code may call a builder (#1148)."""
+
+        notebook = _notebook_code(text) if path.lower().endswith(".ipynb") else None
+        if notebook is None:
+            spelled = self.spelled_module(text, whole=False)
+            if spelled is None:
+                return None
+            return text.count("\n", 0, spelled[0]) + 1, f"names {spelled[1]!r}"
+        code, where = notebook
+        word = pattern.search(code) or _STAR_IMPORT.search(code)
+        if word is None and code.isascii():
+            return None
+        try:
+            tree = parse_python(code, filename=path)
+            place = self._scan(path, tree, pattern).first()
+        except (SyntaxError, ValueError, RecursionError):
+            # Code the search cannot read that spells what reaches a builder:
+            # it may call one.
+            return 1, f"has code cells that do not parse, and spell {word.group(0) if word else 'non-ASCII names'!r}"
+        if place is None:
+            return None
+        cell, line = where[place[0] - 1] if 0 < place[0] <= len(where) else (0, place[0])
+        return 1, f"{place[1]} (code cell {cell}, line {line})"
 
 
 class _CallerScan:
@@ -2023,15 +2213,17 @@ class _CallerScan:
         tree: ast.Module,
         *,
         pattern: re.Pattern[str],
-        strings: re.Pattern[str] | None,
         reaching: set[str],
+        tails: dict[str, set[str]],
     ) -> None:
         self.search = search
         self.path = path
         self.tree = tree
         self.words = pattern
-        self.strings = strings
         self.reaching = reaching
+        self.tails = tails
+        #: Names bound to ``pydoc``, whose ``locate`` loads by a dotted name.
+        self.pydoc: set[str] = set()
         self.parents = {id(child): parent for parent in ast.walk(tree) for child in ast.iter_child_nodes(parent)}
         #: ``bound name -> the builder name its import binds``.
         self.builders: dict[str, str] = {}
@@ -2064,11 +2256,13 @@ class _CallerScan:
                         self.sys_names.add(alias.asname or "sys")
                     elif alias.name == "builtins":
                         self.builtins_names.add(alias.asname or "builtins")
+                    elif alias.name == "pydoc":
+                        self.pydoc.add(alias.asname or "pydoc")
                     if top in _MACHINERY:
                         self.machinery.add(alias.asname or top)
-                    stem = alias.name.replace(".", "/") if alias.asname else top
-                    if search.reaches(stem, False):
-                        self.modules[alias.asname or stem] = (stem, False)
+                    bound, stem = search.import_binding(alias)
+                    if bound is not None:
+                        self.modules[bound] = (stem, False)
 
     def _bind_machinery(self, node: ast.ImportFrom) -> None:
         """A loader under another name loads as the loader does; a name from the machinery is one too."""
@@ -2076,7 +2270,7 @@ class _CallerScan:
         if not node.level and node.module == "sys":
             self.sys_modules.update(alias.asname or alias.name for alias in node.names if alias.name == "modules")
         for alias in node.names:
-            if alias.name in _MODULE_LOADERS:
+            if alias.name in _MODULE_LOADERS or (node.module == "pydoc" and alias.name == "locate"):
                 self.loaders.add(alias.asname or alias.name)
             elif not node.level and (node.module or "").split(".", 1)[0] in _MACHINERY:
                 self.machinery.add(alias.asname or alias.name)
@@ -2115,10 +2309,12 @@ class _CallerScan:
                 self._place(node, "may run code from a string (imported from builtins)")
         elif isinstance(node, ast.Call):
             self._call(node)
-        elif isinstance(node, ast.Constant) and isinstance(node.value, str) and self.strings is not None:
-            # A bare string statement (a docstring) is never run.
-            if not isinstance(parent, ast.Expr) and self.strings.search(node.value):
-                self._place(node, f"names a builder in the string {_short(node)}")
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str) and not isinstance(parent, ast.Expr):
+            # Any string that spells a module reaching a builder, whatever
+            # reads it; a bare string statement (a docstring) is never run.
+            spelled = self.search.spelled_module(node.value)
+            if spelled is not None:
+                self._place(node, f"names {spelled[1]!r} in a string")
 
     def _attribute(self, node: ast.Attribute, parent: ast.AST | None) -> None:
         receiver = node.value.id if isinstance(node.value, ast.Name) else None
@@ -2132,6 +2328,10 @@ class _CallerScan:
             self._place(node, f"holds the module loader {node.attr} as a value")
         if receiver in self.machinery and node.attr in _NAMESPACE_DUNDERS:
             self._place(node, f"reads {receiver}.{node.attr}")
+        if isinstance(node.value, ast.Attribute) and node.attr in self.tails.get(node.value.attr, ()):
+            # ``<anything>.builders.build``: the builder through its module,
+            # however the module was reached (``locate("svc").builders.build``).
+            self._place(node, f"uses {node.value.attr}.{node.attr}")
 
     def _name(self, node: ast.Name, parent: ast.AST | None) -> None:
         if node.id in self.builders:
@@ -2164,7 +2364,11 @@ class _CallerScan:
             self._getattr(node, node.args[0], node.args[1])
         if spelled in _INTROSPECTION_CALLS:
             self._place(node, f"calls {spelled}")
-        if spelled not in _MODULE_LOADERS and not (isinstance(func, ast.Name) and func.id in self.loaders):
+        located = (
+            spelled == "locate" and isinstance(func, ast.Attribute)
+            and isinstance(func.value, ast.Name) and func.value.id in self.pydoc
+        )
+        if spelled not in _MODULE_LOADERS and not located and not (isinstance(func, ast.Name) and func.id in self.loaders):
             return
         values = [*node.args, *(keyword.value for keyword in node.keywords)]
         texts = [value.value for value in values if isinstance(value, ast.Constant) and isinstance(value.value, str)]

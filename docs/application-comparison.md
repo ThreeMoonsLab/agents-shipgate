@@ -365,9 +365,13 @@ the call at svc/default_agent.py:3, no longer holds delete_record?`) (#1148).
 A call outside the read scope builds another agent of that name with lists
 the comparison never read. So when the scope is not the repository's root —
 derived from the change or chosen with `--scope` — the same whole-repository
-pass looks, in every Python file outside the scope (never test code), for code
-that may reach one of the builders the arguments pass through. A file is such
-a caller when it uses a name it imports from a module that binds a builder —
+pass looks, in every Python file outside the scope, for code that may reach
+one of the builders the arguments pass through. Test code is not searched, by
+the path rule discovery uses: a file under a `test/` or `tests/` directory, or
+named `test_*.py`, `*_test.py`, `test.py`, `tests.py` or `conftest.py`, so
+`test/run.py` and `scripts/test_smoke.py` are not read but `tests_util.py`
+and `testing/run.py` are. A file is such a caller when it uses a name it
+imports from a module that binds a builder —
 the builder's own, or one that re-exports it, through any chain of imports,
 star imports and module-level aliases (`make = build`, `REGISTRY = {"r":
 build}`); follows a module that binds one, or a package above one, to it
@@ -378,14 +382,26 @@ of those (`importlib.import_module("svc.builders")`, `sys.modules[…]`,
 `pkgutil.resolve_name`, `runpy.run_path`, a loader under another name or held
 as a value), or by one it computes, unless what it loads is discarded or only
 read for attributes that are no builder's name and no module's on the way to
-one; names a builder with its module in a string (`"svc.builders:build"`,
-not in a docstring); reads its own namespace while it binds a builder
-(`globals()`, `sys.modules[__name__]`); or may run code from a string
-(`exec`, `eval`, unless given a literal that spells none of these), reads a
-frame's or a function's globals, or reaches every live object (`gc`). An
-import is matched to repository files by path suffix, so a coincidence errs
-toward a caller; only an import or attribute chain that provably names
-something else is set aside.
+one (`pydoc.locate` too); spells, in any string but a docstring, a module that
+binds a builder or one on the way to it, whatever reads the string
+(`"svc.builders"`, `"svc.builders:build"`, `"svc/builders.py"`, a piece whose
+rest is computed such as `f"svc.builders.{name}"` or `"svc." + rest`, or
+`".build"` appended to a module named elsewhere; not `"svc.builders.read_record"`
+or `"svc.default_agent:app"`, which leave the module for a name that is no
+builder, and a lone word only when it is the whole string); follows any value
+to a builder through its module's name (`x.builders.build`); reads its own
+namespace while it binds a builder (`globals()`, `sys.modules[__name__]`); or
+may run code from a string (`exec`, `eval`, unless given a literal that spells
+none of these), reads a frame's or a function's globals, or reaches every live
+object (`gc`). An import is matched to repository files by path suffix, and
+also when a file's whole path ends the import (`mypkg.svc.builders` is
+`svc/builders.py`, a package installed under another prefix), so a coincidence
+errs toward a caller; only an import or attribute chain that provably names
+something else is set aside. The same search reads every TOML, CFG, INI and
+YAML file outside the scope for such a spelling (an entry point,
+`records = "svc.builders:build"`), and every notebook's code cells as Python,
+magics and shell lines aside; a notebook whose code does not parse and spells
+what reaches a builder is a caller too.
 
 One found is a caller census the comparison did not establish: every row of
 the agent states its change with it as a caveat, which names the first such
@@ -404,10 +420,18 @@ Caveats: 1 row states its change as read; the rest of the program was not proven
 
 A search that does
 not finish — over the bounds above, a file that does not parse or read,
-re-exports through more than 16 rounds, a builder's module the search did not
-read — is the same caveat, naming why. With no such call the row is established as
-before. At the repository's root every call is read, and a builder called with
-different lists from more than one place stays a named limit.
+config and notebook files past their own bounds (20,000 files, 128 MB, 16 MB
+each), re-exports through more than 16 rounds, a builder's module the search
+did not read — is the same caveat, naming why. With no such call the row is
+established as before. Whenever the search runs, the answer's `assumptions`
+states what it cannot see (`Assumed: A builder whose parameters supply an
+agent's lists is assumed to have no caller outside the read scope but those
+named: …`): a call from code outside the repository or a submodule, from
+another kind of file (JSON, a shell script, a Dockerfile), or through a name
+built at run time from pieces that spell none of the builder's modules. At
+the repository's root every call is read, nothing is assumed of them, and a
+builder called with different lists from more than one place stays a named
+limit.
 
 ## A scope derived from the change
 
