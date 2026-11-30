@@ -289,6 +289,10 @@ ROUTES = {
         "main.py:3",
     ),
     "a_remapped_module_import": ("import mypkg.svc.builders\n\nagent = mypkg.svc.builders.build([])\n", "main.py:3"),
+    "a_package_and_a_computed_rest": (
+        "import sys\nfrom registry import load\n\nagent = load(f'svc.{sys.argv[1]}')([])\n",
+        "main.py:4",
+    ),
     "the_builder_through_its_module_however_reached": (
         "import registry\n\nagent = registry.lookup('svc').builders.build([])\n",
         "main.py:3",
@@ -373,11 +377,24 @@ def test_a_notebook_whose_code_does_not_parse_leaves_the_census_open(repo):
     head = commit(repo, {"svc/default_agent.py": AFTER})
     result = run(repo, base, head)
     assert result["comparison_status"] == "partial"
-    assert "demo.ipynb:1 has code cells that do not parse" in _removed(result)["caveats"][0]["reason"]
+    assert (
+        "demo.ipynb:1 has a code cell that does not parse and spells 'svc' (code cell 1)"
+        in _removed(result)["caveats"][0]["reason"]
+    )
 
 
 def test_a_notebook_that_reaches_no_builder_is_not_a_caller(repo):
-    notebook = _notebook("%matplotlib inline\nimport json\nprint(json.dumps({'svc': 1}))")
+    # IPython's own syntax is not a parse failure: magics, shell lines and
+    # their continuations, a non-Python cell magic, top-level ``await``; a
+    # cell that does not parse and spells nothing that reaches a builder is
+    # left out.
+    notebook = _notebook(
+        "%matplotlib inline\nimport json\nprint(json.dumps({'svc': 1}))",
+        "if True:\n    !pip install x \\\n        y\n",
+        "%%bash\necho svc builders build",
+        "import asyncio\nawait asyncio.sleep(0)",
+        "pip install requests",
+    )
     base = commit(repo, _base("sdk", **{"demo.ipynb": notebook}))
     head = commit(repo, {"svc/default_agent.py": AFTER})
     assert run(repo, base, head)["comparison_status"] == "compared"
@@ -555,6 +572,9 @@ UNRELATED = {
     "a_string_that_names_another_attribute_of_a_calling_module": "SERVE = 'svc.default_agent:app'\n",
     "a_url": "HOME = 'https://example.com/svc/builders'\n",
     "a_package_list": "PACKAGES = ['svc', 'svc.config']\n",
+    "a_lone_word": "KIND = 'builders'\nprint(KIND)\n",
+    "prose_that_ends_in_a_module_word": "print('Loading the builders.' + ' Done.')\n",
+    "an_f_string_message": "import sys\n\nprint(f'svc.{sys.argv[1]} is required')\n",
 }
 
 
