@@ -45,11 +45,11 @@ from __future__ import annotations
 import ast
 import re
 import sys
-import warnings
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import PurePosixPath
 
+from agents_shipgate.core.python_source import parse_python
 from agents_shipgate.inputs.tool_reach import _BUILTIN_NAMES as _BUILTINS
 
 SDK = "openai_agents_sdk"
@@ -556,10 +556,9 @@ def _scan_modules(
     scans: dict[str, _ModuleScan] = {}
     for path, _, _ in sorted(product):
         try:
-            with warnings.catch_warnings():
-                # A repository's own invalid escapes are not this search's to report.
-                warnings.simplefilter("ignore", SyntaxWarning)
-                tree = ast.parse(texts[path])
+            # The shared parser keeps a repository's own invalid escapes
+            # (SyntaxWarning) out of this search's output.
+            tree = parse_python(texts[path], filename=path)
         except (SyntaxError, ValueError, RecursionError):
             index.incomplete = f"{path} could not be parsed"
             return None

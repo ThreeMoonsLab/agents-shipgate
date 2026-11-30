@@ -2003,7 +2003,7 @@ def _consumer_at(root: Path, path: str, line: int, local_roots: set[str]) -> boo
     try:
         if not file.is_file() or not file.resolve().is_relative_to(root.resolve()):
             return False
-        return consumer_line(ast.parse(file.read_bytes()), line, local_roots)
+        return consumer_line(parse_python(file.read_bytes(), filename=file), line, local_roots)
     except (SyntaxError, ValueError, RecursionError, OSError):
         return False
 
@@ -2015,7 +2015,7 @@ def _escape_at(root: Path, path: str, line: int, name: str) -> bool:
     try:
         if not file.is_file() or not file.resolve().is_relative_to(root.resolve()):
             return False
-        return escape_line(ast.parse(file.read_bytes()), line, name)
+        return escape_line(parse_python(file.read_bytes(), filename=file), line, name)
     except (SyntaxError, ValueError, RecursionError, OSError):
         return False
 
@@ -2062,7 +2062,7 @@ def _agent_names(root: Path, source: str, location: str | None, name: str) -> se
     if not line.isdecimal() or not file.is_file():
         return names
     try:
-        tree = ast.parse(file.read_bytes())
+        tree = parse_python(file.read_bytes(), filename=file)
     except (SyntaxError, ValueError, RecursionError, OSError):
         return names
     for node in ast.walk(tree):
