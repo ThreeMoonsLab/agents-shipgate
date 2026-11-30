@@ -959,10 +959,17 @@ def _observe_source(result: Observations, root: Path, source: ToolSourceConfig) 
             handoff_targets.update((path, name) for name in observation.handoff_names)
             if not observation.tools_complete or not observation.handoffs_complete:
                 for message in observation.issues or ["Incomplete observed binding list."]:
+                    # The agent-level statement of a cause that can rebind any
+                    # name in the agent's module doubts every definition the
+                    # agent binds, one only the other side lists included
+                    # (#1147 review).
                     result.gap(
                         message,
                         source=_source_path(root, observation.source),
                         agent=observation.agent,
+                        doubts=(DOUBT_CONSTRUCTION, DOUBT_DEFINITION_IDENTITY)
+                        if observation.constructor_rebinds_any and message in observation.constructor_issues.values()
+                        else (),
                     )
                     attributed.add(message)
             # A binding the reader made on a guess is reported, never as an
@@ -2027,7 +2034,9 @@ def _escape_at(root: Path, path: str, line: int, name: str) -> bool:
 
 
 def _repository_python(workspace: Path, commit: str) -> list[tuple[str, str, int]] | None:
-    """``(path, object, size)`` of every regular ``.py`` file in the commit, or None if unlisted."""
+    """``(path, object, size)`` of every regular ``.py`` file in the commit, and of every
+    executable file without an extension (a script the search reads when it runs
+    Python), or None if unlisted."""
 
     output = _run_git_bounded_output(
         workspace,
@@ -2040,7 +2049,10 @@ def _repository_python(workspace: Path, commit: str) -> list[tuple[str, str, int
     for raw in output.split(b"\0"):
         meta, _, name = raw.partition(b"\t")
         fields = meta.split()
-        if fields[:1] in ([b"100644"], [b"100755"]) and len(fields) == 4 and name.endswith(b".py"):
+        if fields[:1] not in ([b"100644"], [b"100755"]) or len(fields) != 4:
+            continue
+        script = fields[0] == b"100755" and b"." not in name.rsplit(b"/", 1)[-1]
+        if name.endswith(b".py") or script:
             files.append((name.decode("utf-8", errors="replace"), fields[2].decode("ascii"), int(fields[3])))
     return files
 
@@ -2268,22 +2280,16 @@ def _settle_answered(
     """Keep the gaps no stop answered, add the replaced ones, and drop what restated an answered cause."""
 
     side.coverage_gaps = kept + [gap for gap in replaced if gap not in kept]
-    # A derived statement about an agent whose every recorded cause is gone.
-    for source, agent in touched:
-        causes = [
+    # The binding graph's derived statements restate a cause, and through an
+    # incomplete handoff they can restate another agent's. They go only when
+    # no other recorded reason is left anywhere on this side: D2 stays
+    # undecided (#1147 review).
+    if not any(gap["reason"] not in _DERIVED_INCOMPLETENESS for gap in side.coverage_gaps):
+        side.coverage_gaps = [
             gap
             for gap in side.coverage_gaps
-            if gap["reason"] not in _DERIVED_INCOMPLETENESS
-            and gap["tool"] is None
-            and (gap["agent"] in (None, agent))
-            and (gap["source"] is None or gap["source"] == source)
+            if not (gap["reason"] in _DERIVED_INCOMPLETENESS and (gap["source"], gap["agent"]) in touched)
         ]
-        if not causes:
-            side.coverage_gaps = [
-                gap
-                for gap in side.coverage_gaps
-                if not (gap["reason"] in _DERIVED_INCOMPLETENESS and gap["agent"] == agent and gap["source"] == source)
-            ]
     reasons = {gap["reason"] for gap in side.coverage_gaps}
     dropped = stop_reasons | _DERIVED_INCOMPLETENESS
     # What a removed gap doubted is no longer said of anything.

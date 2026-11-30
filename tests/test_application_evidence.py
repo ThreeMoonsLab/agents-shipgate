@@ -369,6 +369,9 @@ def test_the_stop_grammar_reads_each_answered_kind(reason, kinds):
         "OpenAI Agents SDK agent 'a' at a.py:1 binds unresolved tool 'x': it resolves to nothing.",
         "the constructor identity is not established: a framework constructor or namespace is retained or used "
         "opaquely in a.py:2; something else",
+        # #1147 review: a relative import no file provides cannot be searched.
+        "the constructor identity is not established: svc/app.py:3 imports 'local_settings', which no file in the "
+        "read scope provides and which could reassign it",
         "Something new.",
     ],
 )
@@ -551,3 +554,273 @@ def test_a_namespace_write_keeps_a_tool_the_other_side_adds_or_removes_withheld(
     [row] = [row for row in result["rows"] if row["tool"] == "describe"]
     assert (row["change"], row["candidate_change"], row["caveats"]) == ("not_established", change, [])
     assert row["uncertainty"][written]
+
+
+# -- #1250 review ----------------------------------------------------------------
+
+
+def _stated_without_doubt(result: dict, tool: str = "issue_refund") -> bool:
+    [row] = [row for row in result["rows"] if row["tool"] == tool]
+    return row["change"] != "not_established" and not row["caveats"]
+
+
+_SELF_HOLDER = """
+
+class Manager:
+    def __init__(self, agent):
+        self.agent = agent
+
+    def strip(self):
+        self.agent.tools.clear()
+
+
+Manager(support_agent).strip()
+"""
+_PARAMETER_SHADOW = """
+
+class Request:
+    pass
+
+
+payload = Request()
+
+
+def strip(payload):
+    payload.tools.clear()
+
+
+strip(support_agent)
+"""
+
+
+@pytest.mark.parametrize("holder", [_SELF_HOLDER, _PARAMETER_SHADOW], ids=["self-attribute", "parameter-shadows-plain-value"])
+@pytest.mark.parametrize("where", ["same-module", "other-module"])
+def test_a_write_through_a_held_or_shadowing_name_is_not_exempt(repo, holder, where):
+    # #1250 review: `self.agent` is not `self`, and a parameter named like a
+    # module's plain value may be an agent. Each write keeps a doubt.
+    if where == "same-module":
+        files = lambda tools: {"app.py": _readme(tools) + holder}  # noqa: E731
+    else:
+        defined = holder.split("\n\n\n" + ("Manager(" if "Manager(" in holder else "strip("))[0]
+        call = "Manager(support_agent).strip()" if "Manager(" in holder else "strip(support_agent)"
+        name = "Manager" if "Manager(" in holder else "strip"
+
+        def files(tools):
+            body = _readme(tools).replace("import asyncio\n", f"import asyncio\n\nfrom manager import {name}\n")
+            body = body.replace("    print(result.final_output)\n", f"    print(result.final_output)\n    {call}\n")
+            return {"app.py": body, "manager.py": defined.lstrip() + "\n"}
+    base = commit(repo, files(BASE_TOOLS))
+    head = commit(repo, files(HEAD_TOOLS))
+
+    result = run(repo, base, head)
+
+    assert not _stated_without_doubt(result)
+
+
+@pytest.mark.parametrize(
+    ("source", "kind"),
+    [
+        ("from agents import Agent\n\n\nclass Patcher:\n    def __init__(self):\n        self.kind = Agent\n\n"
+         "    def patch(self):\n        self.kind.__init__ = None\n", "framework_name"),
+        ("class Holder:\n    def __init__(self, agent):\n        self.agent = agent\n\n    def strip(self):\n"
+         "        self.agent.tools.clear()\n", "capability"),
+        ("class Holder:\n    def strip(self):\n        self.tools.clear()\n", None),
+    ],
+    ids=["self-attribute-dunder", "self-attribute-tools", "self-itself-is-plain"],
+)
+def test_only_self_itself_is_an_instance_of_its_plain_class(source, kind):
+    index = _index({"patch.py": source})
+    assert [item.kind for item in index.items] == ([kind] if kind else [])
+
+
+def test_a_derived_reason_another_agent_handed_off_to_stays(repo):
+    # #1250 review: `billing_agent`'s derived "incomplete binding path"
+    # restates `triage_agent`'s cause through its incomplete handoff; that
+    # cause stays, so the derived reason stays and `refund` is withheld (D2).
+    triage = (
+        "from agents import Agent\nfrom b import billing_agent\n\n\ndef describe(kind):\n    return kind.__name__\n\n\n"
+        'triage_agent = Agent(name="triage", instructions="x", handoffs=[billing_agent])\nKIND = describe(Agent)\n'
+    )
+    billing = (
+        "from agents import Agent, function_tool\n\n\n@function_tool\ndef lookup(order_id: str) -> str:\n"
+        '    """Look up."""\n    return order_id\n\n\n@function_tool\ndef refund(order_id: str) -> str:\n'
+        '    """Refund."""\n    return order_id\n\n\nbilling_agent = Agent(name="billing", instructions="x", tools=TOOLS)\n'
+    )
+    base = commit(repo, {"r.py": triage, "b.py": billing.replace("TOOLS", "[lookup]")})
+    head = commit(repo, {"b.py": billing.replace("TOOLS", "[lookup, refund]")})
+
+    result = run(repo, base, head)
+
+    [row] = [row for row in result["rows"] if row["tool"] == "refund"]
+    assert (row["change"], row["candidate_change"]) == ("not_established", "added")
+    assert any("incomplete binding path" in reason for reason in _reasons(row))
+
+
+def test_a_write_too_deep_to_print_is_still_a_doubt(repo):
+    # #1250 review: printing a deeply nested expression raised RecursionError
+    # out of build_index and crashed the comparison (exit 1). The write is
+    # now named without its text, and stays a caveat.
+    deep = "x.tools.append(" + "a+" * 3000 + "a)\n"
+    files = {"svc/__init__.py": "", "tools/deep.py": deep}
+    base = commit(repo, {**files, "svc/app.py": _readme(BASE_TOOLS)})
+    head = commit(repo, {"svc/app.py": _readme()})
+
+    result = run(repo, base, head)
+
+    [row] = result["rows"]
+    assert row["caveats"] and all("tools/deep.py:1" in caveat["reason"] for caveat in row["caveats"])
+    assert not _stated_without_doubt(result)
+
+
+def test_a_module_too_deep_to_scan_answers_nothing(monkeypatch):
+    # The scan itself recursing too deep leaves the search incomplete, so
+    # every doubt stays as read (fail closed).
+    from agents_shipgate.cli import application_evidence
+
+    def deep(self):
+        raise RecursionError
+
+    monkeypatch.setattr(application_evidence._ModuleScan, "run", deep)
+    index = _index({"app.py": "x = 1\n"})
+    assert index.incomplete == "app.py is nested too deeply to search"
+
+
+@pytest.mark.parametrize(
+    "extra",
+    ["import app\n\napp.support_agent.tools = [app.lookup_order]\n", "import app as a\n\na.support_agent.tools.clear()\n"],
+    ids=["module-attribute-assign", "module-alias-clear"],
+)
+def test_a_write_through_an_imported_module_attribute_names_the_agent(repo, extra):
+    base = commit(repo, {"app.py": _readme(BASE_TOOLS), "extra.py": extra})
+    head = commit(repo, {"app.py": _readme()})
+
+    result = run(repo, base, head)
+
+    [row] = [row for row in result["rows"] if row["tool"] == "issue_refund"]
+    assert row["change"] == "not_established"
+    assert any("extra.py:3" in reason for reason in _reasons(row))
+
+
+@pytest.mark.parametrize(
+    "handoff",
+    ["register([support_agent])", "register(agents=[support_agent])", "register(*[support_agent])",
+     "register({'a': support_agent})", "register((support_agent,))"],
+)
+def test_an_agent_handed_on_inside_a_container_is_a_caveat(repo, handoff):
+    body = _readme().replace("import asyncio\n", "import asyncio\n\nfrom vendor_registry import register\n")
+    body = body.replace("    print(result.final_output)\n", f"    print(result.final_output)\n    {handoff}\n")
+    base = commit(repo, {"app.py": body})
+    head = commit(repo, {"app.py": body.replace(REFUND, DOUBLED)})
+
+    result = run(repo, base, head)
+
+    [row] = result["rows"]
+    assert row["change"] == "changed" and row["caveats"], row
+    assert result["comparison_status"] == "partial"
+
+
+@pytest.mark.parametrize("change", ["added", "removed"])
+@pytest.mark.parametrize("form", _NAMESPACE_WRITE_FORMS[:3] + ("sys-modules", "map-setattr"))
+@pytest.mark.parametrize("framework", ["google_adk", "openai_agents_sdk"])
+def test_a_namespace_write_keeps_its_doubt_on_an_agent_that_binds_nothing_there(repo, framework, form, change):
+    # #1250 review: with `tools=[]` on the written side no binding carried the
+    # write's definition doubt, its agent-level census statement was answered,
+    # and `±describe` was stated. That statement now carries the doubt itself.
+    agent = _CALLER_ADK_AGENT if framework == "google_adk" else _CALLER_SDK_AGENT
+    decorator = "" if framework == "google_adk" else "@function_tool\n"
+    with_describe = agent.replace(
+        "def build():", f"{decorator}def describe(q: str) -> str:\n    return q\n\n\ndef build():"
+    )
+    empty = with_describe.replace("tools=[lookup]", "tools=[]")
+    only = with_describe.replace("tools=[lookup]", "tools=[describe]")
+    write = {**_NAMESPACE_WRITES, **_MORE_NAMESPACE_WRITES}[form].replace("PATCHES['lookup']", "PATCHES['Agent']")
+    base = commit(repo, _CALLER_WRITES(empty, write) if change == "added" else _CALLER_WRITES(only, ""))
+    head = commit(repo, _CALLER_WRITES(only, "") if change == "added" else _CALLER_WRITES(empty, write))
+
+    result = run(repo, base, head, "--scope", ".")
+
+    [row] = [row for row in result["rows"] if row["tool"] == "describe"]
+    assert (row["change"], row["candidate_change"]) == ("not_established", change)
+
+
+def test_a_search_that_does_not_finish_keeps_every_doubt(repo):
+    # #1250 review, mutation M9: one file that does not parse, and evidence
+    # the search would have found; nothing is answered and nothing assumed.
+    files = {"a_broken.py": "def (:\n", "z_patch.py": "import agents\n\nagents.Agent = object\n"}
+    base = commit(repo, {"app.py": _readme(BASE_TOOLS), **files})
+    head = commit(repo, {"app.py": _readme()})
+
+    result = run(repo, base, head)
+
+    [row] = result["rows"]
+    assert row["change"] == "not_established"
+    assert "assumptions" not in result
+    assert any("a_broken.py could not be parsed" in limit for limit in result["base"]["limits"])
+
+
+def test_a_framework_callee_that_is_no_consumer_is_an_escape():
+    # #1250 review, mutation M11.
+    index = _index({"app.py": "from agents import Agent, set_default\nagent = Agent(name='a')\nset_default(agent)\n"})
+    assert [(item.kind, item.place) for item in index.writes_and_escapes()] == [("escape", "app.py:3")]
+    consumer = _index({"app.py": "from agents import Agent, Runner\nagent = Agent(name='a')\nRunner.run_sync(agent, 'x')\n"})
+    assert consumer.writes_and_escapes() == []
+
+
+def test_a_framework_named_module_shadows_only_where_an_import_finds_it():
+    # #1250 review, mutation M12: at the repository root, or anywhere once
+    # sys.path is changed; a deep `vendor/agents/__init__.py` alone is not.
+    deep = _index({"vendor/agents/__init__.py": "", "app.py": "x = 1\n"})
+    assert deep.rebinding("openai_agents_sdk", {""}) == []
+    assert deep.rebinding("openai_agents_sdk", {""}, path_changed=True)
+    root = _index({"agents/__init__.py": "", "app.py": "x = 1\n"})
+    assert [item.kind for item in root.rebinding("openai_agents_sdk", {""})] == ["shadow"]
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "from app import agent\nfrom agents import Runner\nRunner.run_sync(agent, 'x')\nimport vendor as agent\n",
+        "from app import agent\nfrom agents import Runner\nRunner.run_sync(agent, 'x')\n\n\ndef f():\n"
+        "    global agent\n    import vendor as agent\n",
+        "from app import agent\nfrom agents import Runner\nRunner.run_sync(agent, 'x')\n\n\ndef agent():\n    pass\n",
+    ],
+    ids=["second-import", "import-under-global", "def-of-the-name"],
+)
+def test_an_imported_agent_rebound_another_way_stays_a_doubt(source):
+    # #1250 review, M8: the `global` check is kept: under it an import
+    # rebinds the module's name with no use the check would see.
+    assert escape_line(ast.parse(source), 1, "agent") is False
+
+
+def test_a_vendor_package_named_like_a_repository_directory_is_not_repository_code(repo):
+    # #1250 review (a): `docs/vendor_registry/` is no package, so
+    # `from vendor_registry import register` is code the repository does not hold.
+    body = _readme().replace("import asyncio\n", "import asyncio\n\nfrom vendor_registry import register\n")
+    body = body.replace("    print(result.final_output)\n", "    print(result.final_output)\n    register(support_agent)\n")
+    base = commit(repo, {"app.py": body, "docs/vendor_registry/example.py": "x = 1\n"})
+    head = commit(repo, {"app.py": body.replace(REFUND, DOUBLED)})
+
+    result = run(repo, base, head)
+
+    [row] = result["rows"]
+    assert row["caveats"] and result["comparison_status"] == "partial"
+    # A regular package of that name is repository code.
+    index = _index({"vendor_registry/__init__.py": "", "app.py": "from vendor_registry import register\n"})
+    assert "vendor_registry" in index.local_roots
+    assert "vendor_registry" not in _index({"docs/vendor_registry/example.py": "x = 1\n"}).local_roots
+
+
+def test_a_literal_dynamic_import_is_an_import():
+    # #1250 review (b).
+    index = _index({"main.py": "from app import agent\n", "loader.py": "import importlib\n\nimportlib.import_module('main')\n"})
+    assert "main.py" in index.imported_paths
+
+
+def test_a_python_script_without_an_extension_is_searched():
+    # #1250 review (c): an executable script that runs Python is read; another file is not.
+    script = "#!/usr/bin/env python3\nimport agents\n\nagents.Agent = object\n"
+    texts = {"bin/run": script, "bin/build": "#!/bin/sh\nmake\n", "app.py": "x = 1\n"}
+    files = [(path, str(number), len(text)) for number, (path, text) in enumerate(sorted(texts.items()))]
+    index = build_index(files, lambda pending: {path: texts[path] for path, _, _ in pending}, is_test=lambda _: False)
+    assert [(item.kind, item.place) for item in index.items] == [("framework_name", "bin/run:4")]
+    assert index.paths == ["app.py"]

@@ -164,8 +164,7 @@ _ISSUES = (
     (
         "reassign",
         re.compile(
-            rf"{_PLACE} imports '[^']+'(?: from above the read scope, which is not read and"
-            r"|, which no file in the read scope provides and which) could reassign it"
+            rf"{_PLACE} imports '[^']+' from above the read scope, which is not read and could reassign it"
         ),
     ),
 )
@@ -310,12 +309,12 @@ def escape_line(tree: ast.Module, line: int, name: str) -> bool:
     repository code imports this module is the caller's to check.
     """
 
-    bound = None
+    bound, imported = None, None
     for node in ast.walk(tree):
         if isinstance(node, ast.ImportFrom) and node.lineno <= line <= (node.end_lineno or node.lineno):
             for alias in node.names:
                 if alias.name == name:
-                    bound = alias.asname or alias.name
+                    bound, imported = alias.asname or alias.name, alias
     if bound is None:
         return False
     scan = _ModuleScan("", tree, set())
@@ -325,7 +324,16 @@ def escape_line(tree: ast.Module, line: int, name: str) -> bool:
         for child in ast.iter_child_nodes(parent):
             parents[id(child)] = parent
     uses = [node for node in ast.walk(tree) if isinstance(node, ast.Name) and node.id == bound]
-    if any(isinstance(node, ast.Global | ast.Nonlocal) and bound in node.names for node in ast.walk(tree)):
+    # Any other binding of the name may replace the imported value without a
+    # use the check below sees: another import (``import vendor as agent``),
+    # a ``def`` or ``class`` of that name, or a function's ``global``/``nonlocal``
+    # declaration, under which an import or a ``del`` rebinds the module's name.
+    if any(
+        isinstance(node, ast.alias) and node is not imported and (node.asname or node.name.split(".", 1)[0]) == bound
+        or isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef) and node.name == bound
+        or isinstance(node, ast.Global | ast.Nonlocal) and bound in node.names
+        for node in ast.walk(tree)
+    ):
         return False
     return bool(uses) and all(_consumed(scan, parents, use) for use in uses)
 
@@ -402,6 +410,8 @@ _BUILTIN_NAMES = _BUILTINS
 MAX_FILES = 20_000
 MAX_BYTES = 128 * 1024 * 1024
 MAX_FILE_BYTES = 2_000_000
+#: The largest executable file without an extension the search reads to see whether it is a Python script.
+MAX_SCRIPT_BYTES = 256 * 1024
 #: The most places one doubt names before it counts the rest.
 MAX_PLACES = 3
 
@@ -513,26 +523,44 @@ def build_index(
     *,
     is_test: Callable[[str], bool],
 ) -> EvidenceIndex:
-    """Search ``files`` (``(path, object, size)`` of every ``.py`` blob) once."""
+    """Search ``files`` once: ``(path, object, size)`` of every ``.py`` blob, and of
+    every executable file without an extension, which is searched only when it
+    is a Python script."""
 
     index = EvidenceIndex()
     product = [item for item in files if not is_test(item[0])]
-    index.files = len(product)
-    index.paths = sorted(path for path, _, _ in product)
-    index.incomplete = _over_bounds(product)
+    modules = [item for item in product if item[0].endswith(".py")]
+    index.files = len(modules)
+    index.paths = sorted(path for path, _, _ in modules)
+    index.incomplete = _over_bounds(modules)
     if index.incomplete is not None:
         return index
-    for path, _, _ in product:
-        _note_module_name(index, path)
-    texts = read_blobs(product)
-    missing = next((path for path, _, _ in product if path not in texts), None)
+    # A file without ``.py`` that runs Python (a ``python`` shebang) can rebind
+    # framework names before it runs the agent; it is never importable. One
+    # larger than MAX_SCRIPT_BYTES, or that does not decode, is not read as one
+    # (#1147 review).
+    candidates = [item for item in product if not item[0].endswith(".py") and item[2] <= MAX_SCRIPT_BYTES]
+    texts = read_blobs(modules + candidates)
+    missing = next((path for path, _, _ in modules if path not in texts), None)
     if missing is not None:
         index.incomplete = f"{missing} could not be read"
         return index
+    scripts = [item for item in candidates if _python_script(texts.get(item[0], ""))]
+    index.files += len(scripts)
+    product = modules + scripts
+    for path in index.paths:
+        _note_module_name(index, path)
     scans = _scan_modules(index, product, texts)
     if scans is not None:
         _link_modules(index, scans)
     return index
+
+
+def _python_script(text: str) -> bool:
+    """Whether a file's first line is a shebang that runs Python."""
+
+    first = text.split("\n", 1)[0]
+    return first.startswith("#!") and "python" in first
 
 
 def _over_bounds(product: list[tuple[str, str, int]]) -> str | None:
@@ -563,7 +591,11 @@ def _scan_modules(
             index.incomplete = f"{path} could not be parsed"
             return None
         scan = _ModuleScan(path, tree, index.local_roots)
-        scan.run()
+        try:
+            scan.run()
+        except RecursionError:
+            index.incomplete = f"{path} is nested too deeply to search"
+            return None
         scans[path] = scan
         index.items.extend(scan.items)
         index.path_writes.extend(scan.path_writes)
@@ -646,10 +678,16 @@ def _module_tail(path: str) -> str:
 
 def _note_module_name(index: EvidenceIndex, path: str) -> None:
     parts = PurePosixPath(path).parts
-    # Any directory or module name the repository holds may be what an
-    # import names: generous, so code the repository holds is never taken
-    # for code it does not (its writes are searched either way).
-    index.local_roots.update(PurePosixPath(part).stem for part in parts)
+    # A name an import can bind to repository code: a module's own name, or a
+    # regular package (a directory holding ``__init__.py``). A directory
+    # without one (``docs/vendor_registry/``) is not taken for repository
+    # code, so a vendor package of that name stays code the repository does
+    # not hold (#1147 review). A namespace package is therefore not
+    # repository code either: its stops stay as read.
+    if parts and parts[-1].endswith(".py"):
+        index.local_roots.add(PurePosixPath(parts[-1]).stem)
+        if parts[-1] == "__init__.py" and len(parts) >= 2:
+            index.local_roots.add(parts[-2])
     # A regular module or package the framework's import resolves to before
     # the installed one when its directory is searched first. A directory
     # without ``__init__.py`` is a namespace portion, which an installed
@@ -679,7 +717,10 @@ def _root_name(node: ast.AST) -> str | None:
 
 
 def _short(node: ast.AST) -> str:
-    text = ast.unparse(node)
+    try:
+        text = ast.unparse(node)
+    except RecursionError:
+        return "an expression nested too deeply to print"
     return text if len(text) <= 80 else text[:77] + "..."
 
 
@@ -796,7 +837,11 @@ class _ModuleScan:
                 self.agents.update(names)
             for name in names:
                 plain[name] = plain.get(name, True) and self._builds_plain_value(value)
-        self.plain_values = {name for name, only in plain.items() if only}
+        self.plain_values = {
+            name
+            for name, only in plain.items()
+            if only and all(isinstance(site, ast.Assign | ast.AnnAssign) for site in self._bindings(name))
+        }
 
     def _builds_plain_value(self, value: ast.expr) -> bool:
         """A literal, or a call of a class that is no agent class (``Request(...)``)."""
@@ -925,6 +970,8 @@ class _ModuleScan:
         if name in self.framework or name in self.agents or name in self.imported:
             return True
         if name in {"self", "cls"}:
+            if node is not receiver:
+                return True  # ``self.kind`` may hold a framework class or an agent.
             return enclosing is None or enclosing not in self.plain_classes
         sites = self._bindings(name)
         return not sites or not all(self._plain_binding(site) for site in sites)
@@ -1028,6 +1075,11 @@ class _ModuleScan:
 
     def _call(self, node: ast.Call, classes: dict[int, str]) -> None:
         func = node.func
+        loaded = _literal_import(node)
+        if loaded is not None:
+            # ``importlib.import_module("main")`` imports ``main`` as an
+            # import statement does (#1147 review).
+            self.import_names.append(loaded)
         if isinstance(func, ast.Name) and func.id in {"setattr", "delattr"} and node.args:
             self._setattr_call(node, classes)
             return
@@ -1086,8 +1138,10 @@ class _ModuleScan:
         """A write to (or copy of) capability fields, unless its receiver is proven no agent."""
 
         root = _root_name(receiver)
-        if root in {"self", "cls"} and classes.get(id(node)) in self.plain_classes:
-            return  # An instance of a class this module defines that derives from no agent class.
+        if isinstance(receiver, ast.Name) and root in {"self", "cls"} and classes.get(id(node)) in self.plain_classes:
+            # The instance itself, of a class this module defines that derives
+            # from no agent class; ``self.agent`` may be an agent.
+            return
         if isinstance(receiver, ast.Name) and root in self.plain_values and root not in self.agents:
             return  # Every value this name is given is a literal or a plain class's instance.
         if isinstance(receiver, ast.Name) and root is not None:
@@ -1098,15 +1152,33 @@ class _ModuleScan:
             if root in self.agents:
                 self._add("capability", node, text, target=root, copy=copy)
                 return
+        held = self._module_attribute(receiver)
+        if held is not None:
+            # ``app.support_agent.tools = …`` after ``import app``: the agent the
+            # imported module holds under that name.
+            self._add("capability", node, text, target=held[1], module=held[0], copy=copy)
+            return
         self._add("capability", node, text, copy=copy)
+
+    def _module_attribute(self, value: ast.expr) -> tuple[str, str] | None:
+        """``(module, name)`` for ``<imported module>.<name>``; None for anything else."""
+
+        if not (isinstance(value, ast.Attribute) and isinstance(value.value, ast.Name)):
+            return None
+        imported = self.imported.get(value.value.id)
+        if imported is None:
+            return None
+        module, name, _local = imported
+        return (module if not name else f"{module}.{name}" if module else name), value.attr
 
     def _escapes(self, node: ast.Call) -> None:
         """An agent handed to code the repository does not hold, other than a known consumer."""
 
         handed = [
             value
-            for value in [*node.args, *(keyword.value for keyword in node.keywords)]
+            for value in _handed_values([*node.args, *(keyword.value for keyword in node.keywords)])
             if isinstance(value, ast.Name) and (value.id in self.agents or value.id in self.imported)
+            or self._module_attribute(value) is not None
         ]
         if not handed:
             return
@@ -1124,8 +1196,13 @@ class _ModuleScan:
         # it, a name this module never binds (``consume(agent)``), a computed
         # callee.
         for value in handed:
-            name = value.id
-            module, original, _ = self.imported.get(name, (None, name, False))
+            held = self._module_attribute(value)
+            if held is not None:
+                module, original = held
+                name = _short(value)
+            else:
+                name = value.id  # type: ignore[attr-defined]
+                module, original, _ = self.imported.get(name, (None, name, False))
             self._add(
                 "escape",
                 node,
@@ -1133,6 +1210,37 @@ class _ModuleScan:
                 target=original or name,
                 module=module,
             )
+
+
+def _literal_import(node: ast.Call) -> str | None:
+    """The module a call of ``importlib.import_module``/``__import__`` names by a literal; else None."""
+
+    func = node.func
+    spelled = func.id if isinstance(func, ast.Name) else func.attr if isinstance(func, ast.Attribute) else None
+    if spelled not in {"import_module", "__import__"} or not node.args:
+        return None
+    name = node.args[0]
+    if not (isinstance(name, ast.Constant) and isinstance(name.value, str)) or name.value.startswith("."):
+        return None
+    return name.value
+
+
+def _handed_values(values: list[ast.expr]) -> list[ast.expr]:
+    """Every value an argument list hands on: inside lists, tuples, sets, dict values and ``*``/``**``."""
+
+    out: list[ast.expr] = []
+    pending = list(values)
+    while pending:
+        value = pending.pop(0)
+        if isinstance(value, ast.Starred):
+            pending.append(value.value)
+        elif isinstance(value, ast.List | ast.Tuple | ast.Set):
+            pending.extend(value.elts)
+        elif isinstance(value, ast.Dict):
+            pending.extend(item for item in value.values if item is not None)
+        else:
+            out.append(value)
+    return out
 
 
 def _binding_sites(tree: ast.Module) -> dict[str, list[ast.AST]]:

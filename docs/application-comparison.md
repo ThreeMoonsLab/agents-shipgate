@@ -298,14 +298,26 @@ stated, so a tool the other side adds or removes stays withheld:
   that names this agent withholds its rows and names the line. One the search
   cannot tie to an agent, a copy with other capabilities (`x.clone(tools=…)`),
   or the agent handed to code the repository does not hold (an import from
-  outside it, a name the module never binds, a computed callee), other than a
-  consumer above, is a caveat that names the line. An object of a class that
-  derives from no agent class (`self` in such a class, `payload = Request(…)`)
-  is not an agent.
+  outside it, a name the module never binds, a computed callee; also inside a
+  list, a dict, or a `*` or keyword argument), other than a consumer above, is
+  a caveat that names the line. A write through an imported module's attribute
+  (`app.support_agent.tools = …` after `import app`) names that agent. An object
+  of a class that derives from no agent class is not an agent: `self` itself in
+  such a class, and a name every binding of which is such a value (`payload =
+  Request(…)`, never also a parameter). `self.agent` may be an agent.
 
-When an agent has no recorded reason left for its incompleteness, what the
-binding graph derived from it ("A possibly reachable tool has an incomplete
-binding path") goes with it. What no search answers — reflection, `exec`,
+When no recorded reason is left on that side, what the binding graph derived
+from one ("A possibly reachable tool has an incomplete binding path") goes
+too: through an incomplete handoff it can restate another agent's cause, and
+D2 is not decided here. A cause that can rebind every name in the agent's
+module is recorded for the agent as doubting which definitions it binds, so
+it stays even where the agent binds nothing on that side. Repository code is
+a module or a regular package the repository holds; a directory without
+`__init__.py` is not, so a vendor package of that name stays code the
+repository does not hold. An executable file without an extension is
+searched when its first line runs Python. A module too deeply nested to
+search leaves the search incomplete. A relative import no file provides is
+not answered: there is nothing to search. What no search answers — reflection, `exec`,
 names built at run time, code outside the repository — is stated once per
 answer in the top-level `assumptions`, printed once as `Assumed: …`, and only
 when a stop was answered. A search that cannot finish (more than 20,000 files

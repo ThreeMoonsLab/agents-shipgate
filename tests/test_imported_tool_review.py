@@ -16,7 +16,7 @@ import sys
 import time
 
 import pytest
-from application_doubts import candidate, doubted, doubted_rows
+from application_doubts import candidate, doubted, doubted_rows, doubts
 from test_application_diff import commit, run
 from test_application_diff import repo as repo
 from typer.testing import CliRunner
@@ -888,12 +888,15 @@ def test_an_import_fallback_does_not_hide_the_agents_other_changes(repo, directi
     head = commit(repo, {"agent.py": with_delete if direction == "added" else without})
     result = run(repo, base, head)
     # #1147 part 2: importing `fast_search`, which the repository does not
-    # hold, is no evidence that `Agent` is rebound (code outside the
-    # repository is the answer's stated assumption), so the added or removed
-    # tool is stated; which `search` is bound is still not read.
+    # hold, is no evidence that `Agent` is rebound, so that doubt is
+    # answered. But which `search` is bound is still not read, and the binding
+    # graph's derived "incomplete binding path" may restate that, so it stays
+    # and the added or removed tool stays withheld (D2 is not decided; #1250
+    # review).
     rows = {row["tool"]: row for row in result["rows"]}
-    assert rows["delete_customer_account"]["change"] == direction
-    assert not doubted(rows["delete_customer_account"])
+    assert rows["delete_customer_account"]["change"] == "not_established"
+    assert candidate(rows["delete_customer_account"]) == direction
+    assert any("incomplete binding path" in reason for reason in doubts(rows["delete_customer_account"]))
     assert rows["search"]["change"] == "not_established" and candidate(rows["search"]) == "changed"
     reasons = [gap["reason"] for side in ("base", "head") for gap in result[side]["coverage_gaps"]]
     assert any("'search' is bound more than once" in reason for reason in reasons)

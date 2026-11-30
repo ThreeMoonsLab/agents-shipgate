@@ -277,6 +277,12 @@ def joined_rebinding(items: tuple[str, ...], module_ref: str) -> str:
     return Rebinding(str(items[0]), module=module_ref, names=names)
 
 
+def rebinds_every_name(issue: object, module_ref: str | None) -> bool:
+    """Whether ``issue`` can rebind every name in the module ``module_ref`` (#1147 review)."""
+
+    return isinstance(issue, Rebinding) and module_ref is not None and issue.module == module_ref and issue.names is None
+
+
 def rebound_names(issue: object, module_ref: str | None, names: Iterable[str]) -> list[str]:
     """Those of ``names``, bound in the module ``module_ref``, that ``issue`` can rebind (#1146 review)."""
 
@@ -5759,4 +5765,5 @@ __all__ = [
     "reference_spelling",
     "reflective_access",
     "reflective_sites",
+    "rebinds_every_name",
 ]
