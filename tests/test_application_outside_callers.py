@@ -238,6 +238,10 @@ ROUTES = {
         "from pkgutil import resolve_name\n\nfactory = resolve_name('svc.builders:build')\n",
         "main.py:3",
     ),
+    "a_string_naming_it": (
+        "import plugin_host\n\nplugin_host.start(entry='svc.builders:build')\n",
+        "main.py:3",
+    ),
     "a_frame_s_globals": ("import sys\n\n\ndef grab():\n    return sys._getframe(1).f_globals\n", "main.py:5"),
     "its_own_namespace": (
         "from svc.builders import build  # noqa\n\nagent = globals()['bu' + 'ild']([])\n",
