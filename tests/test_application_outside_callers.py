@@ -198,7 +198,7 @@ def test_a_test_that_calls_the_builder_is_not_a_caller(repo):
 ROUTES = {
     "a_direct_call": (MAIN, "main.py:3"),
     "an_alias": ("from svc.builders import build\nb = build\nagent = b([])\n", "main.py:2"),
-    "an_unused_import_of_a_name_used_later": (
+    "an_aliased_import_used_in_a_function": (
         "from svc.builders import build as make\n\n\ndef run():\n    return make([])\n",
         "main.py:5",
     ),
