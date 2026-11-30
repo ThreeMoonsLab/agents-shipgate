@@ -1063,6 +1063,56 @@ def test_a_name_another_module_binds_from_outside_is_never_set_aside(repo, form,
     assert result["comparison_status"] != "compared"
 
 
+_UNRESOLVED = {
+    "module-alias": "from svc import app, other\n\nm = other\nm.x = app.support_agent\n",
+    "list-item": "from svc import app, other\n\nm = [other][0]\nm.x = app.support_agent\n",
+    "getattr": "import svc\nfrom svc import app\n\ngetattr(svc, 'other').x = app.support_agent\n",
+    "parameter": "from svc import app, other\n\n\ndef patch(mod):\n    mod.x = app.support_agent\n\n\npatch(other)\n",
+    "unknown-lookup": "import sys\n\nfrom svc import app\n\nsetattr(sys.modules[NAME], 'x', app.support_agent)\n",
+    "exec-string": "from svc import app, other\n\nexec('other.x = app.support_agent')\n",
+    "computed-setattr-parameter": (
+        "from svc import app, other\n\n\ndef patch(mod, name, value):\n    setattr(mod, name, value)\n\n\n"
+        "patch(other, 'x', app.support_agent)\n"
+    ),
+}
+
+
+@pytest.mark.parametrize("form", list(_UNRESOLVED))
+def test_a_write_through_a_receiver_the_search_cannot_resolve_sets_nothing_aside(repo, form):
+    # #1250 review, round 7: a third module writes `x` through a receiver that
+    # is (or may be) svc/other.py; the write could bind `x` in any module.
+    files = {
+        "svc/__init__.py": "", "svc/other.py": _OTHER_AGENT_X, "third.py": _UNRESOLVED[form],
+        "main.py": "from svc.other import x\n\nx.tools.clear()\n",
+    }
+    base = commit(repo, {**files, "svc/app.py": _readme(BASE_TOOLS)})
+    head = commit(repo, {**files, "svc/app.py": _readme()})
+
+    result = run(repo, base, head)
+
+    [row] = [row for row in result["rows"] if row["tool"] == "issue_refund"]
+    assert row["change"] == "not_established" or row["caveats"], row
+    assert result["comparison_status"] != "compared"
+
+
+def test_a_receiver_is_resolved_to_modules_or_taken_for_any_module():
+    index = _index({
+        "svc/__init__.py": "",
+        "svc/other.py": "x = 1\n",
+        "a.py": "from svc import other\n\nm = other\nn = m\nn.x = 1\n",
+        "b.py": "from svc import other\n\nm = [other][0]\nm.p = 1\n",
+        "c.py": "import svc\n\ngetattr(svc, 'other').q = 1\n",
+        "d.py": "from svc import other\n\n\ndef f(mod):\n    mod.r = 1\n\n\nf(other)\n",
+        "e.py": "class C:\n    def go(self):\n        self.s = 1\n        self.inner.t = 1\n\n\nthing = Thing()\nthing.u = 1\n",
+        "f.py": "def load(settings, name):\n    setattr(settings, name, 1)\n",
+    })
+    assert index.external_bindings["svc/other.py"] == {"x"}
+    # A list item, getattr, a parameter and what `self.inner` holds may be any
+    # module; `self` itself and a plain object are not. A computed name on
+    # such a receiver may be any name.
+    assert index.external_bindings["*"] == {"p", "q", "r", "t", None}
+
+
 def test_an_import_rebound_in_the_importing_module_sets_nothing_aside(repo):
     # #1250 review, round 6: `x` is b's settled name in svc/m.py, but main.py
     # rebinds it after importing it.
@@ -1089,12 +1139,14 @@ def test_writes_into_a_module_namespace_are_recorded_as_its_bindings():
         "b.py": "import svc.other\n\nsvc.other.w = 4\n",
         "c.py": "from svc import other\n\nsetattr(other, name, 5)\n",
         "d.py": "import importlib\n\nm = importlib.import_module(name)\nm.v = 6\n",
-        "e.py": "from svc import other\n\nvalue = object()\nvalue.x = 7\nother.x.attr = 8\n",
+        "e.py": "from svc import other\n\nvalue = Thing()\nvalue.x = 7\nother.x.attr = 8\n",
         "svc/self_patch.py": "import sys\n\nsys.modules[__name__].s = 1\nme = sys.modules[__name__]\nme.t = 2\n",
         "f.py": "import sys\n\nsys.modules['svc.self_patch'].u = 3\n",
     })
     assert index.external_bindings["svc/other.py"] == {"x", "y", "z", "w", None}
-    assert index.external_bindings["*"] == {None}
+    # A run-time lookup the search cannot name, and `other.x`, which may hold
+    # a module, may be any module; `value`, a plain object, is none.
+    assert index.external_bindings["*"] == {"v", "attr"}
     # A lookup the search can name binds in that module only.
     assert index.external_bindings["svc/self_patch.py"] == {"s", "t", "u"}
     # `value.x = 7` is no module; `other.x.attr = 8` writes into what `x` holds, not `other`.

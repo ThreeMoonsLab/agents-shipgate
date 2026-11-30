@@ -795,6 +795,10 @@ class _ModuleScan:
         #: importlib.import_module(…)``, ``m = sys.modules[…]``), with the
         #: dotted module when the lookup names it, else None.
         self.dynamic_modules: dict[str, str | None] = {}
+        #: Names an assignment binds to a module (``m = other``), by the dotted
+        #: modules they may name (#1217's module-alias form; #1250 review).
+        self.module_aliases: dict[str, set[str]] = {}
+        self._repo_module_cache: dict[str, bool] = {}
 
     # -- bindings -------------------------------------------------------
     def _bind_imports(self) -> None:
@@ -927,6 +931,7 @@ class _ModuleScan:
             for target in (node.targets if isinstance(node, ast.Assign) else [node.target])
             if isinstance(target, ast.Name)
         }
+        self._bind_module_aliases()
         self._local_exports()
         classes = self._enclosing_classes()
         for node in ast.walk(self.tree):
@@ -1130,8 +1135,8 @@ class _ModuleScan:
             self.path_writes.append((self.path, statement.lineno))
         elif _is_namespace(holder):
             owner = holder.value if isinstance(holder, ast.Attribute) else (holder.args[0] if isinstance(holder, ast.Call) and holder.args else None)
-            self._module_write(owner, None)
             key = target.slice.value if isinstance(target.slice, ast.Constant) else None
+            self._module_write(owner, key if isinstance(key, str) else None)
             if (owner is not None and _root_name(owner) in self.framework) or key in _EXPORTS:
                 families = _EXPORTS.get(key) if isinstance(key, str) else None
                 self._add("framework_name", statement, f"{verb} {_short(target)}", families or BOTH)
@@ -1149,6 +1154,10 @@ class _ModuleScan:
             # ``importlib.import_module("main")`` imports ``main`` as an
             # import statement does (#1147 review).
             self.import_names.append(loaded)
+        if _root_name(func) in {"exec", "eval"} or (isinstance(func, ast.Attribute) and func.attr in {"exec", "eval"} and _root_name(func) in self.builtins_names):
+            # Code run from a string may bind any name in any module
+            # (``exec("other.x = app.support_agent")``; #1250 review).
+            self.module_writes.append((None, None))
         if isinstance(func, ast.Name) and func.id in {"setattr", "delattr"} and node.args:
             self._setattr_call(node, classes)
             return
@@ -1247,35 +1256,112 @@ class _ModuleScan:
         """Record a write into a module's namespace from here (#1250 review).
 
         ``other.x = …``, ``del other.x``, ``setattr(other, "x", …)`` bind ``x``
-        in ``other``; a computed ``setattr`` or a namespace write
-        (``vars(other)[k] = …``) may bind any name. A module looked up at run
-        time (``sys.modules[…]``, ``importlib.import_module(…)``) may be any
-        module.
+        in ``other``, also through ``m = other``; a computed ``setattr`` or a
+        namespace write (``vars(other)[k] = …``) may bind any name (``name`` is
+        None). A module looked up at run time binds in the module the lookup
+        names, or else in any module. A receiver the search cannot resolve to
+        repository modules, and does not prove to be no module (``self``,
+        ``cls``, a plain value, an agent, a ``def`` or a ``class``), may be any
+        module: ``m = [other][0]``, ``getattr(svc, "other")``, a parameter;
+        its name (any name, if computed) is taken as bound in every module.
         """
 
         if receiver is None:
             return
-        dotted = self._module_of(receiver)
-        if dotted is not None:
-            self.module_writes.append((dotted, name))
-        elif self._dynamic_module(receiver):
-            looked_up = self._looked_up(receiver)
-            self.module_writes.append((looked_up, name if looked_up else None))
-        elif isinstance(receiver, ast.Name) and receiver.id in self.dynamic_modules:
-            looked_up = self.dynamic_modules[receiver.id]
-            self.module_writes.append((looked_up, name if looked_up else None))
+        if self._dynamic_module(receiver):
+            self.module_writes.append((self._looked_up(receiver), name))
+            return
+        if isinstance(receiver, ast.Name) and receiver.id in self.dynamic_modules:
+            self.module_writes.append((self.dynamic_modules[receiver.id], name))
+            return
+        modules = self._modules_of(receiver)
+        self.module_writes.extend((dotted, name) for dotted in modules)
+        resolved = bool(modules) and self._only_modules(receiver) and (
+            isinstance(receiver, ast.Name) or all(self._repo_module(dotted) for dotted in modules)
+        )
+        if not resolved and not self._not_a_module(receiver):
+            # A computed name (``setattr(mod, name, …)`` on a parameter) may
+            # be any name in any module: fail closed, whatever it costs.
+            self.module_writes.append((None, name))
 
-    def _module_of(self, receiver: ast.expr) -> str | None:
-        """The dotted module ``receiver`` names: a name bound to a module, or an attribute chain of one."""
+    def _modules_of(self, receiver: ast.expr) -> list[str]:
+        """The dotted modules ``receiver`` may name: a name bound to a module by an import or an
+        assignment (``m = other``), or an attribute chain of one."""
 
         chain: list[str] = []
         current = receiver
         while isinstance(current, ast.Attribute):
             chain.insert(0, current.attr)
             current = current.value
-        if isinstance(current, ast.Name) and current.id in self.module_names:
-            return ".".join([self.module_names[current.id], *chain])
-        return None
+        if not isinstance(current, ast.Name):
+            return []
+        roots = [self.module_names[current.id]] if current.id in self.module_names else []
+        roots += sorted(self.module_aliases.get(current.id, ()))
+        return [".".join([root, *chain]) for root in roots]
+
+    def _bind_module_aliases(self) -> None:
+        """``self.module_aliases``: names an assignment binds to a module, through chains of them."""
+
+        assignments = [
+            (node.value, [target.id for target in (node.targets if isinstance(node, ast.Assign) else [node.target]) if isinstance(target, ast.Name)])
+            for node in ast.walk(self.tree)
+            if isinstance(node, ast.Assign | ast.AnnAssign | ast.NamedExpr) and node.value is not None
+        ]
+        grown = True
+        while grown:
+            grown = False
+            for value, names in assignments:
+                found = set(self._modules_of(value))
+                for name in names:
+                    if found - self.module_aliases.get(name, set()):
+                        self.module_aliases.setdefault(name, set()).update(found)
+                        grown = True
+
+    def _only_modules(self, receiver: ast.expr) -> bool:
+        """Whether ``receiver`` is rooted in a name every binding of which here is a module."""
+
+        root = receiver
+        while isinstance(root, ast.Attribute):
+            root = root.value
+        if not isinstance(root, ast.Name):
+            return False
+        sites = self._bindings(root.id)
+        return bool(sites) and all(
+            (isinstance(site, ast.alias) and root.id in self.module_names)
+            or (isinstance(site, ast.Assign | ast.AnnAssign) and site.value is not None and bool(self._modules_of(site.value)))
+            for site in sites
+        )
+
+    def _not_a_module(self, receiver: ast.expr) -> bool:
+        """``self`` or ``cls``, or a name every binding of which here is a plain value, an agent, a ``def`` or a ``class``."""
+
+        if not isinstance(receiver, ast.Name):
+            return False
+        if receiver.id in {"self", "cls"}:
+            return True
+        sites = self._bindings(receiver.id)
+        return bool(sites) and all(
+            isinstance(site, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef)
+            or (
+                isinstance(site, ast.Assign | ast.AnnAssign) and site.value is not None
+                and (
+                    self._builds_plain_value(site.value)
+                    or (isinstance(site.value, ast.Call) and self._is_constructor(site.value.func))
+                )
+            )
+            for site in sites
+        )
+
+    def _repo_module(self, dotted: str) -> bool:
+        """Whether the repository holds ``dotted`` as a module or a package."""
+
+        if dotted not in self._repo_module_cache:
+            stem = dotted.replace(".", "/")
+            self._repo_module_cache[dotted] = any(
+                path in {f"{stem}.py", f"{stem}/__init__.py"} or path.endswith((f"/{stem}.py", f"/{stem}/__init__.py"))
+                for path in self.module_paths
+            )
+        return self._repo_module_cache[dotted]
 
     def _looked_up(self, node: ast.expr) -> str | None:
         """The dotted module a run-time lookup names, or None: ``sys.modules[__name__]`` is this
