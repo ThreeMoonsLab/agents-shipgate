@@ -882,6 +882,72 @@ def test_a_tied_write_is_set_aside_only_for_another_agent_the_comparison_read():
     # A name that is no agent the comparison read: not established, a caveat.
     assert _reaches(write("registry", "svc.app"), *mine, [(other[1], other[0])]) is None
     assert _reaches(write("support_agent", "vendor.app"), *mine, [(other[1], other[0])]) is None
+    # #1250 review, round 3 (mutation R1d): modules match by whole dotted
+    # components; `app` is not `svc.myapp`, so the write is not set aside.
+    assert _reaches(write("default", "app"), {"support_agent"}, "svc/app.py", [("svc/myapp.py", {"default"})]) is None
+    assert _reaches(write("billing_agent", "billing"), *mine, [(other[1], other[0])]) is False
+    # A module the search could not name (a relative import) is this agent's
+    # when the name is, and never another agent's.
+    assert _reaches(write("support_agent", ""), *mine, [(other[1], other[0])]) is True
+    assert _reaches(write("billing_agent", ""), *mine, [(other[1], other[0])]) is None
+
+
+_OTHER_DEFAULT = 'from agents import Agent\n\ndefault = Agent(name="other", instructions="x", tools=[])\n'
+
+
+@pytest.mark.parametrize("alias", ["", "\n\ndef init():\n    global default\n    default = support_agent\n"],
+                         ids=["no-alias", "global-alias"])
+def test_a_write_is_not_set_aside_for_a_module_whose_name_merely_ends_alike(repo, alias):
+    # #1250 review, round 3: `from app import default` names no module
+    # `svc.myapp`, whose `default` is another agent; a function's `global`
+    # name bound to the agent is the agent's name.
+    files = {"main.py": "import sys\n\nfrom app import default\n\ndefault.tools.clear()\n", "svc/myapp.py": _OTHER_DEFAULT}
+    base = commit(repo, {**files, "svc/app.py": _readme(BASE_TOOLS) + alias})
+    head = commit(repo, {**files, "svc/app.py": _readme() + alias})
+
+    result = run(repo, base, head)
+
+    [row] = [row for row in result["rows"] if row["tool"] == "issue_refund"]
+    if alias:
+        assert row["change"] == "not_established"
+        assert any("main.py:5" in reason for reason in _reasons(row))
+    else:
+        assert any("main.py:5" in caveat["reason"] for caveat in row["caveats"])
+
+
+@pytest.mark.parametrize(
+    "alias",
+    [
+        "\ndefault_agent: object = support_agent\n",
+        "\nif True:\n    default_agent = support_agent\n",
+        "\ndefault_agent, spare = support_agent, None\n",
+    ],
+    ids=["annotated", "conditional", "tuple"],
+)
+def test_every_module_scope_alias_of_the_agent_names_it(repo, alias):
+    # #1250 review, round 3.
+    files = {"svc/__init__.py": "", "main.py": "from svc.app import default_agent\n\ndefault_agent.tools.clear()\n"}
+    base = commit(repo, {**files, "svc/app.py": _readme(BASE_TOOLS) + alias})
+    head = commit(repo, {**files, "svc/app.py": _readme() + alias})
+
+    result = run(repo, base, head)
+
+    [row] = [row for row in result["rows"] if row["tool"] == "issue_refund"]
+    assert row["change"] == "not_established"
+    assert any("main.py:3" in reason for reason in _reasons(row))
+
+
+def test_only_a_module_scope_alias_names_the_agent():
+    from agents_shipgate.cli.application_diff import _module_aliases
+
+    tree = ast.parse(
+        "a = agent\nb: object = a\nif x:\n    c = agent\nd, e = agent, None\n"
+        "def f():\n    g = agent\n    global h\n    h = agent\n"
+        "class K:\n    i = agent\n"
+    )
+    assert sorted(_module_aliases(tree)) == [
+        ("a", "b"), ("agent", "a"), ("agent", "c"), ("agent", "d"), ("agent", "h"),
+    ]
 
 
 @pytest.mark.parametrize("regular", [True, False], ids=["regular-package", "namespace-package"])
@@ -944,6 +1010,45 @@ def test_a_python_script_the_search_cannot_read_leaves_it_incomplete():
         read_heads=lambda pending: {path: heads[path] for path, _, _ in pending},
     )
     assert index.incomplete == "bin/run could not be read"
+    # #1250 review, round 3 (F3a): a file whose first line cannot be read at
+    # all may be a script; the search does not finish.
+    index = build_index(
+        [("bin/x", "1", 20), ("app.py", "2", 6)],
+        lambda pending: {path: "x = 1\n" for path, _, _ in pending},
+        is_test=lambda _: False,
+        read_heads=lambda pending: {},
+    )
+    assert index.incomplete == "bin/x could not be read"
+
+
+def test_a_large_file_is_read_only_for_its_first_line(repo, monkeypatch):
+    # #1250 review, round 3: a file without an extension is read for its head
+    # only; a Python one too large to search leaves the search incomplete.
+    from agents_shipgate.cli import application_diff
+
+    script = "#!/usr/bin/env python3\n" + "#" * (MAX_FILE_BYTES + 1) + "\n"
+    data = b"\x00" * (application_diff._HEAD_BATCH_BYTES + 1)
+    base = commit(repo, {"app.py": _readme(BASE_TOOLS), "bin/big": script, "bin/data": data})
+    head = commit(repo, {"app.py": _readme()})
+    read: list[int] = []
+    whole = application_diff._iter_blobs
+
+    def counted(workspace, pending):
+        read.extend(size for _, _, size in pending)
+        return whole(workspace, pending)
+
+    monkeypatch.setattr(application_diff, "_iter_blobs", counted)
+    files = application_diff._repository_python(repo, base)
+    heads = application_diff._batch_heads(repo, [item for item in files if item[0].startswith("bin/")])
+    assert heads == {"bin/big": b"#!/usr/bin/env python3", "bin/data": b"\x00" * 512}
+    assert not read
+    assert application_diff._blob_head(repo, "0" * 40, 1000) is None
+
+    result = run(repo, base, head)
+
+    [row] = [row for row in result["rows"] if row["tool"] == "issue_refund"]
+    assert row["change"] == "not_established"
+    assert "assumptions" not in result
 
 
 def test_a_caller_reason_is_never_answered_or_dropped():

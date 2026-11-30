@@ -13,8 +13,10 @@ import json
 import os
 import posixpath
 import re
+import subprocess
 import sys
 import tempfile
+import threading
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
@@ -55,6 +57,7 @@ from agents_shipgate.cli.discovery.signals import _is_test_path
 from agents_shipgate.cli.scan.source_loading import _build_canonical_tools
 from agents_shipgate.cli.verify.git import (
     PromisedObjectsMissingError,
+    _git_object_environment,
     _run_git_bounded_output,
     archive_fetched_tree,
     commit_sha,
@@ -469,10 +472,60 @@ def _batch_blobs(workspace: Path, pending: list[tuple[str, str, int]]) -> dict[s
     return texts
 
 
-def _batch_heads(workspace: Path, pending: list[tuple[str, str, int]]) -> dict[str, bytes]:
-    """``path -> first line`` (at most 512 bytes) of each blob, read as ``_batch_blobs`` reads (#1250 review)."""
+#: A blob at most this large is read whole, in a batch, for its first line;
+#: a larger one only for its first bytes (#1250 review).
+_HEAD_BATCH_BYTES = 64 * 1024
 
-    return {name: data[:512].split(b"\n", 1)[0] for name, data in _iter_blobs(workspace, pending)}
+
+def _batch_heads(workspace: Path, pending: list[tuple[str, str, int]]) -> dict[str, bytes]:
+    """``path -> first line`` (at most 512 bytes) of each blob; a blob that cannot be read is absent."""
+
+    small = [item for item in pending if item[2] <= _HEAD_BATCH_BYTES]
+    heads = {name: data[:512].split(b"\n", 1)[0] for name, data in _iter_blobs(workspace, small)}
+    for name, oid, size in pending:
+        if size > _HEAD_BATCH_BYTES:
+            head = _blob_head(workspace, oid, size)
+            if head is not None:
+                heads[name] = head.split(b"\n", 1)[0]
+    return heads
+
+
+def _blob_head(workspace: Path, oid: str, size: int, limit: int = 512, timeout: int = 60) -> bytes | None:
+    """The first ``limit`` bytes of one blob of ``size`` bytes, without reading the rest.
+
+    None when fewer bytes arrive within ``timeout`` (the object is missing, or
+    Git failed): a blob whose head cannot be read is never taken for one
+    that is not Python.
+    """
+
+    want = min(limit, size)
+    try:
+        process = subprocess.Popen(  # noqa: S603 - fixed local Git argv, no shell.
+            ["git", "--no-replace-objects", "-C", str(workspace), "cat-file", "blob", oid],
+            env=_git_object_environment(),
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+        )
+    except OSError:
+        return None
+    head = bytearray()
+
+    def read() -> None:
+        assert process.stdout is not None
+        try:
+            while len(head) < want and (chunk := process.stdout.read(want - len(head))):
+                head.extend(chunk)
+        except (OSError, ValueError):
+            pass
+
+    reader = threading.Thread(target=read, daemon=True)
+    reader.start()
+    reader.join(timeout)
+    process.kill()
+    process.wait()
+    reader.join(5)
+    return None if reader.is_alive() or len(head) != want else bytes(head)
 
 
 def _iter_blobs(workspace: Path, pending: list[tuple[str, str, int]]) -> Iterable[tuple[str, bytes]]:
@@ -2103,29 +2156,70 @@ def _agent_names(root: Path, source: str, location: str | None, name: str) -> se
             if node.value.lineno <= int(line) <= (node.value.end_lineno or node.value.lineno):
                 targets = node.targets if isinstance(node, ast.Assign) else [node.target]
                 names.update(target.id for target in targets if isinstance(target, ast.Name))
-    # A module-level alias names it too (`default_agent = support_agent`; #1250 review).
-    aliases = [
-        (node.value.id, {target.id for target in node.targets if isinstance(target, ast.Name)})
-        for node in tree.body
-        if isinstance(node, ast.Assign) and isinstance(node.value, ast.Name)
-    ]
+    # A module-scope alias names it too (`default_agent = support_agent`,
+    # annotated, inside a module-level `if`, a tuple, or a function's
+    # `global` name; #1250 review).
+    aliases = _module_aliases(tree)
     grown = True
     while grown:
         grown = False
-        for value, targets in aliases:
-            if value in names and targets - names:
-                names |= targets
+        for value, target in aliases:
+            if value in names and target not in names:
+                names.add(target)
                 grown = True
     return names
 
 
-def _in_module(item: Interference, module: str) -> bool:
-    """Whether a write or escape the search tied to a name is about ``module``'s name of it."""
+def _module_aliases(tree: ast.Module) -> list[tuple[str, str]]:
+    """``(value, target)`` for every ``target = value`` of two plain names that binds a module-scope name."""
+
+    parents = {id(child): parent for parent in ast.walk(tree) for child in ast.iter_child_nodes(parent)}
+    pairs: list[tuple[str, str]] = []
+    globals_of: dict[int, set[str]] = {}
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Assign | ast.AnnAssign) or node.value is None:
+            continue
+        scope = parents.get(id(node))
+        while scope is not None and not isinstance(scope, ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda | ast.ClassDef):
+            scope = parents.get(id(scope))
+        if isinstance(scope, ast.ClassDef | ast.Lambda):
+            continue
+        if scope is not None and id(scope) not in globals_of:
+            globals_of[id(scope)] = {name for inner in ast.walk(scope) if isinstance(inner, ast.Global) for name in inner.names}
+        declared = None if scope is None else globals_of[id(scope)]
+        for target in node.targets if isinstance(node, ast.Assign) else [node.target]:
+            for bound, value in _paired_names(target, node.value):
+                if declared is None or bound in declared:
+                    pairs.append((value, bound))
+    return pairs
+
+
+def _paired_names(target: ast.expr, value: ast.expr) -> list[tuple[str, str]]:
+    """``(target name, value name)`` for ``a = b`` and, element by element, ``a, c = b, d``."""
+
+    if isinstance(target, ast.Name) and isinstance(value, ast.Name):
+        return [(target.id, value.id)]
+    if isinstance(target, ast.Tuple | ast.List) and isinstance(value, ast.Tuple | ast.List) and len(target.elts) == len(value.elts):
+        return [pair for inner, item in zip(target.elts, value.elts, strict=True) for pair in _paired_names(inner, item)]
+    return []
+
+
+def _in_module(item: Interference, module: str, *, definite: bool = False) -> bool:
+    """Whether a write or escape the search tied to a name is about ``module``'s name of it.
+
+    Whole dotted components only: ``svc.myapp`` is not ``app`` (#1250 review).
+    A module the search could not name (a relative import) matches only when
+    ``definite`` is false, the fail-closed reading for this agent's own name.
+    """
 
     if item.module is None:
         return item.path == module
+    if not item.module:
+        return not definite
     dotted = module.removesuffix(".py").removesuffix("/__init__").replace("/", ".")
-    return not item.module or dotted.endswith(item.module) or item.module.endswith(dotted)
+    return (
+        dotted == item.module or dotted.endswith("." + item.module) or item.module.endswith("." + dotted)
+    )
 
 
 def _reaches(
@@ -2142,7 +2236,7 @@ def _reaches(
         return None
     if item.target in names and _in_module(item, module):
         return True
-    if any(item.target in other and _in_module(item, path) for path, other in others or []):
+    if any(item.target in other and _in_module(item, path, definite=True) for path, other in others or []):
         return False
     return None
 

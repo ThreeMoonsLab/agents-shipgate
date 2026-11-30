@@ -301,7 +301,10 @@ stated, so a tool the other side adds or removes stays withheld:
   outside it, a name the module never binds, a computed callee; also inside a
   list, a dict, or a `*` or keyword argument), other than a consumer above, is
   a caveat that names the line. A write through an imported module's attribute
-  (`app.support_agent.tools = …` after `import app`) names that agent. An object
+  (`app.support_agent.tools = …` after `import app`) names that agent, and so
+  does one through a module-scope alias of it (`default_agent = support_agent`,
+  annotated, inside a module-level `if`, in a tuple, or a function's `global`
+  name). An object
   of a class that derives from no agent class is not an agent: `self` itself in
   such a class, and a name every binding of which is such a value (`payload =
   Request(…)`, never also a parameter). `self.agent` may be an agent.
@@ -315,12 +318,14 @@ it stays even where the agent binds nothing on that side. Repository code is
 a module or a regular package the repository holds; a directory without
 `__init__.py` is not, so a vendor package of that name stays code the
 repository does not hold. A file without an extension is searched when its
-first line runs Python, and counts toward the bounds as a module does: one too
-large, or one that does not decode, leaves the search incomplete. A write is
+first line runs Python (only its first 512 bytes are read to tell), and counts
+toward the bounds as a module does: one too large, one that does not decode, or
+one whose first line cannot be read leaves the search incomplete. A write is
 looked for through every import, a namespace package's included: only what
 counts as an answer is narrowed to regular packages. A write the search ties to
 a name that is no agent the comparison read is a caveat; only a write tied to
-another agent is set aside. A module too deeply nested to
+another agent, through an import that names that agent's module by whole
+dotted components (`app` is not `svc.myapp`), is set aside. A module too deeply nested to
 search leaves the search incomplete. A relative import no file provides is
 not answered: there is nothing to search. What no search answers — reflection, `exec`,
 names built at run time, code outside the repository — is stated once per
