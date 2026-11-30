@@ -212,15 +212,17 @@ repository root: the last `file:line` in the reason, which is its cause (for a
 retained value, the import that retains it), or, for a reason that names none,
 where that side binds the tool. Every reason a row can carry is one of three
 kinds. What the reader recorded the reason as doubting decides first (#1146's
-`doubts`): which definition or settings are bound is not read, and only which
-file an import search reaches is the rest of the program. Whether the agent's
+`doubts`), on the side that recorded it: which definition or settings are bound
+is not read (another module's write into the agent module's namespace, #1217,
+is such a doubt), and only which file an import search reaches is the rest of
+the program, unless the same reason is also recorded without a kind. Whether the agent's
 construction holds the binding covers both a constructor or census that was
 not proved and a construction read in part, so for it the reason's text
 decides, as it does for a reason no reader classified:
 
 | Kind | What it says | The row |
 | --- | --- | --- |
-| Not read | The list, the tool or the construction was not read: a dynamic tools expression, an unresolved tool, an ambiguous structural match, a wrapper with no resolvable function, no supported construction, more than one construction, a list changed in place or passed in as a parameter, an unreadable implementation, a changed agent identity. A reason the comparison does not recognise is this kind. | `not_established`, with `candidate_change` |
+| Not read | The list, the tool or the construction was not read: a dynamic tools expression, an unresolved tool, an ambiguous structural match, a wrapper with no resolvable function, no supported construction, more than one construction, a list changed in place or passed in as a parameter, an unreadable implementation, a changed agent identity, a tool object or a factory value read only in part. A reason that names what it did not read (`… Not read: …`: a tools list, MCP servers or sub-agents read in part) is this kind whatever its unread part says, unless all it names is a caller's returned agent handle. A reason the comparison does not recognise is this kind. | `not_established`, with `candidate_change` |
 | A caller might change the list | The list was read, but a caller's returned agent handle may change it, or another binding of the agent is incomplete. Whether these become caveats is not decided. | `not_established`, with `candidate_change` |
 | The rest of the program | The constructor's identity, its builder's callers (the caller census), the import search. | States its change, with these as `caveats` |
 

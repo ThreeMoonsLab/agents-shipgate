@@ -27,13 +27,17 @@ file an import search reaches is ``elsewhere``, whatever the text. A doubt
 about whether the agent's construction holds the binding covers both a
 constructor or caller census that was not proved (``elsewhere``) and a
 construction read in part (``unread``), so for it, as for a reason no reader
-classified, the issue's reference classifier decides, verbatim, so the engine
-and the benchmark's offline re-tier agree. A reason no marker names is
-``unread``: an unknown reason never states a change.
+classified, the issue's reference classifier decides, so the engine and the
+benchmark's offline re-tier agree, with one rule the reference lacks: a reason
+that names what it did not read (``Not read: …``) is ``unread`` whatever else
+its text says, unless all it names is a caller's returned agent handle (D2). A
+whole-program marker inside such a tail never states a change. A reason no
+marker names is ``unread``: an unknown reason never states a change.
 """
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping
 
 from agents_shipgate.core.domain import (
@@ -61,6 +65,11 @@ UNREAD_MARKERS = (
     "is a parameter of",
     "could not be read",
     "source identity changed",
+    # Not in the reference: what a tool object is, or the value a factory
+    # gives it, was read only in part (#1147 review). Whatever the unread
+    # part's own text says, the tool was not read.
+    "is read only in part",
+    "this read cannot name",
 )
 #: Other code might change a list that was read (D2, open).
 CALLER_MARKERS = ("returned agent handle", "incomplete binding path")
@@ -81,6 +90,16 @@ UNREAD_DOUBTS = frozenset({DOUBT_DEFINITION_IDENTITY, DOUBT_SETTINGS})
 ELSEWHERE_DOUBTS = frozenset({DOUBT_IMPORT_SEARCH})
 #: A list built by an expression the reader does not resolve.
 _DYNAMIC_LIST_MARKERS = ("dynamic tools expression", "dynamic handoffs")
+#: How a reader names what it did not read of a list, a server set or a
+#: sub-agent list: ``… Not read: <part> (<where>); <part> (<where>).``
+NOT_READ_MARKER = "Not read:"
+_RETURNED_HANDLE = r"the caller's returned agent handle may change its capability list(?: \([^()]*\))?"
+#: A ``Not read:`` tail that names nothing but a caller's returned agent handle (D2).
+_RETURNED_HANDLE_ONLY = re.compile(rf"\s*{_RETURNED_HANDLE}(?:; {_RETURNED_HANDLE})*\.?\s*")
+#: A recording of a reason with no kind (``Observations.gap`` keeps it so):
+#: joined with another recording's kinds it keeps the reason unclassified,
+#: so no kind can promote it (#1147 review).
+UNCLASSIFIED = "unclassified"
 
 
 def reason_class(reason: str, doubts: frozenset[str] = frozenset()) -> str:
@@ -92,15 +111,21 @@ def reason_class(reason: str, doubts: frozenset[str] = frozenset()) -> str:
 
     if doubts & UNREAD_DOUBTS:
         return UNREAD
+    if NOT_READ_MARKER in reason:
+        # The reason names what it did not read: not read, whatever the tail
+        # says. A whole-program marker inside the tail (a factory callable's
+        # census, a sub-agent's constructor) never promotes it (#1147 review).
+        tail = reason.split(NOT_READ_MARKER, 1)[1]
+        if any(marker in reason for marker in UNREAD_MARKERS) or not _RETURNED_HANDLE_ONLY.fullmatch(tail):
+            return UNREAD
+        return CALLER
     if doubts and doubts <= ELSEWHERE_DOUBTS:
         return ELSEWHERE
     if any(marker in reason for marker in UNREAD_MARKERS):
         return UNREAD
     if any(marker in reason for marker in _DYNAMIC_LIST_MARKERS):
-        # A dynamic list is unread, unless what the reader names as not read
-        # is only a caller's returned handle.
-        tail = reason.split("Not read:", 1)[1] if "Not read:" in reason else ""
-        return CALLER if "returned agent handle" in tail else UNREAD
+        # A dynamic list that names nothing it did not read is not read.
+        return UNREAD
     if any(marker in reason for marker in CALLER_MARKERS):
         return CALLER
     if any(marker in reason for marker in ELSEWHERE_MARKERS):
