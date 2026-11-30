@@ -10,6 +10,8 @@ import ast
 import hashlib
 import json
 import os
+import posixpath
+import re
 import sys
 import tempfile
 from collections.abc import Iterable
@@ -19,6 +21,7 @@ from typing import Any
 
 import typer
 
+from agents_shipgate.cli.application_caveats import UNCLASSIFIED, only_caveats
 from agents_shipgate.cli.application_scope import derive_scopes
 from agents_shipgate.cli.application_summary import (
     DETAIL_ROW_LIMIT,
@@ -203,6 +206,21 @@ class Observations:
                 known = found[reason]
                 kinds = known | kinds if known and kinds else frozenset()
             found[reason] = kinds
+        return found
+
+    def reason_doubts(self, key: tuple[str, str, str]) -> dict[str, frozenset[str]]:
+        """What each recorded reason that can bear on this binding doubts, by its text (#1147).
+
+        Every kind any recording of the reason said: a kind narrows how a
+        reason is classed only toward withholding (``application_caveats``).
+        A recording with no kind adds ``UNCLASSIFIED``, so another recording's
+        kind cannot promote the reason past its text (#1147 review).
+        """
+
+        found: dict[str, frozenset[str]] = {}
+        for (_source, agent, tool, reason), kinds in self.doubts.items():
+            if tool in (None, key[2]) and agent in (None, key[1]):
+                found[reason] = found.get(reason, frozenset()) | (kinds or frozenset({UNCLASSIFIED}))
         return found
 
     def summary(self) -> dict[str, Any]:
@@ -1507,6 +1525,76 @@ def _reads_the_same(
     )
 
 
+_REASON_PLACE = re.compile(r"[\w.\-/]+\.py:\d+")
+_IMPORT_PLACE = re.compile(r"an import at ([\w.\-/]+\.py:\d+) retains")
+
+
+def _caveats(
+    uncertainty: dict[str, list[str]],
+    key: tuple[str, str, str],
+    before: dict[str, Any] | None,
+    after: dict[str, Any] | None,
+    base: Observations,
+    head: Observations,
+) -> list[dict[str, Any]]:
+    """Each whole-program reason on a stated row, with the side and the place it names.
+
+    The place is the last ``file:line`` the reason names: the reasons name the
+    agent first and the cause last (``agent 'x' at app.py:24: … used opaquely
+    in app.py:32``), except that a retained value is placed at the import
+    that retains it (``an import at main.py:3 retains the constructed value
+    from app.py:24``). A reason that names none (a census bound) is placed where
+    that side binds the tool, or, on the side that does not bind it, at that
+    side's construction of the agent; else at the other side's binding. Paths
+    are scope-relative, as the bindings' are, until they are published.
+    """
+
+    caveats: list[dict[str, Any]] = []
+    for side in ("base", "head"):
+        observed, binding, other = (base, before, after) if side == "base" else (head, after, before)
+        construction = (observed.agents.get(key[:2]) or {}).get("location")
+        fallback = (binding or {}).get("binding_location") or construction or (other or {}).get("binding_location")
+        for reason in uncertainty.get(side, []):
+            places = _IMPORT_PLACE.findall(reason) or _REASON_PLACE.findall(reason)[-1:]
+            item = {"side": side, "reason": reason, "at": places[0] if places else fallback}
+            if item not in caveats:
+                caveats.append(item)
+    return caveats
+
+
+def _settle_row(
+    kind: str,
+    uncertainty: dict[str, list[str]],
+    key: tuple[str, str, str],
+    before: dict[str, Any] | None,
+    after: dict[str, Any] | None,
+    base: Observations,
+    head: Observations,
+    target_moves: dict[str, str] | None,
+) -> tuple[str, dict[str, list[str]], list[dict[str, Any]]]:
+    """A row's ``change``, the reasons that withhold it, and its caveats (#1147).
+
+    A row that carries a difference and whose every reason is a whole-program
+    doubt (``application_caveats``) states ``kind`` and carries those reasons
+    as caveats; any other reason withholds it as ``not_established``.
+    """
+
+    # Only a row that carries a difference states it: two sides that read
+    # the same are no change, however their doubt is classed.
+    difference = before is None or after is None or _differs(before, after, target_moves)
+    # Each side's reasons are classed by what that side recorded them as
+    # doubting: one text can be a definition doubt at the base (a caller's
+    # namespace write, #1217) and only a constructor doubt at the head.
+    sides = {"base": base, "head": head}
+    stated = [(reasons, sides[side].reason_doubts(key)) for side, reasons in uncertainty.items() if reasons]
+    if difference and stated and all(only_caveats(reasons, doubts) for reasons, doubts in stated):
+        # The list and the tool were read on both sides; what is not
+        # established is only what the rest of the program might do. The
+        # row states its change and carries those reasons (#1147, D1).
+        return kind, {}, _caveats(uncertainty, key, before, after, base, head)
+    return ("not_established" if uncertainty else kind), uncertainty, []
+
+
 def compare(
     base: Observations, head: Observations, *, target_moves: dict[str, str] | None = None
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
@@ -1517,6 +1605,12 @@ def compare(
     whose construction or callers were not read in full, it is named in the
     second list, one entry per agent with every such tool and the union of
     their reasons, so the doubt is stated once and not as a change per tool.
+
+    A row whose every reason is a whole-program doubt (``application_caveats``:
+    constructor identity, caller census, import-search identity) was read on
+    both sides: it states its change and carries those reasons as
+    ``caveats``, each with its side and place (#1147). Any other reason
+    withholds it as ``not_established``.
     """
 
     rows = []
@@ -1640,8 +1734,7 @@ def compare(
                 if kept:
                     doubts = sorted(kept)
         candidate_change = kind
-        if uncertainty:
-            kind = "not_established"
+        kind, uncertainty, caveats = _settle_row(kind, uncertainty, key, before, after, base, head, target_moves)
         rows.append(
             {
                 "agent": key[1],
@@ -1653,6 +1746,7 @@ def compare(
                 # Only on a binding whose two sides read the same: what keeps
                 # that reading from showing it unchanged (#1146).
                 **({"doubts": doubts} if doubts else {}),
+                "caveats": caveats,
                 "before": before,
                 "after": after,
                 "why": (
@@ -1868,6 +1962,31 @@ def _unobserved_agent_gaps(
                     source=to_side(path),
                     agent=name,
                 )
+
+
+def _caveat_place(scope: str, place: str | None) -> str | None:
+    """A caveat's place spelled from the repository root, with any ``..`` resolved."""
+
+    spelled = _location(scope, place)
+    return None if spelled is None else posixpath.normpath(spelled)
+
+
+def _comparison_status(
+    old: Observations, new: Observations, read_same: list[dict[str, Any]], rows: list[dict[str, Any]]
+) -> str:
+    """``compared``, ``partial`` or ``not_established`` for one comparison.
+
+    A binding that reads the same but is not established is not a no-change
+    result for its agent (#1146), and a row stated with caveats is not a
+    complete answer (#1147): every caveat comes from a gap that already made
+    its side ``partial``, and this holds the rule should one ever not.
+    """
+
+    caveated = any(row["caveats"] for row in rows)
+    status = "partial" if "partial" in {old.status, new.status} or read_same or caveated else "compared"
+    if not old.agents and not new.agents and status == "compared":
+        status = "not_established"
+    return status
 
 
 def _location(scope: str, path: str | None) -> str | None:
@@ -2342,11 +2461,9 @@ def _compare_scopes(
         for row in rows:
             row["before"] = _published_binding(row["before"], old_scope)
             row["after"] = _published_binding(row["after"], scope)
-    # A binding that reads the same but is not established is not a no-change
-    # result for its agent (#1146).
-    status = "partial" if "partial" in {old.status, new.status} or read_same else "compared"
-    if not old.agents and not new.agents and status == "compared":
-        status = "not_established"
+            for caveat in row["caveats"]:
+                caveat["at"] = _caveat_place(old_scope if caveat["side"] == "base" else scope, caveat["at"])
+    status = _comparison_status(old, new, read_same, rows)
     return {
         "application_comparison_schema_version": SCHEMA_VERSION,
         "comparison_status": status,
@@ -2563,6 +2680,7 @@ def _print_rows(payload: dict[str, Any], _one_line: Any) -> None:
         for side, reasons in row["uncertainty"].items():
             for reason in reasons:
                 typer.echo(f"  {side} uncertainty: {_one_line(reason)}")
+        _print_caveats(row, _one_line)
         typer.echo(f"  Review: {_one_line(row['review_question'])}")
     if not rows:
         typer.echo(
@@ -2575,6 +2693,13 @@ def _print_rows(payload: dict[str, Any], _one_line: Any) -> None:
     for side in ("base", "head"):
         for limit in payload[side]["limits"]:
             typer.echo(f"  {side} limit: {_one_line(limit)}")
+
+
+def _print_caveats(row: dict[str, Any], _one_line: Any) -> None:
+    """A stated row's caveats, after its withheld reasons (#1147)."""
+
+    for caveat in row.get("caveats", []):
+        typer.echo(f"  {caveat['side']} caveat: {_one_line(caveat['reason'])}")
 
 
 def _print_excluded_tests(payload: dict[str, Any], _one_line: Any) -> None:

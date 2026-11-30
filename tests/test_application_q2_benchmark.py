@@ -264,7 +264,8 @@ def test_the_counts_are_mechanical_and_the_levels_are_only_joined(tmp_path: Path
     hop = {"reach": {"calls": [], "limits": [{"at": "x.py:1"}]}}
     answer_a = {"comparison_status": "compared", "comparison_id": "sha256:a", "rows": [
         {"change": "added", "before": None, "after": side},
-        {"change": "changed", "before": hop, "after": hop},
+        {"change": "changed", "before": hop, "after": hop,
+         "caveats": [{"side": "head", "reason": "the constructor identity is not established: x", "at": "x.py:1"}]},
     ]}
     answer_b = {"comparison_status": "partial", "comparison_id": "sha256:b", "rows": []}
     _write_run(
@@ -291,6 +292,8 @@ def test_the_counts_are_mechanical_and_the_levels_are_only_joined(tmp_path: Path
     assert totals["status"] == {"compared": 1, "partial": 1, "refused": 1, "timeout": 1, "unavailable": 1}
     assert totals["members_with_rows"] == 1
     assert totals["rows"] == {"added": 1, "removed": 0, "changed": 1, "not_established": 0}
+    # How many rows that state their change carry a caveat (#1147).
+    assert totals["rows_with_caveats"] == 1
     assert totals["sides_with_calls"] == 1
     assert totals["sides_with_unresolved_hop"] == 2
     assert totals["stale_scores"] == ["b"]

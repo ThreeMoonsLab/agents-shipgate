@@ -7,6 +7,7 @@ every bound tool as REMOVED under ``compared``.
 """
 
 import pytest
+from application_doubts import candidate
 from test_application_diff import SDK, commit, run
 from test_application_diff import repo as repo
 
@@ -188,8 +189,11 @@ def test_import_bound_agent_name_is_not_a_removal(repo, spelling):
         (r["agent"], r["tool"], r["change"], r["candidate_change"]) for r in result["rows"]
     ] == [
         ("agent", "lookup", "not_established", "removed"),
-        ("assistant", "lookup", "not_established", "added"),
+        # The factory's agent, read in full, states its tool with the
+        # constructor doubt as a caveat (#1147, D1).
+        ("assistant", "lookup", "added", None),
     ]
+    assert result["rows"][1]["caveats"]
     assert list(result["rows"][0]["uncertainty"]) == ["head"]
     assert result["rows"][1]["after"]["agent_source"] == "agent_factory.py"
     assert any("constructor identity is not established" in gap["reason"]
@@ -254,7 +258,7 @@ def test_handoff_reference_is_not_an_observed_construction(repo):
     assert [(r["agent"], r["tool"], r["change"]) for r in result["rows"]] == [
         ("worker", "execute", "not_established"),
     ]
-    assert result["rows"][-1]["candidate_change"] == "removed"
+    assert candidate(result["rows"][-1]) == "removed"
     # The bindings that read the same on both sides are no rows; their
     # agents' doubt is named once each (#1146).
     assert [(e["agent"], e["tools"]) for e in result["read_same"]] == [

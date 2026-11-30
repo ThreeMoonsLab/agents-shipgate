@@ -582,10 +582,10 @@ def test_each_scope_keeps_its_status_when_the_rows_are_not_printed(capsys):
 # development corpus (benchmark/application-q2/goldens.py regenerates them).
 GOLDEN = {
     "jpka_attest-3": 15,
-    # Re-rendered at #1146 from main's answer, which withholds every row: two
-    # agents with candidates, three whose bindings only read the same, and
-    # five shared causes (main's own rendering of that answer takes 22).
-    "Tiendat2703_MIS_TALENT-7": 21,
+    # Re-rendered at #1147: the two changes it read on Finance_Agent_Preflight
+    # are stated, with their review questions and one caveat cause; one
+    # candidate on Finance_Agent stays withheld.
+    "Tiendat2703_MIS_TALENT-7": 23,
     "VidulaWickramasinghe_O.R.I.O.N-126": 40,
 }
 
@@ -615,9 +615,10 @@ def test_the_corpus_goldens_render_from_their_inputs(slug, capsys):
 def test_the_goldens_answer_what_the_change_lets_each_agent_do():
     """Each golden's finding names the change the hand-scored ledger found (#908).
 
-    The goldens were re-rendered at #1146 from main's answers, which establish
-    no row (#963, #964): each change is a candidate, and a tool that reads the
-    same on both sides is no row but one statement on its agent.
+    The goldens were re-rendered at #1147: a change read on both sides is
+    stated with what was not proven as caveats, a change not read stays a
+    candidate, and a tool that reads the same on both sides is no row but one
+    statement on its agent.
     """
 
     findings = {}
@@ -629,11 +630,13 @@ def test_the_goldens_answer_what_the_change_lets_each_agent_do():
     attest_text = (GOLDENS / "jpka_attest-3.txt").read_text(encoding="utf-8")
     assert "  4 bindings read the same on both sides (append_evidence, get_adv_ground_truth, list_covered_firms, score_answer)" in attest_text
     [mis] = [line for line in findings["Tiendat2703_MIS_TALENT-7"] if line.startswith("Finance_Agent_Preflight ")]
-    assert "?+load_service_catalog" in mis and "?~load_and_validate" in mis
+    assert "+load_service_catalog" in mis and "~load_and_validate" in mis and "1 caveat below" in mis
+    [finance] = [line for line in findings["Tiendat2703_MIS_TALENT-7"] if line.startswith("Finance_Agent ")]
+    assert "?~load_and_validate" in finance
     mis_text = (GOLDENS / "Tiendat2703_MIS_TALENT-7.txt").read_text(encoding="utf-8")
-    assert "  ?+load_service_catalog (candidate, not established): reaches database read SELECT" in mis_text
+    assert "  +load_service_catalog: reaches database read SELECT" in mis_text
     orion = findings["VidulaWickramasinghe_O.R.I.O.N-126"][0]
-    assert "candidate changes" in orion and "not established" in orion
+    assert "16 changed" in orion and "not established" in orion
     # No golden lists a tool whose two sides read the same.
     for slug in GOLDEN:
         assert "binding details changed" not in (GOLDENS / f"{slug}.txt").read_text(encoding="utf-8")
@@ -646,7 +649,13 @@ def test_summary_counts_match_a_counter_of_rows():
         _row("a", "z", "changed", before=_binding("z"), after=_binding("z", sha="b" * 64)),
     ]
     summary = build_summary(_payload(rows))
-    assert summary["counts"] == {"total": 3, **Counter(r["change"] for r in rows), "not_established": 0}
+    assert summary["counts"] == {
+        "total": 3,
+        **Counter(r["change"] for r in rows),
+        "not_established": 0,
+        # No row states its change with caveats (#1147).
+        "with_caveats": 0,
+    }
 
 
 def test_the_docs_quote_lines_the_goldens_print():

@@ -43,6 +43,24 @@ permission. The [application quickstart](docs/quickstart.md#review-an-applicatio
 replays a real PR on the published 1.3.0 wheel. Use
 `pipx upgrade agents-shipgate` if your installation predates 1.2.0.
 
+<!-- application-observed-row-example:start -->
+A change it read on both sides is stated even when it could not prove that the
+rest of the program leaves it so: what it could not prove is a caveat, said once
+with its file and line, and the answer stays `partial`. On [Tiendat2703/MIS_TALENT#6](https://github.com/Tiendat2703/MIS_TALENT/pull/6),
+which adds a preflight agent, this source tree prints these lines, among others (its `Review:` questions are left out here; **not yet released**: the published `1.3.0` withholds both rows as `not_established` candidates):
+
+```text
+Findings: 1 changed agent, 2 rows (2 added; 2 of them stated with caveats); effect evidence 2 write (provisional: unknown effect).
+Finance_Agent_Preflight [partial]: +load_and_validate, +missing_data (reach: none established; not read beyond app/tools/FinanceAgent/tools.py:39; 1 caveat below)
+  +load_and_validate: no outbound call or library effect established; first unread: app/tools/FinanceAgent/tools.py:39 calls asyncio.to_thread, which is not read (and 80 more)
+  +missing_data: no outbound call or library effect established; first unread: app/tools/FinanceAgent/tools.py:39 calls asyncio.to_thread, which is not read (and 101 more)
+Caveats: 2 rows state their change as read; the rest of the program was not proven to leave them so (1 cause).
+  - the constructor identity is not established: the constructor caller census is not established: 'run_finance_preflight_agent' (app/Agent/financeAgent.py:139)'s module is used through computed access or as a value at app/api.py:32; 'run_finance_preflight_agent' (app/Agent/financeAgent.py:139)'s retained namespace is used through computed access or as a value at app/api.py:32 [2 rows, head]
+```
+
+A row whose list or tool was not read is still withheld as `not_established`.
+<!-- application-observed-row-example:end -->
+
 ## What did this PR change?
 
 Start with a pull request you already have that changes what a coding agent

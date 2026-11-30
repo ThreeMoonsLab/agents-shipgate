@@ -16,6 +16,7 @@ import sys
 import time
 
 import pytest
+from application_doubts import candidate, doubted, doubted_rows
 from test_application_diff import commit, run
 from test_application_diff import repo as repo
 from typer.testing import CliRunner
@@ -34,9 +35,9 @@ def _rows(result):
 def _constructor_candidate(result, agent, tool, direction, *, repo, source, reason=None):
     """Preserve readable interface identity without granting constructor wiring."""
     assert result["comparison_status"] == "partial"
-    assert all(row["change"] == "not_established" for row in result["rows"])
+    assert all(doubted(row) for row in result["rows"])
     row, = [item for item in result["rows"] if item["agent"] == agent and item["tool"] == tool]
-    assert row["candidate_change"] == direction
+    assert candidate(row) == direction
     observed = row["before"] if direction == "removed" else row["after"]
     assert observed is not None and observed["definition"]["source"] == source
     tree = ast.parse((repo / source).read_text())
@@ -86,7 +87,7 @@ def test_sdk_two_definitions_under_one_name_bind_neither(repo):
     head = commit(repo, {"agent.py": agent.replace("TOOLS", "[billing.lookup, support.lookup]")})
     result = run(repo, base, head)
     assert result["comparison_status"] == "partial"
-    assert _rows(result) == [("agent", "lookup", "not_established")]
+    assert doubted_rows(result) == [("agent", "lookup")]
     assert any(
         "binds two different functions named 'lookup'" in gap["reason"]
         for gap in result["head"]["coverage_gaps"]
@@ -106,7 +107,7 @@ def test_sdk_local_and_imported_same_name_bind_neither(repo):
     head = commit(repo, {"agent.py": agent.replace("TOOLS", "[lookup, other.lookup]")})
     result = run(repo, base, head)
     assert result["comparison_status"] == "partial"
-    assert [change for *_, change in _rows(result)] == ["not_established"]
+    assert [doubted(row) for row in result["rows"]] == [True]
 
 
 @pytest.mark.parametrize("framework", ["sdk", "adk"])
@@ -206,7 +207,7 @@ def test_shared_wrapper_gap_covers_every_agent_that_lists_it(repo):
     result = run(repo, base, head)
     # alpha's lookup is gone, but alpha now lists a tool the reader could not
     # follow: the removal is not established, never a definite REMOVED.
-    assert _rows(result) == [("alpha", "lookup", "not_established")]
+    assert doubted_rows(result) == [("alpha", "lookup")]
     assert {gap["agent"] for gap in result["head"]["coverage_gaps"]} == {"alpha", "beta"}
 
 
@@ -228,7 +229,7 @@ def test_adk_duplicate_name_binds_neither_whatever_the_order(repo, order):
     head = commit(repo, {"agent.py": agent.replace("TOOLS", order)})
     result = run(repo, base, head)
     assert result["comparison_status"] == "partial"
-    assert _rows(result) == [("app", "lookup", "not_established")]
+    assert doubted_rows(result) == [("app", "lookup")]
 
 
 def test_scan_counts_one_definition_once_across_sources(tmp_path):
@@ -343,7 +344,7 @@ def test_nonlocal_follows_the_outer_function_binding(repo):
     result = run(repo, base, head)
     _constructor_candidate(result, "agent", "lookup", "changed", repo=repo, source="support.py",
                            reason="'inner' (agent.py:8) is decorated, nested, or rebound")
-    assert _rows(result) == [("agent", "lookup", "not_established")]
+    assert doubted_rows(result) == [("agent", "lookup")]
 
 
 @pytest.mark.parametrize(
@@ -865,7 +866,7 @@ def test_a_guess_that_binds_a_listed_name_still_leaves_a_gap(repo):
     head = commit(repo, {"agent.py": source.replace("TOOLS", "[other, lookup]")})
     result = run(repo, base, head)
     assert result["comparison_status"] == "partial"
-    assert all(row["change"] == "not_established" for row in result["rows"])
+    assert all(doubted(row) for row in result["rows"])
 
 
 @pytest.mark.parametrize("direction", ["added", "removed"])
@@ -885,8 +886,7 @@ def test_an_import_fallback_does_not_hide_the_agents_other_changes(repo, directi
     _constructor_candidate(result, "app", "delete_customer_account", direction, repo=repo, source="agent.py")
     _constructor_candidate(result, "app", "search", "changed", repo=repo, source="agent.py",
                            reason="'search' is bound more than once")
-    assert _rows(result) == [("app", "delete_customer_account", "not_established"),
-                             ("app", "search", "not_established")]
+    assert doubted_rows(result) == [("app", "delete_customer_account"), ("app", "search")]
 
 
 @pytest.mark.parametrize(
@@ -934,7 +934,7 @@ def test_sdk_list_passed_to_a_helper_is_dynamic_only_when_it_can_change(repo, he
             assert limited["comparison_status"] == "partial"
             row, = [row for row in limited["rows"] if row["agent"] == clone]
             assert row["change"] == "not_established"
-            assert row["candidate_change"] == "changed"
+            assert candidate(row) == "changed"
             for side in ("base", "head"):
                 assert row["uncertainty"][side]
                 assert any(gap.get("agent") == clone
@@ -944,7 +944,7 @@ def test_sdk_list_passed_to_a_helper_is_dynamic_only_when_it_can_change(repo, he
         # These consumers can retain a callable's constructor namespace even
         # when the old membership-only proof regarded them as reads.
         assert result["comparison_status"] == "partial"
-        assert all(row["change"] == "not_established" for row in result["rows"])
+        assert all(doubted(row) for row in result["rows"])
         assert any(gap.get("agent") == "agent" and "dynamic tools expression" in gap["reason"]
                    for gap in result["head"]["coverage_gaps"])
         assert any("constructor identity is not established" in gap["reason"]
@@ -1181,7 +1181,7 @@ def test_an_import_above_the_scope_keeps_a_binding_named_not_established(
     )
     result = run(repo, base, head, "--scope", "svc/app")
     assert result["comparison_status"] == "partial"
-    assert _rows(result) == [("x", "lookup", "not_established")]
+    assert doubted_rows(result) == [("x", "lookup")]
     [gap] = [gap for gap in result["head"]["coverage_gaps"] if gap.get("tool") == "lookup"]
     assert "patches" in gap["reason"] and "from above the read scope" in gap["reason"]
 
@@ -1209,7 +1209,7 @@ def test_an_sdk_import_above_the_scope_keeps_a_binding_named_not_established(rep
     )
     result = run(repo, base, head, "--scope", "svc/app")
     assert result["comparison_status"] == "partial"
-    assert _rows(result) == [("agent", "lookup", "not_established")]
+    assert doubted_rows(result) == [("agent", "lookup")]
     [gap] = [gap for gap in result["head"]["coverage_gaps"] if gap.get("tool") == "lookup"]
     assert "above the read scope" in gap["reason"]
 
@@ -1282,7 +1282,7 @@ def test_a_patch_the_chain_runs_first_is_a_named_stop(repo, changed, where):
     head = commit(repo, changed)
     result = run(repo, base, head)
     assert result["comparison_status"] == "partial"
-    assert all(row["change"] == "not_established" for row in result["rows"])
+    assert all(doubted(row) for row in result["rows"])
     assert any(
         where in gap["reason"] for gap in result["head"]["coverage_gaps"]
     ), result["head"]["coverage_gaps"]
@@ -1369,7 +1369,7 @@ def test_a_caveat_survives_a_wrapper_the_module_builds(repo):
     )
     result = run(repo, base, head, "--scope", "svc/app")
     assert result["comparison_status"] == "partial"
-    assert _rows(result) == [("x", "approve", "not_established")]
+    assert doubted_rows(result) == [("x", "approve")]
 
 
 def test_an_absolute_import_of_code_above_the_scope_is_a_caveat(repo):
@@ -1380,7 +1380,7 @@ def test_an_absolute_import_of_code_above_the_scope_is_a_caveat(repo):
     head = commit(repo, {"svc/app/agent.py": AGENT_LOOKUP})
     result = run(repo, base, head, "--scope", "svc/app")
     assert result["comparison_status"] == "partial"
-    assert _rows(result) == [("x", "lookup", "not_established")]
+    assert doubted_rows(result) == [("x", "lookup")]
     [gap] = [gap for gap in result["head"]["coverage_gaps"] if gap.get("tool") == "lookup"]
     assert "'svc.patches', which the repository holds outside the read scope" in gap["reason"]
 
@@ -1421,7 +1421,7 @@ def test_holes_in_the_patch_exemptions_are_named_stops(repo, changed, where):
     head = commit(repo, {"agent.py": agent, **changed})
     result = run(repo, base, head)
     assert result["comparison_status"] == "partial"
-    assert all(row["change"] == "not_established" for row in result["rows"])
+    assert all(doubted(row) for row in result["rows"])
     assert any(where in gap["reason"] for gap in result["head"]["coverage_gaps"])
 
 
@@ -1504,7 +1504,7 @@ def test_a_missing_relative_module_run_first_is_a_caveat(repo):
     )
     result = run(repo, base, head)
     assert result["comparison_status"] == "partial"
-    assert _rows(result) == [("x", "lookup", "not_established")]
+    assert doubted_rows(result) == [("x", "lookup")]
 
 
 LAZY_AGENT = (
@@ -1597,7 +1597,7 @@ def test_a_package_hook_is_established_only_when_it_returns_the_submodule(repo, 
         assert _rows(result) == [("x", "remember", "added")]
     else:
         assert result["comparison_status"] == "partial"
-        assert _rows(result) == [("x", "remember", "not_established")]
+        assert doubted_rows(result) == [("x", "remember")]
         assert any("__getattr__" in gap["reason"] for gap in result["head"]["coverage_gaps"])
 
 
@@ -1626,7 +1626,7 @@ def test_a_sibling_package_outside_the_scope_is_a_caveat(repo):
     head = commit(repo, {"svc/app/agent.py": AGENT_LOOKUP})
     result = run(repo, base, head, "--scope", "svc/app")
     assert result["comparison_status"] == "partial"
-    assert _rows(result) == [("x", "lookup", "not_established")]
+    assert doubted_rows(result) == [("x", "lookup")]
     [gap] = [gap for gap in result["head"]["coverage_gaps"] if gap.get("tool") == "lookup"]
     assert "'common.patches', which the repository holds outside the read scope" in gap["reason"]
 
@@ -1747,7 +1747,7 @@ def test_a_sibling_package_under_an_inner_root_is_a_caveat(repo, root):
     head = commit(repo, {f"{root}/app/agent.py": AGENT_LOOKUP})
     result = run(repo, base, head, "--scope", f"{root}/app")
     assert result["comparison_status"] == "partial"
-    assert _rows(result) == [("x", "lookup", "not_established")]
+    assert doubted_rows(result) == [("x", "lookup")]
 
 
 def test_a_linked_top_level_package_is_a_caveat(repo):
@@ -1770,7 +1770,7 @@ def test_a_linked_top_level_package_is_a_caveat(repo):
     head = commit(repo, {"svc/app/agent.py": AGENT_LOOKUP})
     result = run(repo, base, head, "--scope", "svc/app")
     assert result["comparison_status"] == "partial"
-    assert _rows(result) == [("x", "lookup", "not_established")]
+    assert doubted_rows(result) == [("x", "lookup")]
 
 
 def test_an_exported_tree_outside_a_checkout_still_names_the_import(tmp_path):
@@ -1827,7 +1827,7 @@ def test_a_package_that_can_subvert_what_an_import_returns_is_never_established(
     head = commit(repo, {"agent.py": LAZY_AGENT})
     result = run(repo, base, head)
     assert result["comparison_status"] == "partial"
-    assert all(row["change"] == "not_established" for row in result["rows"])
+    assert all(doubted(row) for row in result["rows"])
 
 
 # ---------------------------------------------------------------------------
@@ -1898,7 +1898,7 @@ def test_a_sys_modules_store_is_read_by_what_it_can_name(repo, store, outcome):
         _constructor_candidate(result, "x", "lookup", "added", repo=repo, source="svc/app/tools.py",
                                reason="loader.py:3 changes or retains sys; import search identity is unread")
     elif outcome == "not_established":
-        assert _rows(result) == [("x", "lookup", "not_established")]
+        assert doubted_rows(result) == [("x", "lookup")]
         assert any("computed name" in gap["reason"] for gap in result["head"]["coverage_gaps"])
     else:
         assert result["comparison_status"] == "partial"
@@ -1921,7 +1921,7 @@ def test_a_hook_replaced_through_globals_update_is_not_trusted(repo):
     head = commit(repo, {"agent.py": LAZY_AGENT})
     result = run(repo, base, head)
     assert result["comparison_status"] == "partial"
-    assert _rows(result) == [("x", "remember", "not_established")]
+    assert doubted_rows(result) == [("x", "remember")]
 
 
 # ---------------------------------------------------------------------------
@@ -1936,7 +1936,7 @@ def test_a_stray_package_marker_on_an_import_root_still_names_the_sibling(repo):
     head = commit(repo, {"backend/app/agent.py": AGENT_LOOKUP})
     result = run(repo, base, head, "--scope", "backend/app")
     assert result["comparison_status"] == "partial"
-    assert _rows(result) == [("x", "lookup", "not_established")]
+    assert doubted_rows(result) == [("x", "lookup")]
 
 
 def test_a_package_above_the_scope_that_patches_is_read(repo):
@@ -2010,7 +2010,7 @@ def test_the_module_table_and_namespace_are_read_by_allow_list(repo, package, ou
         _constructor_candidate(result, "x", "remember", "added", repo=repo, source="pkg/memory.py",
                                reason=reason)
     elif outcome == "not_established":
-        assert _rows(result) == [("x", "remember", "not_established")]
+        assert doubted_rows(result) == [("x", "remember")]
     else:
         assert result["comparison_status"] == "partial"
         assert not any(row["change"] == "added" for row in result["rows"])
@@ -2146,7 +2146,7 @@ def test_an_above_scope_version_import_requires_readable_constructor_ownership(r
     else:
         assert result["comparison_status"] == "partial"
         assert result["head"]["coverage_gaps"]
-        assert all(row["change"] == "not_established" for row in result["rows"])
+        assert all(doubted(row) for row in result["rows"])
 
 
 @pytest.mark.parametrize(
@@ -2236,7 +2236,7 @@ def test_a_stdlib_named_module_on_a_plain_import_root_is_the_applications(repo):
     head = commit(repo, {"backend/app/agent.py": agent.format(tools="lookup")})
     result = run(repo, base, head, "--scope", "backend/app")
     assert result["comparison_status"] == "partial"
-    assert _rows(result) == [("x", "lookup", "not_established")]
+    assert doubted_rows(result) == [("x", "lookup")]
 
 
 @pytest.mark.parametrize(
@@ -2364,7 +2364,7 @@ def test_a_path_change_above_the_scope_is_a_caveat(repo):
     base = commit(repo, files)
     head = commit(repo, {"svc/app/agent.py": SCOPED_LOOKUP_AGENT.format(tools="lookup")})
     result = run(repo, base, head, "--scope", "svc/app")
-    assert _rows(result) == [("x", "lookup", "not_established")]
+    assert doubted_rows(result) == [("x", "lookup")]
 
 
 @pytest.mark.parametrize(
@@ -2381,7 +2381,7 @@ def test_a_namespace_declaration_above_the_scope_changes_nothing(repo, init):
     result = run(repo, base, head, "--scope", "svc/app")
     if "__import__" in init:
         assert result["comparison_status"] == "partial"
-        assert all(row["change"] == "not_established" for row in result["rows"])
+        assert all(doubted(row) for row in result["rows"])
         assert any("executable or reflective machinery" in gap["reason"] for gap in result["head"]["coverage_gaps"])
     else:
         assert result["comparison_status"] == "compared", result["head"]["coverage_gaps"]
@@ -2540,10 +2540,10 @@ def test_the_real_readers_still_read(repo, reader, established):
         # Library readers still lack retained-namespace proof. Readable
         # initializer members are candidates, never established bindings.
         assert result["comparison_status"] == "partial"
-        assert _rows(result) == [("agent", "execute", "not_established")]
+        assert doubted_rows(result) == [("agent", "execute")]
         _reads_the_same(result, "agent", "lookup")
         assert all(row["uncertainty"] for row in result["rows"])
-        assert next(row for row in result["rows"] if row["tool"] == "execute")["candidate_change"] == "added"
+        assert candidate(next(row for row in result["rows"] if row["tool"] == "execute")) == "added"
         assert any("dynamic tools expression" in gap["reason"] for gap in result["head"]["coverage_gaps"])
         assert any("constructor identity is not established" in gap["reason"]
                    for gap in result["head"]["coverage_gaps"])

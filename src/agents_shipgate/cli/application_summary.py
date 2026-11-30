@@ -49,6 +49,24 @@ FUNCTION_LIBRARIES = frozenset({"builtins", "subprocess", "os", "shutil", "async
 
 _QUOTED = re.compile(r"""(?<!\w)'[^']*'(?!\w)|(?<!\w)"[^"]*"(?!\w)|`[^`]*`""")
 _LOCATION = re.compile(r"[\w.\-/]+\.py(?::\d+)?")
+#: A reader's agent-level statement of a doubt it also attached to the
+#: agent's bindings: "OpenAI Agents SDK agent 'a' at app.py:3: its constructor
+#: identity is not established: …" is the bindings' "the constructor identity
+#: is not established: …".
+_AGENT_PREFIX = re.compile(
+    r"^(?:OpenAI Agents SDK agent '(?P<sdk>[^']*)' at [\w.\-/]+\.py:\d+|Google ADK agent '(?P<adk>[^']*)'): its "
+)
+
+
+def _as_binding_reason(reason: str) -> str:
+    return _AGENT_PREFIX.sub("the ", reason).rstrip(".")
+
+
+def _named_agent(reason: str) -> str | None:
+    """The agent a reader's agent-level statement names, or None."""
+
+    found = _AGENT_PREFIX.match(reason)
+    return None if found is None else found.group("sdk") if found.group("sdk") is not None else found.group("adk")
 
 
 def effect_phrase(effect: dict[str, Any]) -> str:
@@ -486,25 +504,33 @@ def _questions(agent: str, entries: list[dict[str, Any]]) -> list[dict[str, Any]
     return [{"question": text, "rows": rows} for text, rows in asked.items()]
 
 
-def _side_gaps(payload: dict[str, Any]) -> list[tuple[str, str | None, str]]:
-    """Every gap and limit a side names, as (side, agent, reason)."""
+def _side_gaps(payload: dict[str, Any]) -> list[tuple[str, str | None, str | None, str]]:
+    """Every gap and limit a side names, as (side, agent, source, reason)."""
 
-    out: list[tuple[str, str | None, str]] = []
+    out: list[tuple[str, str | None, str | None, str]] = []
     for side in ("base", "head"):
         data = payload.get(side) or {}
-        attributed: dict[str, str | None] = {}
+        attributed: dict[str, tuple[str | None, str | None]] = {}
         for gap in data.get("coverage_gaps") or []:
-            attributed.setdefault(gap["reason"], gap.get("agent"))
+            attributed.setdefault(gap["reason"], (gap.get("agent"), gap.get("source")))
         for reason in data.get("limits") or []:
-            agent = attributed.get(reason)
+            agent, source = attributed.get(reason, (None, None))
             if agent is None:
                 # A multi-scope answer prefixes a limit with its scope.
-                agent = next(
+                agent, source = next(
                     (owner for known, owner in attributed.items() if reason.endswith(": " + known)),
-                    None,
+                    (None, None),
                 )
-            out.append((side, agent, reason))
+            out.append((side, agent, source, reason))
     return out
+
+
+def _same_source(source: str | None, sources: set[str]) -> bool:
+    """Whether a gap's source is one of a row's agent sources, however either is prefixed."""
+
+    return source is None or any(
+        known == source or known.endswith("/" + source) or source.endswith("/" + known) for known in sources
+    )
 
 
 def _first_named(reasons: list[str]) -> str:
@@ -532,6 +558,92 @@ def _read_same(entry: dict[str, Any]) -> dict[str, Any]:
         "first": first,
         "at": _place(first),
     }
+
+
+def _caveat_pattern(reason: str) -> str:
+    """A caveat's cause: a reader's agent-level spelling of a binding's doubt is the same cause."""
+
+    return pattern_of(_as_binding_reason(reason))
+
+
+def _caveat_causes(rows: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], dict[str, int]]:
+    """Caveats on rows that state their change, one entry per cause (#1147).
+
+    Like ``causes``, with the place its example names; and each cause's
+    position, by pattern.
+    """
+
+    noted: dict[str, dict[str, Any]] = {}
+    for index, row in enumerate(rows):
+        for caveat in sorted(row.get("caveats") or [], key=lambda item: (item["side"], item["reason"])):
+            cause = noted.setdefault(
+                _caveat_pattern(caveat["reason"]),
+                {"example": caveat["reason"], "at": caveat["at"], "reasons": set(), "rows": set(), "sides": set(), "agents": []},
+            )
+            cause["reasons"].add(caveat["reason"])
+            cause["rows"].add(index)
+            cause["sides"].add(caveat["side"])
+            if row["agent"] not in cause["agents"]:
+                cause["agents"].append(row["agent"])
+    caveat_position = {pattern: index for index, pattern in enumerate(noted)}
+    caveats = [
+        {
+            "pattern": pattern,
+            "example": cause["example"],
+            "at": cause["at"],
+            "reasons": len(cause["reasons"]),
+            "rows": sorted(cause["rows"]),
+            "sides": sorted(cause["sides"]),
+            "agents": cause["agents"],
+        }
+        for pattern, cause in noted.items()
+    ]
+    return caveats, caveat_position
+
+
+def _untied_gaps(
+    payload: dict[str, Any], rows: list[dict[str, Any]], same: dict[tuple[str, str], dict[str, Any]]
+) -> dict[str | None, list[tuple[str, str]]]:
+    """Each agent's ``(side, reason)`` limits that nothing else in the output states."""
+
+    # Reasons already stated elsewhere in the output: by a row, by the
+    # statement about bindings that read the same, or as a scope limit under
+    # the scope line.
+    tied = {reason for row in rows for reasons in row["uncertainty"].values() for reason in reasons}
+    tied |= {caveat["reason"] for row in rows for caveat in row.get("caveats") or []}
+    tied |= {reason for entry in same.values() for reasons in entry["uncertainty"].values() for reason in reasons}
+    tied |= set((payload.get("scope_selection") or {}).get("limits") or [])
+    # The agent's own statement of a doubt its bindings carry is said by them
+    # (#1147: a caveat is stated once per cause): the same agent's, in the
+    # same source, never another agent's identically worded doubt.
+    owned: dict[tuple[str, str], set[str]] = {}
+    for row in rows:
+        for reason in [*(r for reasons in row["uncertainty"].values() for r in reasons),
+                       *(caveat["reason"] for caveat in row.get("caveats") or [])]:
+            owned.setdefault((row["agent"], _as_binding_reason(reason)), set()).add(row["agent_source"])
+    for entry in same.values():
+        for reason in (r for reasons in entry["uncertainty"].values() for r in reasons):
+            owned.setdefault((entry["agent"], _as_binding_reason(reason)), set()).add(entry["agent_source"])
+    by_agent: dict[str | None, list[tuple[str, str]]] = {}
+    for side, agent, source, reason in _side_gaps(payload):
+        # A limit recorded for no agent still names its agent in its text.
+        owner = agent if agent is not None else _named_agent(reason)
+        sources = owned.get((owner, _as_binding_reason(reason))) if owner is not None else None
+        if reason not in tied and not (sources is not None and _same_source(source, sources)):
+            by_agent.setdefault(agent, []).append((side, reason))
+    return by_agent
+
+
+def _entry_caveats(
+    entries: list[dict[str, Any]], rows: list[dict[str, Any]], caveat_position: dict[str, int]
+) -> list[int]:
+    """Set each tool entry's ``caveats`` (positions in ``summary.caveats``); the finding's, sorted."""
+
+    for entry in entries:
+        entry["caveats"] = sorted(
+            {caveat_position[_caveat_pattern(caveat["reason"])] for caveat in rows[entry["row"]].get("caveats") or []}
+        )
+    return sorted({cause for entry in entries for cause in entry["caveats"]})
 
 
 def build_summary(payload: dict[str, Any]) -> dict[str, Any]:
@@ -572,20 +684,12 @@ def build_summary(payload: dict[str, Any]) -> dict[str, Any]:
         for pattern in patterns
     ]
 
+    caveats, caveat_position = _caveat_causes(rows)
+
     # Bindings that read the same on both sides, which are not rows, by agent:
     # their doubt is stated once, on the agent (#1146).
     same = {(entry["agent_source"], entry["agent"]): entry for entry in payload.get("read_same") or []}
-
-    # Reasons already stated elsewhere in the output: by a row, by the
-    # statement about bindings that read the same, or as a scope limit under
-    # the scope line.
-    tied = {reason for row in rows for reasons in row["uncertainty"].values() for reason in reasons}
-    tied |= {reason for entry in same.values() for reasons in entry["uncertainty"].values() for reason in reasons}
-    tied |= set((payload.get("scope_selection") or {}).get("limits") or [])
-    by_agent: dict[str | None, list[tuple[str, str]]] = {}
-    for side, agent, reason in _side_gaps(payload):
-        if reason not in tied:
-            by_agent.setdefault(agent, []).append((side, reason))
+    by_agent = _untied_gaps(payload, rows, same)
 
     findings: list[dict[str, Any]] = []
     claimed: set[str | None] = set()
@@ -623,10 +727,12 @@ def build_summary(payload: dict[str, Any]) -> dict[str, Any]:
                 first = {"kind": "reach", "text": f"{hop['at']} {hop['why']}", "row": hopped["row"]}
         if first is not None:
             first["at"] = _place(first["text"])
+        noted_here = _entry_caveats(entries, rows, caveat_position)
         finding: dict[str, Any] = {
             "agent": name,
             "agent_source": observed.get("agent_source", source),
-            "status": "partial" if first is not None else "compared",
+            # A stated row with caveats is not a complete answer either (#1147).
+            "status": "partial" if first is not None or noted_here else "compared",
             "rows": idxs,
             "counts": {kind: counts.get(kind, 0) for kind in _KINDS},
             "first_unresolved": first,
@@ -635,6 +741,7 @@ def build_summary(payload: dict[str, Any]) -> dict[str, Any]:
             "unchanged_capabilities": _capability_words(entries, frozenset({"reaches_same"})),
             "tools": entries,
             "causes": own,
+            "caveats": noted_here,
             "questions": _questions(name, entries),
         }
         if limits:
@@ -646,6 +753,9 @@ def build_summary(payload: dict[str, Any]) -> dict[str, Any]:
         if read_same is not None:
             finding["read_same"] = read_same
         findings.append(finding)
+    # The findings that state a change lead; those whose every row is withheld
+    # follow, in row order within each (#1147).
+    findings.sort(key=lambda finding: not _states_a_change(finding))
 
     effects = Counter(
         (entry["effect"]["effect"], entry["effect"]["status"])
@@ -655,10 +765,16 @@ def build_summary(payload: dict[str, Any]) -> dict[str, Any]:
     )
     unestablished = sum(1 for row in rows if row["change"] == "not_established")
     summary: dict[str, Any] = {
-        "counts": {"total": len(rows), **{kind: sum(1 for r in rows if r["change"] == kind) for kind in _KINDS}},
+        "counts": {
+            "total": len(rows),
+            **{kind: sum(1 for r in rows if r["change"] == kind) for kind in _KINDS},
+            # Rows that state their change and carry caveats (#1147).
+            "with_caveats": sum(1 for row in rows if row.get("caveats")),
+        },
         "findings": findings,
         "effects": [{"effect": e, "status": s, "count": n} for (e, s), n in effects.items()],
         "causes": causes,
+        "caveats": caveats,
         "not_read": [
             {
                 "agent": agent,
@@ -684,6 +800,12 @@ def build_summary(payload: dict[str, Any]) -> dict[str, Any]:
             f"change{'s' if unestablished != 1 else ''} as {'a change' if unestablished == 1 else 'changes'}."
         )
     return summary
+
+
+def _states_a_change(finding: dict[str, Any]) -> bool:
+    """Whether any of the finding's rows states its change, with or without caveats."""
+
+    return any(entry["change"] != "not_established" for entry in finding["tools"])
 
 
 def _plural(count: int, noun: str) -> str:
@@ -770,6 +892,20 @@ def _read_same_line(agent: str, item: dict[str, Any]) -> str:
     )
 
 
+def _doubt_notes(finding: dict[str, Any]) -> list[str]:
+    """What a finding's first line says it did not read, and how many caveats follow (#1147)."""
+
+    notes: list[str] = []
+    first = finding["first_unresolved"]
+    if first is not None:
+        notes.append(f"not read beyond {first['at']}" if first["at"] else f"not read: {first['text']}")
+    noted = finding.get("caveats") or []
+    if noted:
+        # Each caveat is stated once, under ``Caveats:``; the finding counts them.
+        notes.append(f"{_plural(len(noted), 'caveat')} below")
+    return notes
+
+
 def finding_lines(finding: dict[str, Any], *, qualify: bool = False, full: bool = True) -> list[str]:
     """One finding as text; the first line stands alone."""
 
@@ -829,9 +965,7 @@ def finding_lines(finding: dict[str, Any], *, qualify: bool = False, full: bool 
                 )
     if large_finding and established and candidates:
         notes.append("candidate details in --json summary.findings")
-    first = finding["first_unresolved"]
-    if first is not None:
-        notes.append(f"not read beyond {first['at']}" if first["at"] else f"not read: {first['text']}")
+    notes.extend(_doubt_notes(finding))
     lines = [f"{name} [{finding['status']}]: {what}" + (f" ({'; '.join(notes)})" if notes else "")]
     if not full:
         return lines
@@ -890,13 +1024,65 @@ def finding_lines(finding: dict[str, Any], *, qualify: bool = False, full: bool 
     return lines
 
 
+def _caveat_lines(summary: dict[str, Any]) -> list[str]:
+    """Each caveat on a stated row, once per cause (#1147)."""
+
+    caveats = summary.get("caveats") or []
+    if not caveats:
+        return []
+    rows = summary["counts"].get("with_caveats", 0)
+    lines = [
+        f"Caveats: {_plural(rows, 'row')} state{'s' if rows == 1 else ''} {'its' if rows == 1 else 'their'} "
+        f"change as read; the rest of the program was not proven to leave "
+        f"{'it' if rows == 1 else 'them'} so ({_plural(len(caveats), 'cause')})."
+    ]
+    for cause in caveats[:MAX_CAUSE_LINES]:
+        extra = []
+        if cause["reasons"] > 1:
+            extra.append(f"{cause['reasons'] - 1} similar")
+        extra.append(f"{_plural(len(cause['rows']), 'row')}, {'/'.join(cause['sides'])}")
+        lines.append(f"  - {cause['example']} [{'; '.join(extra)}]")
+    if len(caveats) > MAX_CAUSE_LINES:
+        lines.append(f"  - and {len(caveats) - MAX_CAUSE_LINES} more causes (see --json summary.caveats)")
+    return lines
+
+
+def _kinds_text(total: dict[str, int]) -> str:
+    """The row counts by change, and how many of them carry caveats (#1147)."""
+
+    kinds = ", ".join(f"{total[kind]} {kind.replace('_', ' ')}" for kind in _KINDS if total[kind])
+    if total.get("with_caveats"):
+        kinds += f"; {total['with_caveats']} of them stated with caveats"
+    return kinds
+
+
+def _findings_text(summary: dict[str, Any], names: Counter[str]) -> list[str]:
+    """Every finding, with each caveat once between the stated and the withheld ones (#1147).
+
+    What the change is leads, then each caveat on it once, then what was
+    withheld. Findings arrive stated-first.
+    """
+
+    lines: list[str] = []
+    stated = sum(1 for finding in summary["findings"] if _states_a_change(finding))
+    for position, finding in enumerate(summary["findings"]):
+        if position == stated:
+            lines.extend(_caveat_lines(summary))
+        lines.extend(
+            finding_lines(finding, qualify=names[finding["agent"]] > 1, full=position < MAX_FINDINGS_FULL)
+        )
+    if stated == len(summary["findings"]):
+        lines.extend(_caveat_lines(summary))
+    return lines
+
+
 def summary_lines(summary: dict[str, Any]) -> list[str]:
     """The text a reviewer reads first, from the ``summary`` block alone."""
 
     total = summary["counts"]
     lines: list[str] = []
     if total["total"]:
-        kinds = ", ".join(f"{total[kind]} {kind.replace('_', ' ')}" for kind in _KINDS if total[kind])
+        kinds = _kinds_text(total)
         effects = _effects_line(summary["effects"])
         lines.append(
             f"Findings: {_plural(len(summary['findings']), 'changed agent')}, {_plural(total['total'], 'row')} ({kinds})"
@@ -906,10 +1092,7 @@ def summary_lines(summary: dict[str, Any]) -> list[str]:
     unclaimed = summary.get("read_same") or []
     # One agent name built in two files is qualified wherever it is printed.
     names = Counter([f["agent"] for f in summary["findings"]] + [item["agent"] for item in unclaimed])
-    for position, finding in enumerate(summary["findings"]):
-        lines.extend(
-            finding_lines(finding, qualify=names[finding["agent"]] > 1, full=position < MAX_FINDINGS_FULL)
-        )
+    lines.extend(_findings_text(summary, names))
     if len(summary["findings"]) > MAX_FINDINGS_FULL:
         more = len(summary["findings"]) - MAX_FINDINGS_FULL
         lines.append(f"{_plural(more, 'more agent')}: tool lines and questions are in --json summary.findings.")
