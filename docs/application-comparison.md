@@ -384,24 +384,31 @@ as a value), or by one it computes, unless what it loads is discarded or only
 read for attributes that are no builder's name and no module's on the way to
 one (`pydoc.locate` too); spells, in any string but a docstring, a module that
 binds a builder or one on the way to it, whatever reads the string
-(`"svc.builders"`, `"svc.builders:build"`, `"svc/builders.py"`, a piece whose
-rest is computed such as `f"svc.builders.{name}"` or `"svc." + rest`, or
-`".build"` appended to a module named elsewhere; not `"svc.builders.read_record"`
-or `"svc.default_agent:app"`, which leave the module for a name that is no
-builder, and a lone word only when it is the whole string); follows any value
-to a builder through its module's name (`x.builders.build`); reads its own
+(`"svc.builders"`, `"svc.builders:build"`, `"builders.build"`,
+`"svc/builders.py"`, `"mypkg.svc.builders"`); builds such a name at run time
+from a piece that is only a package's or module's spelling and the separator
+the computed rest follows (`f"svc.{name}"`, `"builders." + rest`, an f-string
+with no spaces in its text, a `+` or `%` operand, a `.format` receiver) or
+from `".build"` appended to a module named elsewhere; follows any value to a
+builder through its module's name (`x.builders.build`); reads its own
 namespace while it binds a builder (`globals()`, `sys.modules[__name__]`); or
 may run code from a string (`exec`, `eval`, unless given a literal that spells
 none of these), reads a frame's or a function's globals, or reaches every live
 object (`gc`). An import is matched to repository files by path suffix, and
 also when a file's whole path ends the import (`mypkg.svc.builders` is
 `svc/builders.py`, a package installed under another prefix), so a coincidence
-errs toward a caller; only an import or attribute chain that provably names
-something else is set aside. The same search reads every TOML, CFG, INI and
-YAML file outside the scope for such a spelling (an entry point,
-`records = "svc.builders:build"`), and every notebook's code cells as Python,
-magics and shell lines aside; a notebook whose code does not parse and spells
-what reaches a builder is a caller too.
+errs toward a caller; only an import, an attribute chain or a spelling that
+provably names something else is set aside: `"svc.builders.read_record"` and
+`"svc.default_agent:app"` leave the module for a name that is no builder, and
+a lone word (`"chippi"`, a sentence ending `the agent.`) or a message
+(`f"backend.{key} is required"`) is no module's name. The same search reads
+every TOML, CFG, INI and YAML file outside the scope for a dotted or colon
+spelling (an entry point, `records = "svc.builders:build"`; a path in a
+workflow's filter runs nothing), and every notebook's code cells as IPython
+runs them: magics and shell lines (and their `\` continuations) are no
+statement, a non-Python cell magic (`%%bash`) is skipped, and top-level
+`await` parses. A notebook cell that still does not parse is a caller when it
+spells a builder's name or a module on the way to one.
 
 One found is a caller census the comparison did not establish: every row of
 the agent states its change with it as a caveat, which names the first such

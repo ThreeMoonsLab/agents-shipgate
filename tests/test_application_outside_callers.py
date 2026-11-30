@@ -233,7 +233,17 @@ ROUTES = {
         "main.py:3",
     ),
     "exec": ("exec(open('cmd.txt').read())\n", "main.py:1"),
-    "eval_of_a_literal_naming_it": ("agent = eval('__import__(\"svc.builders\")')\n", "main.py:1"),
+    "eval_of_a_literal_naming_it": ("agent = eval('__import__(\"builders\")')\n", "main.py:1"),
+    # A module's bare name is no spelling a string is read for (a lone word),
+    # but a loader handed it loads it.
+    "a_literal_import_by_the_module_s_own_name": (
+        "import importlib\n\nagent = importlib.import_module('builders').build([])\n",
+        "main.py:3",
+    ),
+    "a_sys_modules_lookup_by_the_module_s_own_name": (
+        "import sys\n\nagent = sys.modules['builders'].build([])\n",
+        "main.py:3",
+    ),
     "a_string_entry_point": (
         "from pkgutil import resolve_name\n\nfactory = resolve_name('svc.builders:build')\n",
         "main.py:3",
@@ -289,6 +299,10 @@ ROUTES = {
         "main.py:3",
     ),
     "a_remapped_module_import": ("import mypkg.svc.builders\n\nagent = mypkg.svc.builders.build([])\n", "main.py:3"),
+    "a_remapped_module_looked_up": (
+        "import mypkg.svc.builders\n\nagent = getattr(mypkg.svc.builders, 'build')([])\n",
+        "main.py:3",
+    ),
     "a_package_and_a_computed_rest": (
         "import sys\nfrom registry import load\n\nagent = load(f'svc.{sys.argv[1]}')([])\n",
         "main.py:4",
@@ -341,6 +355,7 @@ def test_a_config_file_that_names_no_builder_is_not_a_caller(repo):
     pyproject = (
         "[project]\nname = 'svc'\nversion = '0'\n[tool.setuptools]\npackages = ['svc', 'svc.config']\n"
         "[tool.app]\nserve = 'svc.default_agent:app'\nhome = 'https://example.com/svc/builders'\n"
+        "[tool.coverage.run]\ninclude = ['svc/builders.py']\n"
     )
     base = commit(repo, _base("sdk", **{"pyproject.toml": pyproject, "svc/config.py": "VALUE = 1\n"}))
     head = commit(repo, {"svc/default_agent.py": AFTER})

@@ -46,7 +46,6 @@ import ast
 import json
 import re
 import sys
-import warnings
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import PurePosixPath
@@ -1767,17 +1766,13 @@ def _notebook_cells(text: str) -> list[tuple[int, str]] | None:
 
 
 def _parse_cell(source: str, path: str) -> ast.Module | None:
-    """A notebook's code as Python, top-level ``await`` allowed as IPython runs it; None if it does not parse."""
+    """A notebook's code as Python; None if it does not parse. (The parser takes a
+    top-level ``await``, as IPython runs it: only compiling refuses one.)"""
 
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore")
-        try:
-            tree = compile(
-                source, path, "exec", flags=ast.PyCF_ONLY_AST | ast.PyCF_ALLOW_TOP_LEVEL_AWAIT, dont_inherit=True
-            )
-        except (SyntaxError, ValueError, RecursionError, MemoryError):
-            return None
-    return tree if isinstance(tree, ast.Module) else None
+    try:
+        return parse_python(source, filename=path)
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
+        return None
 
 
 def _join(stem: str, tail: str) -> str:
