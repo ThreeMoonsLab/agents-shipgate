@@ -223,7 +223,7 @@ decides, as it does for a reason no reader classified:
 | --- | --- | --- |
 | Not read | The list, the tool or the construction was not read: a dynamic tools expression, an unresolved tool, an ambiguous structural match, a wrapper with no resolvable function, no supported construction, more than one construction, a list changed in place or passed in as a parameter, an unreadable implementation, a changed agent identity, a tool object or a factory value read only in part. A reason that names what it did not read (`… Not read: …`: a tools list, MCP servers or sub-agents read in part) is this kind whatever its unread part says, unless all it names is a caller's returned agent handle. A reason the comparison does not recognise is this kind. | `not_established`, with `candidate_change` |
 | A caller might change the list | The list was read, but a caller's returned agent handle may change it, or another binding of the agent is incomplete. Whether these become caveats is not decided. | `not_established`, with `candidate_change` |
-| The rest of the program | The constructor's identity, its builder's callers (the caller census, a call outside the read scope included), the import search. | States its change, with these as `caveats` |
+| The rest of the program | The constructor's identity, its builder's callers (the caller census, a call in a file the comparison does not read included), the import search. | States its change, with these as `caveats` |
 
 A comparison with any caveat, as with any withheld candidate, is `partial`;
 `compared` keeps its meaning. The text leads with the findings that state a
@@ -362,11 +362,15 @@ is about the agent those calls build: each side of the row lists them in
 and its review questions name it (`Is it intended that records, as built by
 the call at svc/default_agent.py:3, no longer holds delete_record?`) (#1148).
 
-A call outside the read scope builds another agent of that name with lists
-the comparison never read. So when the scope is not the repository's root —
-derived from the change or chosen with `--scope` — the same whole-repository
-pass looks, in every Python file outside the scope, for code that may reach
-one of the builders the arguments pass through. Test code is not searched, by
+The comparison reads the `.py` files inside the read scope and no other
+file. A call anywhere else builds another agent of that name with lists the
+comparison never read. So at any scope — derived from the change, chosen
+with `--scope`, or the repository's root — the same whole-repository pass
+looks, in every product file the comparison does not read, for code that may
+reach one of the builders the arguments pass through: every Python file
+outside the scope, and, wherever it is, the root included, a script without
+an extension that runs Python, a notebook, and a TOML, CFG, INI or YAML file.
+Test code is not searched, by
 the path rule discovery uses: a file under a `test/` or `tests/` directory, or
 named `test_*.py`, `*_test.py`, `test.py`, `tests.py` or `conftest.py`, so
 `test/run.py` and `scripts/test_smoke.py` are not read but `tests_util.py`
@@ -402,16 +406,22 @@ object (`gc`). An import is matched to repository files by path suffix, and
 also when a file's path ends with what follows a leading package that is no
 top-level name of the repository (`mypkg.svc.builders` is `svc/builders.py`
 or `src/svc/builders.py`, a package installed under another prefix or from a
-source directory, `package_dir={"mypkg": "src"}`; a module bound or spelled
-as a value, not a builder's name imported from it, remaps only when two
-components follow the prefix, so `from agents import Agent` binds no
-repository directory named `Agent`), so a coincidence
-errs toward a caller; only an import, an attribute chain or a spelling that
+source directory, `package_dir={"mypkg": "src"}`; `from mypkg import builders
+as b` is `src/builders.py`, since that module binds a builder), so a
+coincidence errs toward a caller. A package above a builder's module matched
+on one component after such a prefix (`mypkg.svc` for `src/svc/`, or
+`agents.Agent` for a repository directory `app/Agent/`) may be either, so the
+name it binds is followed but not settled: it is a caller where an attribute
+or a lookup of it reaches a builder's module (`svc.builders`,
+`getattr(svc, "builders")`, `getattr(svc, name)`), never for being used
+itself (`Agent(name=…)`, `print(Agent)`), and no re-export carries it. A
+string remaps only on two components (`"x.builders"` is no module of the
+repository's). Otherwise only an import, an attribute chain or a spelling that
 provably names something else is set aside: `"svc.builders.read_record"` and
 `"svc.default_agent:app"` leave the module for a name that is no builder, and
 a lone word (`"chippi"`, a sentence ending `the agent.`) or a message
 (`f"backend.{key} is required"`) is no module's name. The same search reads
-every TOML, CFG, INI and YAML file outside the scope for a dotted or colon
+every TOML, CFG, INI and YAML file for a dotted or colon
 spelling (an entry point, `records = "svc.builders:build"`; a path in a
 workflow's filter runs nothing), and every notebook's code cells, in format 4
 (`cells[].source`) or 3 (`worksheets[].cells[].input`), as IPython runs them:
@@ -424,8 +434,10 @@ does not parse are each a caller when their text, read as Python reads names
 (NFKC), spells a builder's name or a module on the way to one (in a shell or
 magic line, a word joined to a hyphen is a package or an option, not a module:
 `!pip install openai-agents`); so is a notebook the search cannot read
-(invalid JSON, another format). A config or notebook file inside the scope is never
-searched, so one that cannot be read leaves only an outside search open.
+(invalid JSON, another format). These files, and scripts without an
+extension, are searched wherever they are, inside the scope and at the
+repository's root too, since no reader reads them; so one that cannot be read
+leaves every search open.
 
 One found is a caller census the comparison did not establish: every row of
 the agent states its change with it as a caveat, which names the first such
@@ -439,24 +451,27 @@ scope: svc (derived: svc: svc/default_agent.py is an agent file)
 records [partial]: -delete_record (…; 1 caveat below)
   Review: Is it intended that records, as built by the call at svc/default_agent.py:3, no longer holds delete_record?
 Caveats: 1 row states its change as read; the rest of the program was not proven to leave it so (1 cause).
-  - OpenAI Agents SDK agent 'records' at builders.py:14: its constructor caller census is not established: a call of its builder `build` (builders.py:13) outside the read scope builds another agent named 'records', which the comparison does not read: the repository's main.py:3 calls build. [1 row, base/head]
+  - OpenAI Agents SDK agent 'records' at builders.py:14: its constructor caller census is not established: a call of its builder `build` (builders.py:13) in a file the comparison does not read builds another agent named 'records': the repository's main.py:3 calls build. [1 row, base/head]
 ```
 
 A search that does
 not finish — over the bounds above, a file that does not parse or read,
-config and notebook files past their own bounds (20,000 files, 128 MB, 16 MB
-each), re-exports through more than 16 rounds, a builder's module the search
+config and notebook files past their own bounds (20,000 files, 128 MB), one
+of them over 16 MB or unreadable wherever it is, re-exports through more than 16 rounds, a builder's module the search
 did not read — is the same caveat, naming why. With no such call the row is
 established as before. Whenever the search runs, the answer's `assumptions`
-states what it cannot see (`Assumed: A builder whose parameters supply an
-agent's lists is assumed to have no caller outside the read scope but those
-named: …`): a call from code outside the repository or a submodule, from
-another kind of file (JSON, a shell script, a Dockerfile), or through a name
-built at run time from words none of which spells a builder's module or the
-end of one after a separator (`'.'.join(['svc', 'builders'])`). At
-the repository's root every call is read, nothing is assumed of them, and a
-builder called with different lists from more than one place stays a named
-limit.
+states what was read where and what it cannot see (`Assumed: A builder whose
+parameters supply an agent's lists is assumed to have no caller but those the
+comparison reads and those named. The comparison reads the .py files inside
+the read scope; every other Python file …`): a call from code outside the
+repository or a submodule, from another kind of file (JSON, a shell script, a
+Dockerfile), or through a name built at run time from words none of which
+spells a builder's module or the end of one after a separator
+(`'.'.join(['svc', 'builders'])`). At the repository's root the comparison
+reads every `.py` file, so a builder called with different lists from more
+than one of them stays a named limit; the search still runs there, for the
+scripts, notebooks and config files no reader reads, and the assumption is
+stated.
 
 ## A scope derived from the change
 

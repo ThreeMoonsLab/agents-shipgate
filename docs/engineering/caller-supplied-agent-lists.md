@@ -12,13 +12,15 @@ construction, the caller and the tool definition locations.
 ## One invocation per construction
 
 `BuilderCalls` finds direct callers in the read scope, including local imports
-and repository-local re-exports that the import resolver establishes. A caller
-outside the read scope is not one of them: each observation records the
+and repository-local re-exports that the import resolver establishes, in the
+`.py` files inside the read scope. A caller anywhere else (a Python file
+outside the scope, or a script without an extension, a notebook or a config
+file wherever it is) is not one of them: each observation records the
 builders its arguments pass through (`Invocation.builders`) and the calls that
 supplied them, and `diff --application` asks the whole-repository evidence
-search for any other route to those builders outside the scope, naming it as
-a caveat on the agent's rows (#1148; see `docs/application-comparison.md`,
-"A builder's other callers"). It binds
+search, at any scope, for any other route to those builders in the files the
+comparison does not read, naming it as a caveat on the agent's rows (#1148;
+see `docs/application-comparison.md`, "A builder's other callers"). It binds
 the complete Python call: positional-only and keyword-only arguments and
 defaults are supported; missing, duplicate, unknown, excess and unpacked
 arguments are limits. Variadic signatures, decorated builders and lambda
