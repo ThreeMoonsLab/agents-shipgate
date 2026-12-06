@@ -418,9 +418,11 @@ a cell under a cell magic other than `%%time`, `%%timeit`, `%%capture` or
 `%%prun` is not Python, and top-level `await` parses. What IPython runs that
 is not Python — each such line, each such cell (`%time build(…)`,
 `!python -c "…"`, `%%python3`, `%%writefile run.py`) — and a cell that still
-does not parse are each a caller when their text spells a builder's name or a
-module on the way to one; so is a notebook the search cannot read (invalid
-JSON, another format). A config or notebook file inside the scope is never
+does not parse are each a caller when their text, read as Python reads names
+(NFKC), spells a builder's name or a module on the way to one (in a shell or
+magic line, a word joined to a hyphen is a package or an option, not a module:
+`!pip install openai-agents`); so is a notebook the search cannot read
+(invalid JSON, another format). A config or notebook file inside the scope is never
 searched, so one that cannot be read leaves only an outside search open.
 
 One found is a caller census the comparison did not establish: every row of

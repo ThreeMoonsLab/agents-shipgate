@@ -442,6 +442,9 @@ def test_a_notebook_that_reaches_no_builder_is_not_a_caller(repo):
         "%%bash\necho hello",
         "import asyncio\nawait asyncio.sleep(0)",
         "pip install requests",
+        # A package or an option joined to a hyphen, and text that is not a
+        # name: not a module.
+        "!pip install svc-builders --no-build-isolation\n!echo 'café'",
     )
     base = commit(repo, _base("sdk", **{"demo.ipynb": notebook}))
     head = commit(repo, {"svc/default_agent.py": AFTER})
@@ -479,6 +482,10 @@ NOTEBOOK_ROUTES = {
             }
         ),
         "uses b.build (code cell 1, line 2)",
+    ),
+    "a_shell_line_spelled_as_python_reads_names": (
+        _notebook('!python -c "from ｓvc import builders as b; b.build([])"'),
+        "runs a magic or shell command that spells 'svc' (code cell 1, line 1)",
     ),
     "a_notebook_the_search_cannot_read": (
         '{"cells": {"0": {"cell_type": "code", "source": "from svc import builders as b"}}, "nbformat": 4}',

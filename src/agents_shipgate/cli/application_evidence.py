@@ -46,6 +46,7 @@ import ast
 import json
 import re
 import sys
+import unicodedata
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import PurePosixPath
@@ -2317,13 +2318,21 @@ class _CallerSearch:
             return None if word is None else (1, f"is a notebook the search cannot read, and spells {word!r}")
         return self._notebook_place(path, notebook, pattern)
 
-    def _spells(self, text: str) -> str | None:
-        """A builder's name or a module on the way to one that ``text`` spells, or None."""
+    def _spells(self, text: str, *, shell: bool = False) -> str | None:
+        """A builder's name or a module on the way to one that ``text`` spells, or None.
 
-        word = self.words(dynamic=False).search(text) or _STAR_IMPORT.search(text)
-        if word is not None:
-            return word.group(0)
-        return None if text.isascii() else "non-ASCII names"
+        Read as Python reads a name (NFKC). In a shell or magic line, a word
+        joined to a hyphen is a package or an option, not a module
+        (``!pip install openai-agents``).
+        """
+
+        text = unicodedata.normalize("NFKC", text)
+        for word in self.words(dynamic=False).finditer(text):
+            joined = text[word.start() - 1 : word.start()] == "-" or text[word.end() : word.end() + 1] == "-"
+            if not (shell and joined):
+                return word.group(0)
+        star = _STAR_IMPORT.search(text)
+        return None if star is None else star.group(0)
 
     def _notebook_place(self, path: str, notebook: _Notebook, pattern: re.Pattern[str]) -> tuple[int, str] | None:
         """Where a notebook's code cells may call a builder, read as one module.
@@ -2335,7 +2344,7 @@ class _CallerSearch:
         """
 
         for number, line, raw in notebook.opaque:
-            word = self._spells(raw)
+            word = self._spells(raw, shell=True)
             if word is not None:
                 return 1, f"runs a magic or shell command that spells {word!r} (code cell {number}, line {line})"
         read: list[tuple[int, str]] = []
