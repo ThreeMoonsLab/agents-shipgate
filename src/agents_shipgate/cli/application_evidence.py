@@ -488,14 +488,19 @@ class EvidenceIndex:
         return self._other_texts
 
     def outside_callers(self, builders: list[tuple[str, str]], scope: str) -> tuple[list[Interference], str | None]:
-        """Every place outside ``scope`` that may call one of ``builders``, and why the search did not finish.
+        """Every place outside what the comparison of ``scope`` reads that may call one of ``builders``,
+        and why the search did not finish.
 
         ``builders`` are ``(repository-relative module path, function name)``;
-        ``scope`` is the repository-relative directory the comparison read. A
-        place is code that may reach one of the builder functions by any route
-        the search cannot rule out (#1148): see :class:`_CallerSearch`. The
-        second value is None when every product file was searched; otherwise
-        the places found so far are no complete answer.
+        ``scope`` is the repository-relative directory the comparison read
+        (``""`` or ``"."`` for the root). The comparison reads only the ``.py``
+        files inside it (:func:`read_by_comparison`), so every other product
+        file is searched: a Python file outside it, and, wherever it is, a
+        script without an extension, a notebook or a config file. A place is
+        code that may reach one of the builder functions by any route the
+        search cannot rule out (#1148): see :class:`_CallerSearch`. The second
+        value is None when every such file was searched; otherwise the places
+        found so far are no complete answer.
         """
 
         if self.incomplete is not None:
@@ -1714,13 +1719,25 @@ _MAGIC = re.compile(r"^\s*[%!]")
 _PYTHON_CELL_MAGICS = frozenset({"%%time", "%%timeit", "%%capture", "%%prun"})
 
 
+def read_by_comparison(path: str, scope: str) -> bool:
+    """Whether the comparison of ``scope`` reads ``path`` itself: a ``.py`` file inside it (#1148).
+
+    Its readers read no other kind of file: a script without an extension, a
+    notebook or a config file is read only by the caller search, wherever it
+    is, the repository's root included.
+    """
+
+    inside = scope in {"", "."} or path == scope or path.startswith(scope + "/")
+    return inside and path.endswith(".py")
+
+
 @dataclass
 class _OtherTexts:
     """The config and notebook files read, by path, and why the rest were not.
 
-    ``incomplete`` is a bound on all of them together, which leaves every
-    search open; ``skipped`` names each file not read (too large, or not
-    readable), which leaves open only a search whose scope does not hold it.
+    ``incomplete`` is a bound on all of them together; ``skipped`` names each
+    file not read (too large, or not readable). Either leaves every search
+    open, since the comparison reads none of them itself.
     """
 
     texts: dict[str, str] = field(default_factory=dict)
@@ -1895,12 +1912,13 @@ def _holds(value: ast.expr, names: set[str]) -> bool:
 
 
 class _CallerSearch:
-    """Who may call a builder outside the read scope (#1148).
+    """Who may call a builder where the comparison does not read (#1148).
 
     Another call of a builder whose parameters supply an agent's lists
     constructs another agent under the same name, with lists the comparison
-    never read. Every product file the index holds is read by syntax; a file
-    is a possible caller when it
+    never read. Every product file the index holds that the comparison does
+    not read (:func:`read_by_comparison`) is read by syntax; a file is a
+    possible caller when it
 
     - uses a name it imports from a module that binds a builder: the
       builder's own module or one that re-exports it (``from .builders import
@@ -1959,8 +1977,10 @@ class _CallerSearch:
         is ``src/svc/builders.py``), and one whose whole path ends it, for a
         package installed under another prefix (``mypkg.svc.builders`` is
         ``svc/builders.py``). ``tail`` is the fewest components a remapped
-        import keeps: a string's spelling remaps only on two or more
-        (``x.builders`` is no module of the repository's, ``x.svc.builders`` is).
+        import keeps: an import remaps on one (``mypkg.builders``, which counts
+        only when that module binds a builder or a module on the way to one),
+        a string's spelling only on two or more (``x.builders`` is no module of
+        the repository's, ``x.svc.builders`` is).
         """
 
         if relative:
@@ -2011,26 +2031,47 @@ class _CallerSearch:
             return any(path.startswith(stem + "/") for path in holders) if stem else bool(holders)
         if any(f"/{stem}/" in f"/{path}" for path in holders):
             return True
-        # A package installed under another prefix: ``mypkg.svc`` above ``svc/builders.py``.
-        return any(f"/{kept}/" in f"/{path}" for kept in self._remapped(stem, tail) for path in holders)
+        # A package installed under another prefix: ``mypkg.app.svc`` above
+        # ``app/svc/builders.py``. A directory matched on one component is a
+        # coincidence of names (``from agents import Agent`` and the
+        # repository's ``app/Agent/``), so a package above a builder's module
+        # remaps only on two; one that binds a builder itself matched above.
+        return any(f"/{kept}/" in f"/{path}" for kept in self._remapped(stem, max(tail, 2)) for path in holders)
 
-    def import_binding(self, alias: ast.alias) -> tuple[str | None, str]:
-        """The name ``import a.b.c [as m]`` binds to a module that reaches a builder, and that module's stem.
+    def import_binding(self, alias: ast.alias) -> tuple[str | None, str, bool]:
+        """The name ``import a.b.c [as m]`` binds to a module that reaches a builder, that module's stem,
+        and whether the binding is settled.
 
         ``import a.b.c`` binds ``a``, which reaches a builder when ``a`` or
         ``a.b.c`` does; ``as m`` binds ``a.b.c`` itself. None when neither does.
-        A module bound as a value is remapped only when two components follow
-        the prefix (``mypkg.svc.builders``): ``from agents import Agent`` binds
-        no repository directory named ``Agent``. A builder's name imported
-        from a remapped module needs only one (``from mypkg.builders import
-        build``).
+        A binding that only :meth:`above` matches is not settled.
         """
 
         full = alias.name.replace(".", "/")
-        if alias.asname:
-            return (alias.asname, full) if self.reaches(full, False, tail=2) else (None, full)
-        top = full.split("/", 1)[0]
-        return (top, top) if self.reaches(top, False, tail=2) or self.reaches(full, False, tail=2) else (None, top)
+        bound = alias.asname or full.split("/", 1)[0]
+        stem = full if alias.asname else bound
+        if self.reaches(full, False) or (not alias.asname and self.reaches(bound, False)):
+            return bound, stem, True
+        return (bound if self.above(full) else None), stem, False
+
+    def above(self, stem: str) -> bool:
+        """Whether an absolute import of ``stem`` may be a package above a builder's module only
+        when its last component alone is kept after a prefix that is no top-level name of the
+        repository.
+
+        That is an import of the repository's package under another prefix
+        (``mypkg.svc`` for ``src/svc/``, when ``package_dir={"mypkg": "src"}``)
+        or a coincidence of names (``agents.Agent`` and the repository's
+        ``app/Agent/``); only what follows it can tell. So the name it binds is
+        followed, but not settled: it is a caller only where an attribute of it
+        reaches a builder (``svc.builders``) or a lookup of one may
+        (``getattr(svc, name)``), never for being used itself.
+        """
+
+        parts = stem.split("/")
+        if len(parts) < 2 or parts[0] in self.top_names:
+            return False
+        return any(f"/{parts[-1]}/" in f"/{path}" for path in [*self.names, *self.module_refs])
 
     def from_stem(self, path: str, node: ast.ImportFrom) -> tuple[str, bool]:
         """The module ``from … import`` at ``path`` names: ``(stem, relative)``."""
@@ -2209,8 +2250,8 @@ class _CallerSearch:
                 self._imported_from(path, node, names, refs)
             elif isinstance(node, ast.Import):
                 for alias in node.names:
-                    bound, stem = self.import_binding(alias)
-                    if bound is not None:
+                    bound, stem, settled = self.import_binding(alias)
+                    if bound is not None and settled:
                         refs[bound] = (stem, False)
         self._aliased(statements, names)
         return names, refs
@@ -2232,7 +2273,7 @@ class _CallerSearch:
                 names.add(bound)
             if alias.name in held:
                 refs[bound] = held[alias.name]
-            elif self.reaches(_join(stem, alias.name), relative, tail=2):
+            elif self.reaches(_join(stem, alias.name), relative):
                 refs[bound] = (_join(stem, alias.name), relative)
 
     @staticmethod
@@ -2254,7 +2295,15 @@ class _CallerSearch:
                         grown = True
 
     def outside(self, scope: str) -> tuple[list[Interference], str | None]:
-        """Each file outside ``scope`` that may call a builder, at its first such place; and why not all were read."""
+        """Each file the comparison of ``scope`` does not read that may call a builder, at its first
+        such place; and why not all were searched.
+
+        The comparison reads the ``.py`` files inside ``scope`` (every one, at
+        the repository's root) and no other file. So the search reads every
+        other Python file, a script without an extension inside the scope
+        included, and every config and notebook file, wherever it is; and one
+        it cannot read leaves it open, wherever it is.
+        """
 
         unsearched = next((path for path in sorted(self.names) if path not in self.paths), None)
         if unsearched is not None:
@@ -2273,25 +2322,17 @@ class _CallerSearch:
         if other.incomplete is not None:
             return found, other.incomplete
         for path in sorted(other.texts):
-            if path == scope or path.startswith(scope + "/"):
-                continue
             place = self._text_place(path, other.texts[path], pattern)
             if place is not None:
                 found.append(Interference("caller", path, place[0], place[1]))
-        # A file the search did not read leaves it open only outside the scope,
-        # which the comparison reads itself.
-        unread = next(
-            (why for path, why in sorted(other.skipped.items()) if not (path == scope or path.startswith(scope + "/"))),
-            None,
-        )
-        return found, unread
+        return found, next((other.skipped[path] for path in sorted(other.skipped)), None)
 
     def _python_places(self, scope: str, pattern: re.Pattern[str]) -> tuple[list[Interference], str | None]:
-        """Each Python file outside ``scope`` that may call a builder, at its first such place."""
+        """Each Python file the comparison of ``scope`` does not read that may call a builder, at its first such place."""
 
         found: list[Interference] = []
         for path in sorted(self.index.texts):
-            if path == scope or path.startswith(scope + "/") or not self._candidate(path, pattern):
+            if read_by_comparison(path, scope) or not self._candidate(path, pattern):
                 continue
             tree = self._tree(path)
             if tree is None:
@@ -2427,6 +2468,9 @@ class _CallerScan:
         self.builders: dict[str, str] = {}
         #: ``bound name -> (stem, relative)`` of a module that reaches a builder.
         self.modules: dict[str, tuple[str, bool]] = {}
+        #: Those of them bound to a module only :meth:`_CallerSearch.above`
+        #: matches: followed, but a caller only where what follows settles them.
+        self.unsettled: set[str] = set()
         #: Names bound to a module loader by import (``from importlib import
         #: import_module as load``), and to a machinery module.
         self.loaders: set[str] = set()
@@ -2458,9 +2502,9 @@ class _CallerScan:
                         self.pydoc.add(alias.asname or "pydoc")
                     if top in _MACHINERY:
                         self.machinery.add(alias.asname or top)
-                    bound, stem = search.import_binding(alias)
+                    bound, stem, settled = search.import_binding(alias)
                     if bound is not None:
-                        self.modules[bound] = (stem, False)
+                        self._module(bound, (stem, False), settled=settled)
 
     def _bind_machinery(self, node: ast.ImportFrom) -> None:
         """A loader under another name loads as the loader does; a name from the machinery is one too."""
@@ -2486,10 +2530,22 @@ class _CallerScan:
             bound = alias.asname or alias.name
             if alias.name in carried:
                 self.builders[bound] = alias.name
+            joined = _join(stem, alias.name)
             if alias.name in held:
-                self.modules[bound] = held[alias.name]
-            elif search.reaches(_join(stem, alias.name), relative, tail=2):
-                self.modules[bound] = (_join(stem, alias.name), relative)
+                self._module(bound, held[alias.name])
+            elif search.reaches(joined, relative):
+                self._module(bound, (joined, relative))
+            elif not relative and search.above(joined):
+                self._module(bound, (joined, relative), settled=False)
+
+    def _module(self, bound: str, target: tuple[str, bool], *, settled: bool = True) -> None:
+        """Bind ``bound`` to a module that reaches a builder, or, not settled, to one :meth:`_CallerSearch.above` matches."""
+
+        self.modules[bound] = target
+        if settled:
+            self.unsettled.discard(bound)
+        else:
+            self.unsettled.add(bound)
 
     def _place(self, node: ast.AST, text: str) -> None:
         self.places.append((getattr(node, "lineno", 1), text))
@@ -2560,7 +2616,7 @@ class _CallerScan:
     def _own_namespace_reaches(self) -> bool:
         """Whether this module binds a builder, or a module on the way to one."""
 
-        return bool(self.builders or self.modules)
+        return bool(self.builders or set(self.modules) - self.unsettled)
 
     def _call(self, node: ast.Call) -> None:
         func = node.func
@@ -2598,26 +2654,53 @@ class _CallerScan:
         """Follow a module that reaches a builder through its attributes; place where it does."""
 
         stem, relative = self.modules[name.id]
+        settled = name.id not in self.unsettled
         current: ast.expr = name
         spelled = [name.id]
         while True:
             parent = self.parents.get(id(current))
             if not (isinstance(parent, ast.Attribute) and parent.value is current):
-                self._place(name, f"uses {'.'.join(spelled)} as a value")
+                if settled or self._looked_up_on(parent, current, stem, relative):
+                    self._place(name, f"uses {'.'.join(spelled)} as a value")
                 return
             attr = parent.attr
             spelled.append(attr)
             if attr in self.search.carried(stem, relative) or attr in _NAMESPACE_DUNDERS:
                 self._place(name, f"uses {'.'.join(spelled)}")
                 return
-            held = self.search.refs(stem, relative)
-            if attr in held:
-                stem, relative = held[attr]
-            elif self.search.reaches(_join(stem, attr), relative):
-                stem = _join(stem, attr)
-            else:
+            step = self._step(stem, relative, attr)
+            if step is None:
                 return  # Another name of the module, which is no builder.
+            stem, relative, settled = step
             current = parent
+
+    def _step(self, stem: str, relative: bool, attr: str) -> tuple[str, bool, bool] | None:
+        """The module ``attr`` of module ``stem`` is, when it reaches a builder, and whether that is settled."""
+
+        held = self.search.refs(stem, relative)
+        if attr in held:
+            return (*held[attr], True)
+        joined = _join(stem, attr)
+        if self.search.reaches(joined, relative):
+            return joined, relative, True
+        if not relative and self.search.above(joined):
+            return joined, relative, False
+        return None
+
+    def _looked_up_on(self, parent: ast.AST | None, node: ast.expr, stem: str, relative: bool) -> bool:
+        """Whether ``getattr(node, …)`` may look up a module on the way to a builder: by a name it
+        computes, or by one that reaches a builder."""
+
+        if not (isinstance(parent, ast.Call) and parent.args[:1] == [node] and len(parent.args) >= 2):
+            return False
+        func = parent.func
+        if (func.id if isinstance(func, ast.Name) else func.attr if isinstance(func, ast.Attribute) else None) != "getattr":
+            return False
+        attribute = parent.args[1]
+        if not (isinstance(attribute, ast.Constant) and isinstance(attribute.value, str)):
+            return True
+        step = self._step(stem, relative, attribute.value)
+        return step is not None and step[2]
 
     def _module_table(self, node: ast.expr, parent: ast.AST | None) -> None:
         """A read of ``sys.modules``: a place unless by a literal name of other code, or a membership test."""

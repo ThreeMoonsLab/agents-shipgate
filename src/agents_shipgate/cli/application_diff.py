@@ -2128,15 +2128,18 @@ _ASSUMPTION = (
     "(reflection, exec, computed imports). Every Python file of the repository was searched "
     "for both on each side, and a whole-program doubt is raised only where that search found one."
 )
-#: What the search for a builder's callers outside the read scope cannot
-#: see (#1148), stated once per answer whenever that search ran.
+#: What the search for a builder's callers the comparison does not read
+#: cannot see (#1148), stated once per answer whenever that search ran: at
+#: any scope, the repository's root included.
 _OUTSIDE_ASSUMPTION = (
-    "A builder whose parameters supply an agent's lists is assumed to have no caller outside the "
-    "read scope but those named: every Python file, notebook and TOML, CFG, INI and YAML file of "
-    "the repository, test code aside, was searched for one on each side, but a call from code "
-    "outside the repository or a submodule, from another kind of file (JSON, a shell script, a "
-    "Dockerfile), or through a name built at run time from words none of which spells a builder's "
-    "module or the end of one after a separator, such as '.'.join(['svc', 'builders']), is not seen."
+    "A builder whose parameters supply an agent's lists is assumed to have no caller but those the "
+    "comparison reads and those named. The comparison reads the .py files inside the read scope; "
+    "every other Python file of the repository (a script without an extension that runs Python "
+    "included) and every notebook and TOML, CFG, INI and YAML file, wherever it is, test code aside, "
+    "was searched for one on each side. A call from code outside the repository or a submodule, from "
+    "another kind of file (JSON, a shell script, a Dockerfile), or through a name built at run time "
+    "from words none of which spells a builder's module or the end of one after a separator, such as "
+    "'.'.join(['svc', 'builders']), is not seen."
 )
 
 
@@ -2548,11 +2551,18 @@ def _surely(other: set[str] | _Settled, item: Interference) -> bool:
     return item.target in other
 
 
-def _places(items: list[Interference], scope: str) -> str:
-    """Up to ``MAX_PLACES`` evidence places, spelled from the scope when inside it."""
+def _places(items: list[Interference], scope: str, *, rooted: bool = False) -> str:
+    """Up to ``MAX_PLACES`` evidence places, spelled from the scope when inside it.
+
+    ``rooted``: every place is spelled from the repository's root
+    (``the repository's svc/demo.ipynb:1``), for places in files the
+    comparison does not read, inside the scope or not (#1148).
+    """
 
     def spelled(item: Interference) -> str:
         path = PurePosixPath(item.path)
+        if rooted:
+            return f"the repository's {item.place} {item.text}"
         if scope not in {"", "."} and path.is_relative_to(scope):
             return f"{path.relative_to(scope).as_posix()}:{item.line} {item.text}"
         return f"{item.place} {item.text}" if scope in {"", "."} else f"the repository's {item.place} {item.text}"
@@ -2845,36 +2855,39 @@ def _built_by(agent: str, binding: dict[str, Any] | None, side: Observations) ->
 
 
 def _outside_callers(side: Observations, scope: str, index: Callable[[], EvidenceIndex]) -> bool:
-    """Name the calls of a builder outside the read scope, for an agent its caller supplies (#1148).
+    """Name the calls of a builder the comparison does not read, for an agent its caller supplies (#1148).
 
     Each call of a builder whose parameters supply an agent's lists
     constructs its own agent under the name the construction gives. The
-    reader follows the calls inside the read scope; one outside it builds an
-    agent of that name with lists the comparison never read, so a binding of
-    the one that was read is not a statement about every agent of the name.
-    When the scope is not the repository's root, the evidence search looks
-    for such a call in every product file outside it
-    (``application_evidence._CallerSearch``). One found, or a search that did not finish, is a caller
-    census the comparison did not establish: every row of the agent states
-    its change as read, about the call that supplied it, with the places as
-    a caveat (#1147). Returns whether the search ran: what it cannot see is
-    then the answer's assumption (``_OUTSIDE_ASSUMPTION``).
+    reader follows the calls in the ``.py`` files inside the read scope; one
+    anywhere else builds an agent of that name with lists the comparison
+    never read, so a binding of the one that was read is not a statement
+    about every agent of the name. So, at any scope, the repository's root
+    included, the evidence search looks for such a call in every product
+    file the comparison does not read: a Python file outside the scope and,
+    wherever it is, a script without an extension, a notebook or a config
+    file (``application_evidence._CallerSearch``). One found, or a search
+    that did not finish, is a caller census the comparison did not
+    establish: every row of the agent states its change as read, about the
+    call that supplied it, with the places as a caveat (#1147). Returns
+    whether the search ran: what it cannot see is then the answer's
+    assumption (``_OUTSIDE_ASSUMPTION``).
     """
 
-    if scope in {"", "."} or not side.supplied:
+    if not side.supplied:
         return False
     evidence = index()
     sources = {item["path"]: item["type"] for item in side.sources}
     for (source, agent), (builders, _calls) in sorted(side.supplied.items()):
         found, incomplete = evidence.outside_callers(
-            [(f"{scope}/{path}", name) for path, _line, name in builders], scope
+            [(str(_location(scope, path)), name) for path, _line, name in builders], scope
         )
         if not found and incomplete is None:
             continue
         spelled = " and ".join(f"`{name}` ({path}:{line})" for path, line, name in builders)
         detail = []
         if found:
-            detail.append(_places(found, scope))
+            detail.append(_places(found, scope, rooted=True))
         if incomplete is not None:
             # Spelled so that the cause's own words cannot change how the
             # reason is classed (``application_caveats``).
@@ -2887,8 +2900,8 @@ def _outside_callers(side: Observations, scope: str, index: Callable[[], Evidenc
         )
         message = (
             f"{lead}: its constructor caller census is not established: a call of its "
-            f"builder{'s' if len(builders) > 1 else ''} {spelled} outside the read scope builds another "
-            f"agent named {agent!r}, which the comparison does not read: {'; '.join(detail)}."
+            f"builder{'s' if len(builders) > 1 else ''} {spelled} in a file the comparison does not read "
+            f"builds another agent named {agent!r}: {'; '.join(detail)}."
         )
         bindings = [key[2] for key in side.bindings if key[:2] == (source, agent)]
         for tool in [None, *bindings]:
@@ -3403,8 +3416,8 @@ def _compare_scopes(
         # A doubt answered on either side stood in for the write question on both.
         _raise_writes(old, old_scope, old_root, base_index, touched_base | touched_head)
         _raise_writes(new, scope, new_root, head_index, touched_base | touched_head)
-        # A call of a builder outside the read scope builds another agent
-        # under the name its construction gives (#1148).
+        # A call of a builder in a file the comparison does not read builds
+        # another agent under the name its construction gives (#1148).
         searched = _outside_callers(old, old_scope, base_index) | _outside_callers(new, scope, head_index)
         moves = _align_exact_moves(workspace, base_commit, head_commit, old, new)
         target_moves = {m["base_source"]: m["head_source"] for m in moves}
