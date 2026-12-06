@@ -476,6 +476,9 @@ class EvidenceIndex:
     #: when a caller search runs (#1148).
     text_files: list[tuple[str, str, int]] = field(default_factory=list, repr=False)
     read_texts: Callable[[list[tuple[str, str, int]]], dict[str, str]] | None = field(default=None, repr=False)
+    #: Directories holding ``pyvenv.cfg``, from the listing: the caller census
+    #: skips each as a virtual environment, so the caller search reads it (#1148).
+    virtualenvs: frozenset[str] = frozenset()
     _other_texts: _OtherTexts | None = field(default=None, repr=False)
     _callers: dict[tuple[tuple[tuple[str, str], ...], str], tuple[list[Interference], str | None]] = field(
         default_factory=dict, repr=False
@@ -1971,11 +1974,6 @@ class _CallerSearch:
         #: The repository's top-level names: an import that starts with one
         #: is the repository's own, never a package installed under a prefix.
         self.top_names = {PurePosixPath(path).parts[0].removesuffix(".py") for path in index.paths}
-        #: Directories holding ``pyvenv.cfg``, from the index's listing (no
-        #: read): the caller census skips each as a virtual environment.
-        self.virtualenvs = frozenset(
-            str(PurePosixPath(path).parent) for path, _, _ in index.text_files if PurePosixPath(path).name == "pyvenv.cfg"
-        )
         #: ``module path -> names it binds to a builder``.
         self.names: dict[str, set[str]] = {}
         #: ``module path -> {name: (stem, relative)}``: names it binds, at
@@ -2355,7 +2353,7 @@ class _CallerSearch:
 
         found: list[Interference] = []
         for path in sorted(self.index.texts):
-            if read_by_comparison(path, scope, self.virtualenvs) or not self._candidate(path, pattern):
+            if read_by_comparison(path, scope, self.index.virtualenvs) or not self._candidate(path, pattern):
                 continue
             tree = self._tree(path)
             if tree is None:

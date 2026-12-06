@@ -2176,8 +2176,8 @@ def _escape_at(root: Path, path: str, line: int, name: str) -> bool:
         return False
 
 
-def _repository_blobs(workspace: Path, commit: str) -> list[tuple[bytes, str, int]] | None:
-    """``(path, object, size)`` of every regular file in the commit, or None if unlisted."""
+def _repository_entries(workspace: Path, commit: str) -> list[tuple[bytes, bytes, str, int]] | None:
+    """``(mode, path, object, size)`` of every entry in the commit (a gitlink's size 0), or None if unlisted."""
 
     output = _run_git_bounded_output(
         workspace,
@@ -2186,14 +2186,34 @@ def _repository_blobs(workspace: Path, commit: str) -> list[tuple[bytes, str, in
     )
     if output is None:
         return None
-    files = []
+    entries = []
     for raw in output.split(b"\0"):
         meta, _, name = raw.partition(b"\t")
         fields = meta.split()
-        if fields[:1] not in ([b"100644"], [b"100755"]) or len(fields) != 4:
-            continue
-        files.append((name, fields[2].decode("ascii"), int(fields[3])))
-    return files
+        if len(fields) == 4:
+            size = int(fields[3]) if fields[3].isdigit() else 0
+            entries.append((fields[0], name, fields[2].decode("ascii"), size))
+    return entries
+
+
+def _regular_blobs(entries: list[tuple[bytes, bytes, str, int]]) -> list[tuple[bytes, str, int]]:
+    """``(path, object, size)`` of every regular file."""
+
+    return [(name, oid, size) for mode, name, oid, size in entries if mode in {b"100644", b"100755"}]
+
+
+def _virtualenvs(entries: list[tuple[bytes, bytes, str, int]]) -> frozenset[str]:
+    """Every directory that holds an entry named ``pyvenv.cfg``, whatever its kind: a file, a link or a directory.
+
+    The caller census skips each as a virtual environment, from the same
+    listing, so the caller search reads it (#1148).
+    """
+
+    found: set[str] = set()
+    for _mode, name, _oid, _size in entries:
+        parts = name.decode("utf-8", errors="replace").split("/")
+        found.update("/".join(parts[:depth]) for depth, part in enumerate(parts) if part == "pyvenv.cfg")
+    return frozenset(found)
 
 
 def _repository_python(workspace: Path, commit: str) -> list[tuple[str, str, int]] | None:
@@ -2201,8 +2221,8 @@ def _repository_python(workspace: Path, commit: str) -> list[tuple[str, str, int
     every regular file without an extension (a script the search reads when its
     first line runs Python), or None if unlisted."""
 
-    files = _repository_blobs(workspace, commit)
-    return None if files is None else _python_blobs(files)
+    entries = _repository_entries(workspace, commit)
+    return None if entries is None else _python_blobs(_regular_blobs(entries))
 
 
 def _python_blobs(files: list[tuple[bytes, str, int]]) -> list[tuple[str, str, int]]:
@@ -2224,16 +2244,18 @@ def _evidence(workspace: Path, commit: str, cache: dict[str, EvidenceIndex]) -> 
     """One search of the commit's whole repository, shared by every scope that asks."""
 
     if commit not in cache:
-        files = _repository_blobs(workspace, commit)
-        if files is None:
+        entries = _repository_entries(workspace, commit)
+        if entries is None:
             cache[commit] = EvidenceIndex(incomplete="the repository's file listing could not be read")
         else:
+            files = _regular_blobs(entries)
             cache[commit] = build_index(
                 _python_blobs(files),
                 lambda pending: _batch_blobs(workspace, pending),
                 is_test=_is_test_path,
                 read_heads=lambda pending: _batch_heads(workspace, pending),
             )
+            cache[commit].virtualenvs = _virtualenvs(entries)
             # Read only when a caller search asks for them (#1148).
             cache[commit].text_files = _text_blobs(files)
             cache[commit].read_texts = lambda pending: _batch_blobs(workspace, pending)

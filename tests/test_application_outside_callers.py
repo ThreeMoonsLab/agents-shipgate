@@ -664,6 +664,24 @@ def test_python_the_caller_census_skips_is_searched(repo, case):
         assert "in a file the comparison does not read" in caveat["reason"]
 
 
+@pytest.mark.parametrize("kind", ["link", "directory"])
+def test_a_virtual_environment_is_one_whatever_kind_of_entry_marks_it(repo, kind):
+    # The census skips a directory whose listing names ``pyvenv.cfg``: the
+    # search must read it though that entry is no regular file.
+    files = {"svc/env/run.py": _PY_CALL}
+    if kind == "link":
+        (repo / "svc/env").mkdir(parents=True)
+        (repo / "svc/env/pyvenv.cfg").symlink_to("../real.txt")
+        files["svc/real.txt"] = "home = /usr/bin\n"
+    else:
+        files["svc/env/pyvenv.cfg/keep.txt"] = "x\n"
+    base = commit(repo, _base("sdk", **files))
+    head = commit(repo, {"svc/default_agent.py": AFTER})
+    result = run(repo, base, head)
+    assert result["comparison_status"] == "partial"
+    assert _caveat_places(_removed(result)) == {"svc/env/run.py:3"}
+
+
 @pytest.mark.parametrize(
     "files",
     [
