@@ -16,6 +16,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath
 
 from agents_shipgate.core.errors import InputParseError
+from agents_shipgate.core.paths import is_test_path
 from agents_shipgate.core.privacy import redact_and_truncate
 from agents_shipgate.core.python_source import decode_python_source
 from agents_shipgate.core.static_inputs import active_static_input_snapshot
@@ -5230,13 +5231,14 @@ class BuilderCalls:
                                     else "file" if stat.S_ISREG(metadata.st_mode) else "special")
                         if kind != expected:
                             raise CallLimit(f"{relative} changed kind in the fresh source inventory")
-                    if _test_path(relative):
+                    if is_test_path(relative):
                         continue
                     if stat.S_ISLNK(metadata.st_mode):
                         if child.suffix == ".py" or not child.name.startswith("."):
                             raise CallLimit(f"{relative} is a link; a caller behind it is not read")
                     elif stat.S_ISDIR(metadata.st_mode):
-                        if child.name.startswith(".") or child.name in _SKIP:
+                        # The caller search reads what this skips (``census_reads``, #1148).
+                        if census_skips_directory(relative):
                             continue
                         # Both presence and absence select which code is read.
                         marker = child / "pyvenv.cfg"
@@ -5353,14 +5355,31 @@ def _has_yield(function: Function) -> bool:
     return False
 
 
-def _test_path(path: str) -> bool:
-    parts = Path(path).parts
-    return (
-        any(part in {"test", "tests"} for part in parts[:-1])
-        or parts[-1] == "conftest.py"
-        or parts[-1].startswith("test_")
-        or parts[-1].endswith("_test.py")
-    )
+def census_skips_directory(relative: str) -> bool:
+    """Whether the caller census skips the directory at ``relative`` (from the read scope's root),
+    and all under it, by its path alone: test code (:func:`is_test_path`: ``tests/``,
+    ``test_data/``), a hidden directory (``.github/``), or ``__pycache__``, ``node_modules`` or
+    ``site-packages``. A virtual environment, a directory holding ``pyvenv.cfg``, is skipped
+    too, by its listing (#1148)."""
+
+    name = PurePosixPath(relative).name
+    return is_test_path(relative) or name.startswith(".") or name in _SKIP
+
+
+def census_reads(relative: str, *, virtualenv: Callable[[str], bool] = lambda directory: False) -> bool:
+    """Whether the caller census reads the file at ``relative`` (from the read scope's root) (#1148).
+
+    It reads a ``.py`` file that is no test code, under no directory it
+    skips (:func:`census_skips_directory`, or a virtual environment, which
+    ``virtualenv`` decides of a directory from the same root), and no other
+    file. Code it does not read is the caller search's to read.
+    """
+
+    path = PurePosixPath(relative)
+    if path.suffix != ".py" or is_test_path(relative):
+        return False
+    directories = [parent.as_posix() for parent in reversed(path.parents[:-1])]
+    return not any(census_skips_directory(directory) or virtualenv(directory) for directory in directories)
 
 
 def _lists_entry(path: Path) -> bool:

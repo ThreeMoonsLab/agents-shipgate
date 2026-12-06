@@ -85,6 +85,7 @@ from agents_shipgate.cli.discovery.scope import (
 )
 from agents_shipgate.core.errors import DiscoveryError, InputParseError
 from agents_shipgate.core.paths import display_path as _display_path
+from agents_shipgate.core.paths import is_test_path
 from agents_shipgate.core.python_source import parse_python
 from agents_shipgate.core.surface_exclusions import build_detect_exclusions
 from agents_shipgate.inputs.codex_plugin import resolve_local_codex_marketplace_roots
@@ -224,9 +225,6 @@ CHILD_AGENT_KEYWORDS = ("sub_agents", "handoffs")
 # (ROOT_BONUS + CORROBORATION_BONUS − SUB_AGENT_PENALTY = 5.5), which keeps
 # the published rank_score the single ordering key instead of needing a
 # separate tier the score cannot explain.
-# Conventional test module filenames that carry no ``test_`` prefix, so the
-# prefix rule alone reads them as product code.
-TEST_MODULE_NAMES = frozenset({"conftest.py", "test.py", "tests.py"})
 #: Consecutive directory names that mark code shipped as *material* rather
 #: than as the running application. A ``templates/`` directory nested inside
 #: a ``resources/`` one is the scaffolding convention #398 found: the file it
@@ -2102,17 +2100,10 @@ def _is_test_path(rel_path: str) -> bool:
 
     A name declared only in a test is a fixture name. It stays a candidate —
     it is often the real one — but it must not outrank a name the shipped
-    code declares.
+    code declares. The rule is the one the builder caller census reads by
+    (:func:`agents_shipgate.core.paths.is_test_path`).
     """
-    parts = Path(rel_path).parts
-    if any(part in {"test", "tests"} for part in parts[:-1]):
-        return True
-    stem = Path(rel_path).name
-    return (
-        stem in TEST_MODULE_NAMES
-        or stem.startswith("test_")
-        or stem.endswith("_test.py")
-    )
+    return is_test_path(rel_path)
 
 
 def _resolve_agent_name_evidence(

@@ -52,6 +52,7 @@ from dataclasses import dataclass, field
 from pathlib import PurePosixPath
 
 from agents_shipgate.core.python_source import parse_python
+from agents_shipgate.inputs.builder_calls import census_reads
 from agents_shipgate.inputs.tool_reach import _BUILTIN_NAMES as _BUILTINS
 
 SDK = "openai_agents_sdk"
@@ -494,9 +495,10 @@ class EvidenceIndex:
         ``builders`` are ``(repository-relative module path, function name)``;
         ``scope`` is the repository-relative directory the comparison read
         (``""`` or ``"."`` for the root). The comparison reads only the ``.py``
-        files inside it (:func:`read_by_comparison`), so every other product
-        file is searched: a Python file outside it, and, wherever it is, a
-        script without an extension, a notebook or a config file. A place is
+        files inside it that its caller census reads (:func:`read_by_comparison`),
+        so every other product file is searched: a Python file outside it or
+        under a directory the census skips, and, wherever it is, a script without
+        an extension, a ``.pyw`` file, a notebook or a config file. A place is
         code that may reach one of the builder functions by any route the
         search cannot rule out (#1148): see :class:`_CallerSearch`. The second
         value is None when every such file was searched; otherwise the places
@@ -578,24 +580,27 @@ def build_index(
     is_test: Callable[[str], bool],
     read_heads: Callable[[list[tuple[str, str, int]]], dict[str, bytes]] | None = None,
 ) -> EvidenceIndex:
-    """Search ``files`` once: ``(path, object, size)`` of every ``.py`` blob, and of every
-    file without an extension, which is searched when its first line runs Python.
+    """Search ``files`` once: ``(path, object, size)`` of every ``.py`` and ``.pyw`` blob, and of
+    every file without an extension, which is searched when its first line runs Python.
 
     A Python script counts toward the bounds as a module does: one too large,
     or one that does not decode, leaves the search incomplete (#1250 review).
+    A ``.pyw`` file is a script whatever its first line: Python run without a
+    console (#1148).
     """
 
     index = EvidenceIndex()
     product = [item for item in files if not is_test(item[0])]
     modules = [item for item in product if item[0].endswith(".py")]
-    candidates = [item for item in product if not item[0].endswith(".py")]
+    windowed = [item for item in product if item[0].endswith(".pyw")]
+    candidates = [item for item in product if not item[0].endswith((".py", ".pyw"))]
     if read_heads is None:
         read = read_blobs(candidates)
         heads = {path: text.encode("utf-8").split(b"\n", 1)[0] for path, text in read.items()}
     else:
         heads = read_heads(candidates) if candidates else {}
     unheaded = next((path for path, _, _ in candidates if path not in heads), None)
-    scripts = [item for item in candidates if _python_script(heads.get(item[0], b""))]
+    scripts = windowed + [item for item in candidates if _python_script(heads.get(item[0], b""))]
     product = modules + scripts
     index.files = len(product)
     index.paths = sorted(path for path, _, _ in modules)
@@ -1719,16 +1724,27 @@ _MAGIC = re.compile(r"^\s*[%!]")
 _PYTHON_CELL_MAGICS = frozenset({"%%time", "%%timeit", "%%capture", "%%prun"})
 
 
-def read_by_comparison(path: str, scope: str) -> bool:
-    """Whether the comparison of ``scope`` reads ``path`` itself: a ``.py`` file inside it (#1148).
+def read_by_comparison(path: str, scope: str, virtualenvs: frozenset[str] = frozenset()) -> bool:
+    """Whether the comparison of ``scope`` reads ``path`` itself: a file inside it that the caller
+    census reads (#1148).
 
-    Its readers read no other kind of file: a script without an extension, a
-    notebook or a config file is read only by the caller search, wherever it
-    is, the repository's root included.
+    The census (``builder_calls.census_reads``) reads the ``.py`` files inside
+    the scope but test code and those under a directory it skips: a hidden
+    one (``.github/``), ``__pycache__``, ``node_modules``, ``site-packages``,
+    a test directory (``test_data/``) or a virtual environment, a directory
+    that ``virtualenvs`` (repository paths of directories holding
+    ``pyvenv.cfg``) names. It reads no other kind of file: a script without an
+    extension, a ``.pyw`` file, a notebook or a config file. All of those are
+    the caller search's to read, wherever they are, the root included.
     """
 
-    inside = scope in {"", "."} or path == scope or path.startswith(scope + "/")
-    return inside and path.endswith(".py")
+    root = scope in {"", "."}
+    if not (root or path.startswith(scope + "/")):
+        return False
+    relative = path if root else path[len(scope) + 1 :]
+    return census_reads(
+        relative, virtualenv=lambda directory: (directory if root else f"{scope}/{directory}") in virtualenvs
+    )
 
 
 @dataclass
@@ -1955,6 +1971,11 @@ class _CallerSearch:
         #: The repository's top-level names: an import that starts with one
         #: is the repository's own, never a package installed under a prefix.
         self.top_names = {PurePosixPath(path).parts[0].removesuffix(".py") for path in index.paths}
+        #: Directories holding ``pyvenv.cfg``, from the index's listing (no
+        #: read): the caller census skips each as a virtual environment.
+        self.virtualenvs = frozenset(
+            str(PurePosixPath(path).parent) for path, _, _ in index.text_files if PurePosixPath(path).name == "pyvenv.cfg"
+        )
         #: ``module path -> names it binds to a builder``.
         self.names: dict[str, set[str]] = {}
         #: ``module path -> {name: (stem, relative)}``: names it binds, at
@@ -2298,11 +2319,13 @@ class _CallerSearch:
         """Each file the comparison of ``scope`` does not read that may call a builder, at its first
         such place; and why not all were searched.
 
-        The comparison reads the ``.py`` files inside ``scope`` (every one, at
-        the repository's root) and no other file. So the search reads every
-        other Python file, a script without an extension inside the scope
-        included, and every config and notebook file, wherever it is; and one
-        it cannot read leaves it open, wherever it is.
+        The comparison reads the ``.py`` files inside ``scope`` that its caller
+        census reads (:func:`read_by_comparison`) and no other file. So the
+        search reads every other Python file (one under a hidden, vendored, test
+        or virtual-environment directory inside the scope, a script without an
+        extension and a ``.pyw`` file included) and every config and notebook
+        file, wherever it is; and one it cannot read leaves it open, wherever
+        it is.
         """
 
         unsearched = next((path for path in sorted(self.names) if path not in self.paths), None)
@@ -2332,7 +2355,7 @@ class _CallerSearch:
 
         found: list[Interference] = []
         for path in sorted(self.index.texts):
-            if read_by_comparison(path, scope) or not self._candidate(path, pattern):
+            if read_by_comparison(path, scope, self.virtualenvs) or not self._candidate(path, pattern):
                 continue
             tree = self._tree(path)
             if tree is None:

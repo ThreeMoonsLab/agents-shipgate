@@ -2133,13 +2133,15 @@ _ASSUMPTION = (
 #: any scope, the repository's root included.
 _OUTSIDE_ASSUMPTION = (
     "A builder whose parameters supply an agent's lists is assumed to have no caller but those the "
-    "comparison reads and those named. The comparison reads the .py files inside the read scope; "
-    "every other Python file of the repository (a script without an extension that runs Python "
+    "comparison reads and those named. The comparison reads the .py files inside the read scope but "
+    "those under a hidden, vendored, test or virtual-environment directory; every other Python file "
+    "of the repository (those, a .pyw file and a script without an extension that runs Python "
     "included) and every notebook and TOML, CFG, INI and YAML file, wherever it is, test code aside, "
     "was searched for one on each side. A call from code outside the repository or a submodule, from "
-    "another kind of file (JSON, a shell script, a Dockerfile), or through a name built at run time "
-    "from words none of which spells a builder's module or the end of one after a separator, such as "
-    "'.'.join(['svc', 'builders']), is not seen."
+    "another kind of file (JSON, a shell script, a Dockerfile), through a name built at run time from "
+    "words none of which spells a builder's module or the end of one after a separator, such as "
+    "'.'.join(['svc', 'builders']), or through a package of the repository imported under another "
+    "prefix and then re-exported, star-imported or handed to other code, is not seen."
 )
 
 
@@ -2195,9 +2197,9 @@ def _repository_blobs(workspace: Path, commit: str) -> list[tuple[bytes, str, in
 
 
 def _repository_python(workspace: Path, commit: str) -> list[tuple[str, str, int]] | None:
-    """``(path, object, size)`` of every regular ``.py`` file in the commit, and of every
-    regular file without an extension (a script the search reads when its first
-    line runs Python), or None if unlisted."""
+    """``(path, object, size)`` of every regular ``.py`` and ``.pyw`` file in the commit, and of
+    every regular file without an extension (a script the search reads when its
+    first line runs Python), or None if unlisted."""
 
     files = _repository_blobs(workspace, commit)
     return None if files is None else _python_blobs(files)
@@ -2207,7 +2209,7 @@ def _python_blobs(files: list[tuple[bytes, str, int]]) -> list[tuple[str, str, i
     return [
         (name.decode("utf-8", errors="replace"), oid, size)
         for name, oid, size in files
-        if name.endswith(b".py") or b"." not in name.rsplit(b"/", 1)[-1]
+        if name.endswith((b".py", b".pyw")) or b"." not in name.rsplit(b"/", 1)[-1]
     ]
 
 
