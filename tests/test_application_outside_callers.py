@@ -7,9 +7,12 @@ an agent of that name with lists the comparison never read. The benchmark's
 first rule is that ``compared`` is never answered while a binding is
 unobservable, so:
 
-- a call outside the read scope, by any route the search cannot rule out, is a
-  caller census the comparison did not establish: the answer is ``partial``
-  and every row of the agent carries it as a caveat that names the place;
+- a call in a file the comparison does not read, by any route the search
+  cannot rule out, is a caller census the comparison did not establish: the
+  answer is ``partial`` and every row of the agent carries it as a caveat that
+  names the place. The comparison reads only the ``.py`` files inside its
+  scope, so that is a Python file outside it and, at any scope, the root
+  included, a script without an extension, a notebook or a config file;
 - a search that did not finish is the same caveat, naming why;
 - every row of such an agent, and its review question, names the call that
   built the agent it is about (``svc/default_agent.py:3``);
@@ -159,7 +162,7 @@ def test_a_caller_inside_the_scope_stays_partial_and_is_no_outside_caller(repo, 
     # Both calls are read: the agent is built twice, so no row is stated.
     assert [row for row in result["rows"] if row["change"] != "not_established"] == []
     assert any("more than once" in reason for reason in result["head"]["limits"])
-    assert not any("outside the read scope" in reason for reason in result["head"]["limits"])
+    assert not any("the comparison does not read" in reason for reason in result["head"]["limits"])
     # The search names no outside caller, since the only other call is read;
     # from a narrower scope, both calls are outside it.
     index = _index(repo, head)
@@ -177,7 +180,7 @@ def test_the_repository_root_reads_every_call_and_an_explicit_scope_names_the_on
     whole = run(repo, base, head, "--scope", ".")
     assert whole["comparison_status"] == "partial"
     assert [row for row in whole["rows"] if row["change"] != "not_established"] == []
-    assert not any("outside the read scope" in limit for limit in whole["head"]["limits"])
+    assert not any("the comparison does not read" in limit for limit in whole["head"]["limits"])
     explicit = run(repo, base, head, "--scope", "svc")
     assert explicit["comparison_status"] == "partial"
     assert _caveat_places(_removed(explicit)) == {"main.py:3"}
@@ -510,8 +513,23 @@ def test_a_notebook_route_ipython_runs_is_a_caller(repo, route):
         ("src/builders.py", "from mypkg.builders import build\n\nagent = build([])\n", "main.py:3"),
         ("src/svc/builders.py", "from mypkg.svc.builders import build\n\nagent = build([])\n", "main.py:3"),
         # The package above the builder's module, handed on as a value: a
-        # module bound as a value remaps on two components.
+        # package above remaps on two components.
         ("src/app/svc/builders.py", "import mypkg.app.svc as s\nfrom runner import run\n\nrun(s)\n", "main.py:4"),
+        # #1148 review round 3: the builder's module bound as a value on one
+        # component, ``package_dir={"mypkg": "src"}`` with ``src/builders.py``.
+        ("src/builders.py", "from mypkg import builders as b\n\nagent = b.build([])\n", "main.py:3"),
+        ("src/builders.py", "import mypkg.builders as b\n\nagent = b.build([])\n", "main.py:3"),
+        ("src/builders.py", "import mypkg.builders\n\nb = mypkg.builders\nagent = b.build([])\n", "main.py:3"),
+        # A package above the builder's module on one component is not
+        # settled: what follows it is (``svc.builders``, a lookup of it).
+        ("src/svc/builders.py", "from mypkg import svc\n\nb = svc.builders\nagent = b.build([])\n", "main.py:3"),
+        ("src/svc/builders.py", "import mypkg.svc as s\n\nb = s.builders\nagent = b.build([])\n", "main.py:3"),
+        ("src/svc/builders.py", "import mypkg.svc\n\nb = mypkg.svc.builders\nagent = b.build([])\n", "main.py:3"),
+        (
+            "src/svc/builders.py",
+            "from mypkg import svc\n\nb = getattr(svc, 'builders')\nagent = b.build([])\n",
+            "main.py:3",
+        ),
     ],
 )
 def test_a_package_installed_from_a_source_directory_is_remapped(repo, builders, importer, place):
@@ -527,8 +545,34 @@ def test_a_package_installed_from_a_source_directory_is_remapped(repo, builders,
     assert _caveat_places(_removed(result)) == {place}
 
 
-def test_a_framework_class_named_like_a_repository_directory_is_no_remapped_module(repo):
-    # ``from agents import Agent`` is the SDK's class, not ``svc/Agent/``.
+@pytest.mark.parametrize(
+    "files",
+    [
+        {"main.py": "from agents import Agent\n\nprint(Agent)\n"},
+        {"main.py": "import agents.Agent as Agent\n\nprint(Agent)\n"},
+        {"main.py": "import agents.Agent\n\nprint(agents.Agent)\n"},
+        # Attributes and lookups of the class that reach no builder's module,
+        # or only another package above one, and a module namespace that
+        # holds nothing settled.
+        {
+            "main.py": (
+                "from agents import Agent\n\n"
+                "print(Agent.name, getattr(Agent, 'name'), Agent.svc, getattr(Agent, 'svc'), globals())\n"
+            )
+        },
+        # Not settled at module level either, so no re-export carries it.
+        {
+            "lib/__init__.py": "",
+            "lib/base.py": "import agents.Agent as Agent\n\nprint(Agent)\n",
+            "main.py": "from lib import base\n\nprint(base)\n",
+        },
+    ],
+    ids=["from_import", "import_as", "import", "attributes_and_lookups", "re_exported"],
+)
+def test_a_framework_class_named_like_a_repository_directory_is_no_remapped_module(repo, files):
+    # ``agents.Agent`` is the SDK's class, not ``svc/Agent/``: an empty
+    # package above a builder's module (``svc/Agent/wiring.py`` binds one),
+    # matched on one component, binds nothing until what follows settles it.
     base = commit(
         repo,
         _base(
@@ -536,7 +580,7 @@ def test_a_framework_class_named_like_a_repository_directory_is_no_remapped_modu
             **{
                 "svc/Agent/__init__.py": "",
                 "svc/Agent/wiring.py": "from svc.builders import build  # noqa\n",
-                "main.py": "from agents import Agent\n\nprint(Agent)\n",
+                **files,
             },
         ),
     )
@@ -544,14 +588,48 @@ def test_a_framework_class_named_like_a_repository_directory_is_no_remapped_modu
     assert run(repo, base, head)["comparison_status"] == "compared"
 
 
-def test_an_unreadable_config_file_inside_the_scope_is_read_by_the_comparison(repo):
-    base = commit(repo, _base("sdk", **{"svc/x.toml": b"name = '\xff\xfe'\n"}))
+#: #1148 review round 3: a file the comparison does not read, inside the
+#: derived scope ``svc`` or at the repository's root (``--scope .``): a
+#: notebook, a config file and a script without an extension, each calling
+#: the builder, with the scope and the caveat's place.
+_NOTEBOOK_CALL = _notebook("from svc.builders import build, delete_record, read_record\nagent = build([read_record])")
+_SCRIPT_CALL = "#!/usr/bin/env python3\nfrom svc.builders import build\nagent = build([])\n"
+UNREAD_FILES = {
+    "a_notebook_inside_the_scope": ("svc/demo.ipynb", _NOTEBOOK_CALL, (), "svc/demo.ipynb:1"),
+    "a_notebook_below_the_scope": ("svc/notebooks/demo.ipynb", _NOTEBOOK_CALL, (), "svc/notebooks/demo.ipynb:1"),
+    "a_config_file_inside_the_scope": ("svc/conf/agent.yaml", "_target_: svc.builders.build\n", (), "svc/conf/agent.yaml:1"),
+    "a_script_inside_the_scope": ("svc/run", _SCRIPT_CALL, (), "svc/run:3"),
+    "a_notebook_at_the_root": ("demo.ipynb", _NOTEBOOK_CALL, ("--scope", "."), "demo.ipynb:1"),
+    "a_config_file_at_the_root": ("conf/agent.yaml", "_target_: svc.builders.build\n", ("--scope", "."), "conf/agent.yaml:1"),
+    "a_script_at_the_root": ("bin/run", _SCRIPT_CALL, ("--scope", "."), "bin/run:3"),
+}
+
+
+@pytest.mark.parametrize("case", sorted(UNREAD_FILES))
+def test_a_caller_in_a_file_the_comparison_does_not_read_is_found_at_any_scope(repo, case):
+    path, content, args, place = UNREAD_FILES[case]
+    base = commit(repo, _base("sdk", **{path: content}))
     head = commit(repo, {"svc/default_agent.py": AFTER})
-    assert run(repo, base, head)["comparison_status"] == "compared"
-    outside = commit(repo, {"conf/x.toml": b"name = '\xff\xfe'\n"})
-    result = run(repo, base, outside)
+    result = run(repo, base, head, *args)
+    assert result["comparison_status"] == "partial"
+    row = _removed(result)
+    assert row["change"] == "removed"
+    assert _caveat_places(row) == {place}
+    for caveat in row["caveats"]:
+        assert "in a file the comparison does not read builds another agent named 'records'" in caveat["reason"]
+        assert f"the repository's {place} " in caveat["reason"]
+        assert reason_class(caveat["reason"]) == ELSEWHERE
+
+
+@pytest.mark.parametrize(("path", "args"), [("svc/x.toml", ()), ("conf/x.toml", ()), ("svc/x.toml", ("--scope", "."))])
+def test_an_unreadable_config_file_anywhere_leaves_the_census_open(repo, path, args):
+    # The comparison reads no config file, inside its scope or not.
+    base = commit(repo, _base("sdk", **{path: b"name = '\xff\xfe'\n"}))
+    head = commit(repo, {"svc/default_agent.py": AFTER})
+    result = run(repo, base, head, *args)
+    assert result["comparison_status"] == "partial"
     for caveat in _removed(result)["caveats"]:
-        assert "the search did not finish (conf/x.toml was not readable)" in caveat["reason"]
+        assert f"the search did not finish ({path} was not readable)" in caveat["reason"]
 
 
 def test_a_script_without_an_extension_is_placed_at_its_own_line(repo):
@@ -584,13 +662,18 @@ def test_the_answer_states_what_the_outside_search_cannot_see(repo):
     head = commit(repo, {"svc/default_agent.py": AFTER})
     result = run(repo, base, head)
     assert result["comparison_status"] == "compared"
-    (assumption,) = [item for item in result.get("assumptions", []) if "no caller outside the read scope" in item]
-    for unseen in ("outside the repository", "submodule", "JSON", "name built at run time", "'.'.join", "notebook"):
+    (assumption,) = [item for item in result.get("assumptions", []) if "no caller but those the comparison reads" in item]
+    for unseen in ("outside the repository", "submodule", "JSON", "name built at run time", "'.'.join"):
         assert unseen in assumption
+    for searched in ("The comparison reads the .py files inside the read scope", "without an extension", "notebook"):
+        assert searched in assumption
     assert f"Assumed: {assumption}" in _text(repo, base, head)
-    # At the repository's root every call is read: nothing is assumed of callers.
+    # At the repository's root the comparison reads every .py file but no
+    # notebook, config file or script without an extension: the search runs,
+    # and its assumption is stated.
     whole = run(repo, base, head, "--scope", ".")
-    assert not any("no caller outside the read scope" in item for item in whole.get("assumptions", []))
+    assert whole["comparison_status"] == "compared"
+    assert assumption in whole["assumptions"]
 
 
 def test_a_config_file_over_the_bound_leaves_the_census_open(repo, monkeypatch):
@@ -634,8 +717,9 @@ def test_config_files_the_index_cannot_read_leave_the_census_open():
 @pytest.mark.parametrize(
     "importer",
     [
-        # ``svc.config``'s ``svc``, not the package ``svc`` under a prefix.
-        "from svc.config import svc\n\nprint(svc)\n",
+        # ``svc.config``'s ``svc``, not the package ``svc`` under a prefix,
+        # however it is looked up.
+        "from svc.config import svc\n\nprint(svc, getattr(svc, 'upper'), getattr(svc, input()))\n",
         # ``svc.extra.builders`` is no module the repository holds, not
         # ``svc/builders.py`` installed under the prefix ``svc.extra``.
         "from svc.extra.builders import build\n\nagent = build([])\n",
