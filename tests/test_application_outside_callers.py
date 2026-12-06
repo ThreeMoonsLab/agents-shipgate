@@ -509,8 +509,9 @@ def test_a_notebook_route_ipython_runs_is_a_caller(repo, route):
     [
         ("src/builders.py", "from mypkg.builders import build\n\nagent = build([])\n", "main.py:3"),
         ("src/svc/builders.py", "from mypkg.svc.builders import build\n\nagent = build([])\n", "main.py:3"),
-        # The package above the builder's module, handed on as a value.
-        ("src/svc/builders.py", "import mypkg.svc as s\nfrom runner import run\n\nrun(s)\n", "main.py:4"),
+        # The package above the builder's module, handed on as a value: a
+        # module bound as a value remaps on two components.
+        ("src/app/svc/builders.py", "import mypkg.app.svc as s\nfrom runner import run\n\nrun(s)\n", "main.py:4"),
     ],
 )
 def test_a_package_installed_from_a_source_directory_is_remapped(repo, builders, importer, place):
@@ -524,6 +525,23 @@ def test_a_package_installed_from_a_source_directory_is_remapped(repo, builders,
     result = run(repo, base, head)
     assert result["comparison_status"] == "partial"
     assert _caveat_places(_removed(result)) == {place}
+
+
+def test_a_framework_class_named_like_a_repository_directory_is_no_remapped_module(repo):
+    # ``from agents import Agent`` is the SDK's class, not ``svc/Agent/``.
+    base = commit(
+        repo,
+        _base(
+            "sdk",
+            **{
+                "svc/Agent/__init__.py": "",
+                "svc/Agent/wiring.py": "from svc.builders import build  # noqa\n",
+                "main.py": "from agents import Agent\n\nprint(Agent)\n",
+            },
+        ),
+    )
+    head = commit(repo, {"svc/default_agent.py": AFTER})
+    assert run(repo, base, head)["comparison_status"] == "compared"
 
 
 def test_an_unreadable_config_file_inside_the_scope_is_read_by_the_comparison(repo):

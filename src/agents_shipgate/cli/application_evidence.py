@@ -2019,13 +2019,18 @@ class _CallerSearch:
 
         ``import a.b.c`` binds ``a``, which reaches a builder when ``a`` or
         ``a.b.c`` does; ``as m`` binds ``a.b.c`` itself. None when neither does.
+        A module bound as a value is remapped only when two components follow
+        the prefix (``mypkg.svc.builders``): ``from agents import Agent`` binds
+        no repository directory named ``Agent``. A builder's name imported
+        from a remapped module needs only one (``from mypkg.builders import
+        build``).
         """
 
         full = alias.name.replace(".", "/")
         if alias.asname:
-            return (alias.asname, full) if self.reaches(full, False) else (None, full)
+            return (alias.asname, full) if self.reaches(full, False, tail=2) else (None, full)
         top = full.split("/", 1)[0]
-        return (top, top) if self.reaches(top, False) or self.reaches(full, False) else (None, top)
+        return (top, top) if self.reaches(top, False, tail=2) or self.reaches(full, False, tail=2) else (None, top)
 
     def from_stem(self, path: str, node: ast.ImportFrom) -> tuple[str, bool]:
         """The module ``from … import`` at ``path`` names: ``(stem, relative)``."""
@@ -2227,7 +2232,7 @@ class _CallerSearch:
                 names.add(bound)
             if alias.name in held:
                 refs[bound] = held[alias.name]
-            elif self.reaches(_join(stem, alias.name), relative):
+            elif self.reaches(_join(stem, alias.name), relative, tail=2):
                 refs[bound] = (_join(stem, alias.name), relative)
 
     @staticmethod
@@ -2483,7 +2488,7 @@ class _CallerScan:
                 self.builders[bound] = alias.name
             if alias.name in held:
                 self.modules[bound] = held[alias.name]
-            elif search.reaches(_join(stem, alias.name), relative):
+            elif search.reaches(_join(stem, alias.name), relative, tail=2):
                 self.modules[bound] = (_join(stem, alias.name), relative)
 
     def _place(self, node: ast.AST, text: str) -> None:

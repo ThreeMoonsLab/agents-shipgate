@@ -402,8 +402,10 @@ object (`gc`). An import is matched to repository files by path suffix, and
 also when a file's path ends with what follows a leading package that is no
 top-level name of the repository (`mypkg.svc.builders` is `svc/builders.py`
 or `src/svc/builders.py`, a package installed under another prefix or from a
-source directory, `package_dir={"mypkg": "src"}`; a string's spelling of the
-module alone remaps only when it keeps two components), so a coincidence
+source directory, `package_dir={"mypkg": "src"}`; a module bound or spelled
+as a value, not a builder's name imported from it, remaps only when two
+components follow the prefix, so `from agents import Agent` binds no
+repository directory named `Agent`), so a coincidence
 errs toward a caller; only an import, an attribute chain or a spelling that
 provably names something else is set aside: `"svc.builders.read_record"` and
 `"svc.default_agent:app"` leave the module for a name that is no builder, and
