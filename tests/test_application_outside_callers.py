@@ -505,13 +505,15 @@ def test_a_notebook_route_ipython_runs_is_a_caller(repo, route):
 
 
 @pytest.mark.parametrize(
-    ("builders", "importer"),
+    ("builders", "importer", "place"),
     [
-        ("src/builders.py", "from mypkg.builders import build\n\nagent = build([])\n"),
-        ("src/svc/builders.py", "from mypkg.svc.builders import build\n\nagent = build([])\n"),
+        ("src/builders.py", "from mypkg.builders import build\n\nagent = build([])\n", "main.py:3"),
+        ("src/svc/builders.py", "from mypkg.svc.builders import build\n\nagent = build([])\n", "main.py:3"),
+        # The package above the builder's module, handed on as a value.
+        ("src/svc/builders.py", "import mypkg.svc as s\nfrom runner import run\n\nrun(s)\n", "main.py:4"),
     ],
 )
-def test_a_package_installed_from_a_source_directory_is_remapped(repo, builders, importer):
+def test_a_package_installed_from_a_source_directory_is_remapped(repo, builders, importer, place):
     # ``package_dir={"mypkg": "src"}``: the repository's ``src`` is ``mypkg``.
     package = builders.rsplit("/", 1)[0]
     relative_before = "from .builders import build, delete_record, read_record\n\nagent = build([read_record, delete_record])\n"
@@ -521,7 +523,7 @@ def test_a_package_installed_from_a_source_directory_is_remapped(repo, builders,
     head = commit(repo, {f"{package}/default_agent.py": relative_after})
     result = run(repo, base, head)
     assert result["comparison_status"] == "partial"
-    assert _caveat_places(_removed(result)) == {"main.py:3"}
+    assert _caveat_places(_removed(result)) == {place}
 
 
 def test_an_unreadable_config_file_inside_the_scope_is_read_by_the_comparison(repo):
@@ -748,6 +750,7 @@ UNRELATED = {
     "a_lone_word": "KIND = 'builders'\nprint(KIND)\n",
     "prose_that_ends_in_a_module_word": "print('Loading the builders.' + ' Done.')\n",
     "an_f_string_message": "import sys\n\nprint(f'svc.{sys.argv[1]} is required')\n",
+    "another_package_s_module_of_the_same_name": "KIND = 'storage.builders'\n",
 }
 
 
