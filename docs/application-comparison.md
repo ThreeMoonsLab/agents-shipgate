@@ -362,19 +362,25 @@ is about the agent those calls build: each side of the row lists them in
 and its review questions name it (`Is it intended that records, as built by
 the call at svc/default_agent.py:3, no longer holds delete_record?`) (#1148).
 
-The comparison reads the `.py` files inside the read scope and no other
-file. A call anywhere else builds another agent of that name with lists the
-comparison never read. So at any scope — derived from the change, chosen
-with `--scope`, or the repository's root — the same whole-repository pass
-looks, in every product file the comparison does not read, for code that may
-reach one of the builders the arguments pass through: every Python file
-outside the scope, and, wherever it is, the root included, a script without
-an extension that runs Python, a notebook, and a TOML, CFG, INI or YAML file.
-Test code is not searched, by
-the path rule discovery uses: a file under a `test/` or `tests/` directory, or
-named `test_*.py`, `*_test.py`, `test.py`, `tests.py` or `conftest.py`, so
-`test/run.py` and `scripts/test_smoke.py` are not read but `tests_util.py`
-and `testing/run.py` are. A file is such a caller when it uses a name it
+The comparison reads the `.py` files its caller census walks inside the
+read scope, and no other file. The census skips a hidden directory
+(`.github/`, `.claude/`), `__pycache__`, `node_modules`, `site-packages`, a
+virtual environment (a directory holding `pyvenv.cfg`) and a test directory
+(`test_data/`), with all under them. A call anywhere else builds another
+agent of that name with lists the comparison never read. So at any scope —
+derived from the change, chosen with `--scope`, or the repository's root —
+the same whole-repository pass looks, in every product file the comparison
+does not read, for code that may reach one of the builders the arguments pass
+through: every other Python file (outside the scope, or under a directory
+the census skips inside it) and, wherever it is, the root included, a `.pyw`
+file, a script without an extension that runs Python, a notebook, and a
+TOML, CFG, INI or YAML file. Test code is read by neither: the census, the
+search and discovery share one rule, a file under a `test/` or `tests/`
+directory, or named `test_*.py`, `*_test.py`, `test.py`, `tests.py` or
+`conftest.py`. So `test/run.py` and `scripts/test_smoke.py` are not read,
+but `tests_util.py` and `testing/run.py` are, and a file in a directory
+named `test_*` (`test_data/run.py`), which the census skips, is searched. A
+file is such a caller when it uses a name it
 imports from a module that binds a builder —
 the builder's own, or one that re-exports it, through any chain of imports,
 star imports and module-level aliases (`make = build`, `REGISTRY = {"r":
@@ -434,10 +440,10 @@ does not parse are each a caller when their text, read as Python reads names
 (NFKC), spells a builder's name or a module on the way to one (in a shell or
 magic line, a word joined to a hyphen is a package or an option, not a module:
 `!pip install openai-agents`); so is a notebook the search cannot read
-(invalid JSON, another format). These files, and scripts without an
-extension, are searched wherever they are, inside the scope and at the
-repository's root too, since no reader reads them; so one that cannot be read
-leaves every search open.
+(invalid JSON, another format). These files, `.pyw` files and scripts
+without an extension are searched wherever they are, inside the scope and at
+the repository's root too, since no reader reads them; so one that cannot be
+read leaves every search open.
 
 One found is a caller census the comparison did not establish: every row of
 the agent states its change with it as a caveat, which names the first such
@@ -463,15 +469,18 @@ established as before. Whenever the search runs, the answer's `assumptions`
 states what was read where and what it cannot see (`Assumed: A builder whose
 parameters supply an agent's lists is assumed to have no caller but those the
 comparison reads and those named. The comparison reads the .py files inside
-the read scope; every other Python file …`): a call from code outside the
+the read scope but those under a hidden, vendored, test or
+virtual-environment directory; every other Python file …`): a call from code outside the
 repository or a submodule, from another kind of file (JSON, a shell script, a
 Dockerfile), or through a name built at run time from words none of which
 spells a builder's module or the end of one after a separator
-(`'.'.join(['svc', 'builders'])`). At the repository's root the comparison
-reads every `.py` file, so a builder called with different lists from more
-than one of them stays a named limit; the search still runs there, for the
-scripts, notebooks and config files no reader reads, and the assumption is
-stated.
+(`'.'.join(['svc', 'builders'])`), or through a package of the repository
+imported under another prefix and then re-exported, star-imported or handed
+to other code (`from mypkg.svc import *`, `inspect.getmembers(svc)`). At the
+repository's root the comparison reads every `.py` file its census walks, so
+a builder called with different lists from more than one of them stays a
+named limit; the search still runs there, for the files no reader reads, and
+the assumption is stated.
 
 ## A scope derived from the change
 

@@ -13,9 +13,11 @@ construction, the caller and the tool definition locations.
 
 `BuilderCalls` finds direct callers in the read scope, including local imports
 and repository-local re-exports that the import resolver establishes, in the
-`.py` files inside the read scope. A caller anywhere else (a Python file
-outside the scope, or a script without an extension, a notebook or a config
-file wherever it is) is not one of them: each observation records the
+`.py` files it walks inside the read scope (`census_reads`: not test code,
+nor under a hidden, `__pycache__`, `node_modules`, `site-packages`, test or
+virtual-environment directory). A caller anywhere else (a Python file outside
+the scope or under such a directory, or a `.pyw` file, a script without an
+extension, a notebook or a config file wherever it is) is not one of them: each observation records the
 builders its arguments pass through (`Invocation.builders`) and the calls that
 supplied them, and `diff --application` asks the whole-repository evidence
 search, at any scope, for any other route to those builders in the files the
