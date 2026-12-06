@@ -585,7 +585,7 @@ GOLDEN = {
     # Re-rendered at #1147: the two changes it read on Finance_Agent_Preflight
     # are stated, with their review questions and one caveat cause; one
     # candidate on Finance_Agent stays withheld. Part 2 adds the answer's one
-    # stated assumption.
+    # stated assumption; #1148, whose caller search runs at the root, a second.
     "Tiendat2703_MIS_TALENT-7": 24,
     "VidulaWickramasinghe_O.R.I.O.N-126": 40,
 }
