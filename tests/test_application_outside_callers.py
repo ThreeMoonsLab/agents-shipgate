@@ -631,13 +631,18 @@ def test_config_files_the_index_cannot_read_leave_the_census_open():
     )
 
 
-def test_an_import_from_the_repository_s_own_package_is_never_remapped(repo):
-    # ``from svc.config import svc`` names svc/config.py's ``svc``, not the
-    # package ``svc`` installed under the prefix ``svc.config``.
-    base = commit(
-        repo,
-        _base("sdk", **{"svc/config.py": "svc = 'settings'\n", "main.py": "from svc.config import svc\n\nprint(svc)\n"}),
-    )
+@pytest.mark.parametrize(
+    "importer",
+    [
+        # ``svc.config``'s ``svc``, not the package ``svc`` under a prefix.
+        "from svc.config import svc\n\nprint(svc)\n",
+        # ``svc.extra.builders`` is no module the repository holds, not
+        # ``svc/builders.py`` installed under the prefix ``svc.extra``.
+        "from svc.extra.builders import build\n\nagent = build([])\n",
+    ],
+)
+def test_an_import_from_the_repository_s_own_package_is_never_remapped(repo, importer):
+    base = commit(repo, _base("sdk", **{"svc/config.py": "svc = 'settings'\n", "main.py": importer}))
     head = commit(repo, {"svc/default_agent.py": AFTER})
     assert run(repo, base, head)["comparison_status"] == "compared"
 
