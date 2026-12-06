@@ -388,15 +388,22 @@ binds a builder or one on the way to it, whatever reads the string
 `"svc/builders.py"`, `"mypkg.svc.builders"`); builds such a name at run time
 from a piece that is only a package's or module's spelling and the separator
 the computed rest follows (`f"svc.{name}"`, `"builders." + rest`, an f-string
-with no spaces in its text, a `+` or `%` operand, a `.format` receiver) or
-from `".build"` appended to a module named elsewhere; follows any value to a
+with no spaces in its text, a `+` or `%` operand, the text between a
+`.format` or `%` template's placeholders), or from a piece that starts with a
+separator and spells the end of such a module's path, a builder after it, or a
+builder alone, appended to a name computed before it (`PKG + ".builders"`,
+`f"{PKG}.builders"`, `"{}.builders".format(PKG)`, `"%s.builders" % PKG`,
+`root + "/builders.py"`, `MOD + ".build"`); follows any value to a
 builder through its module's name (`x.builders.build`); reads its own
 namespace while it binds a builder (`globals()`, `sys.modules[__name__]`); or
 may run code from a string (`exec`, `eval`, unless given a literal that spells
 none of these), reads a frame's or a function's globals, or reaches every live
 object (`gc`). An import is matched to repository files by path suffix, and
-also when a file's whole path ends the import (`mypkg.svc.builders` is
-`svc/builders.py`, a package installed under another prefix), so a coincidence
+also when a file's path ends with what follows a leading package that is no
+top-level name of the repository (`mypkg.svc.builders` is `svc/builders.py`
+or `src/svc/builders.py`, a package installed under another prefix or from a
+source directory, `package_dir={"mypkg": "src"}`; a string's spelling of the
+module alone remaps only when it keeps two components), so a coincidence
 errs toward a caller; only an import, an attribute chain or a spelling that
 provably names something else is set aside: `"svc.builders.read_record"` and
 `"svc.default_agent:app"` leave the module for a name that is no builder, and
@@ -404,11 +411,17 @@ a lone word (`"chippi"`, a sentence ending `the agent.`) or a message
 (`f"backend.{key} is required"`) is no module's name. The same search reads
 every TOML, CFG, INI and YAML file outside the scope for a dotted or colon
 spelling (an entry point, `records = "svc.builders:build"`; a path in a
-workflow's filter runs nothing), and every notebook's code cells as IPython
-runs them: magics and shell lines (and their `\` continuations) are no
-statement, a non-Python cell magic (`%%bash`) is skipped, and top-level
-`await` parses. A notebook cell that still does not parse is a caller when it
-spells a builder's name or a module on the way to one.
+workflow's filter runs nothing), and every notebook's code cells, in format 4
+(`cells[].source`) or 3 (`worksheets[].cells[].input`), as IPython runs them:
+magics and shell lines (and their `\` continuations) are no Python statement,
+a cell under a cell magic other than `%%time`, `%%timeit`, `%%capture` or
+`%%prun` is not Python, and top-level `await` parses. What IPython runs that
+is not Python — each such line, each such cell (`%time build(…)`,
+`!python -c "…"`, `%%python3`, `%%writefile run.py`) — and a cell that still
+does not parse are each a caller when their text spells a builder's name or a
+module on the way to one; so is a notebook the search cannot read (invalid
+JSON, another format). A config or notebook file inside the scope is never
+searched, so one that cannot be read leaves only an outside search open.
 
 One found is a caller census the comparison did not establish: every row of
 the agent states its change with it as a caveat, which names the first such
@@ -435,7 +448,8 @@ states what it cannot see (`Assumed: A builder whose parameters supply an
 agent's lists is assumed to have no caller outside the read scope but those
 named: …`): a call from code outside the repository or a submodule, from
 another kind of file (JSON, a shell script, a Dockerfile), or through a name
-built at run time from pieces that spell none of the builder's modules. At
+built at run time from words none of which spells a builder's module or the
+end of one after a separator (`'.'.join(['svc', 'builders'])`). At
 the repository's root every call is read, nothing is assumed of them, and a
 builder called with different lists from more than one place stays a named
 limit.

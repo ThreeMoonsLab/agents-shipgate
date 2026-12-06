@@ -474,13 +474,13 @@ class EvidenceIndex:
     #: when a caller search runs (#1148).
     text_files: list[tuple[str, str, int]] = field(default_factory=list, repr=False)
     read_texts: Callable[[list[tuple[str, str, int]]], dict[str, str]] | None = field(default=None, repr=False)
-    _other_texts: tuple[dict[str, str], str | None] | None = field(default=None, repr=False)
+    _other_texts: _OtherTexts | None = field(default=None, repr=False)
     _callers: dict[tuple[tuple[tuple[str, str], ...], str], tuple[list[Interference], str | None]] = field(
         default_factory=dict, repr=False
     )
 
-    def other_texts(self) -> tuple[dict[str, str], str | None]:
-        """``path -> text`` of the config and notebook files, and why they were not all read, or None."""
+    def other_texts(self) -> _OtherTexts:
+        """The config and notebook files read, and why the rest were not."""
 
         if self._other_texts is None:
             self._other_texts = _read_other_texts(self.text_files, self.read_texts)
@@ -1702,7 +1702,10 @@ MAX_TEXT_FILE_BYTES = 16 * 1024 * 1024
 #: A dotted, colon or path spelling in a string: ``svc.builders``,
 #: ``svc.builders:build``, ``svc/builders.py``, a piece such as ``svc.builders.``
 #: (its rest computed) or ``.build`` (appended to a module named elsewhere).
-_SPELLING = re.compile(r"([.:]?)([A-Za-z_]\w*(?:[./\\:][A-Za-z_]\w*)*)([./\\:]?)")
+_SPELLING = re.compile(r"([./\\:]?)([A-Za-z_]\w*(?:[./\\:][A-Za-z_]\w*)*)([./\\:]?)")
+#: The placeholders a ``str.format`` or ``%`` template's computed parts fill.
+_FORMAT_FIELD = re.compile(r"\{[^{}]*\}")
+_PERCENT_FIELD = re.compile(r"%(?:\([^)]*\))?[-#0 +]*(?:\*|\d+)?(?:\.(?:\*|\d+))?[a-zA-Z]")
 _URL = re.compile(r"[A-Za-z][\w+.\-]*://\S*")
 #: Lines of a notebook cell that IPython runs as a magic or a shell command.
 _MAGIC = re.compile(r"^\s*[%!]")
@@ -1710,59 +1713,112 @@ _MAGIC = re.compile(r"^\s*[%!]")
 _PYTHON_CELL_MAGICS = frozenset({"%%time", "%%timeit", "%%capture", "%%prun"})
 
 
+@dataclass
+class _OtherTexts:
+    """The config and notebook files read, by path, and why the rest were not.
+
+    ``incomplete`` is a bound on all of them together, which leaves every
+    search open; ``skipped`` names each file not read (too large, or not
+    readable), which leaves open only a search whose scope does not hold it.
+    """
+
+    texts: dict[str, str] = field(default_factory=dict)
+    skipped: dict[str, str] = field(default_factory=dict)
+    incomplete: str | None = None
+
+
 def _read_other_texts(
     files: list[tuple[str, str, int]], read: Callable[[list[tuple[str, str, int]]], dict[str, str]] | None
-) -> tuple[dict[str, str], str | None]:
-    """Read the config and notebook files within their bounds; a file over them, or unread, leaves the search open."""
+) -> _OtherTexts:
+    """Read the config and notebook files within their bounds."""
 
     if not files:
-        return {}, None
+        return _OtherTexts()
     if read is None:
-        return {}, "the repository's config and notebook files were not read"
+        return _OtherTexts(incomplete="the repository's config and notebook files were not read")
     if len(files) > MAX_TEXT_FILES:
-        return {}, f"the repository holds more than {MAX_TEXT_FILES} config and notebook files"
+        return _OtherTexts(incomplete=f"the repository holds more than {MAX_TEXT_FILES} config and notebook files")
     if sum(size for _, _, size in files) > MAX_TEXT_BYTES:
-        return {}, f"the repository's config and notebook files exceed {MAX_TEXT_BYTES // (1024 * 1024)} MB"
-    large = next((path for path, _, size in files if size > MAX_TEXT_FILE_BYTES), None)
-    if large is not None:
-        return {}, f"{large} exceeds {MAX_TEXT_FILE_BYTES} bytes"
-    texts = read(files)
-    missing = next((path for path, _, _ in files if path not in texts), None)
-    if missing is not None:
-        return texts, f"{missing} could not be read"
-    return texts, None
+        return _OtherTexts(
+            incomplete=f"the repository's config and notebook files exceed {MAX_TEXT_BYTES // (1024 * 1024)} MB"
+        )
+    found = _OtherTexts()
+    readable = []
+    for path, oid, size in files:
+        if size > MAX_TEXT_FILE_BYTES:
+            found.skipped[path] = f"{path} exceeds {MAX_TEXT_FILE_BYTES} bytes"
+        else:
+            readable.append((path, oid, size))
+    found.texts = read(readable) if readable else {}
+    found.skipped.update({path: f"{path} could not be read" for path, _, _ in readable if path not in found.texts})
+    return found
 
 
-def _notebook_cells(text: str) -> list[tuple[int, str]] | None:
-    """A notebook's code cells, ``(cell number, source)``, each magic or shell line (and its
-    ``\\`` continuations) read as ``pass``; None if it is not a notebook."""
+@dataclass
+class _Notebook:
+    """A notebook's code cells as Python, ``(cell number, source)``, and what IPython runs that
+    is not Python: each magic or shell line (with its ``\\`` continuations), read as ``pass``,
+    and each cell under a cell magic, as ``(cell number, line, raw text)``."""
+
+    cells: list[tuple[int, str]] = field(default_factory=list)
+    opaque: list[tuple[int, int, str]] = field(default_factory=list)
+
+
+def _notebook_cells(text: str) -> _Notebook | None:
+    """A notebook in format 4 (``cells[].source``) or 3 (``worksheets[].cells[].input``); None
+    for anything else, which the search does not read as a notebook."""
 
     try:
         document = json.loads(text)
     except (ValueError, RecursionError):
         return None
-    cells = document.get("cells") if isinstance(document, dict) else None
-    if not isinstance(cells, list):
+    if not isinstance(document, dict):
         return None
-    found: list[tuple[int, str]] = []
-    for number, cell in enumerate(cells, 1):
-        if not isinstance(cell, dict) or cell.get("cell_type") != "code":
+    if document.get("nbformat") == 3 or "worksheets" in document:
+        worksheets = document.get("worksheets")
+        if not isinstance(worksheets, list) or not all(
+            isinstance(sheet, dict) and isinstance(sheet.get("cells", []), list) for sheet in worksheets
+        ):
+            return None
+        raw_cells = [cell for sheet in worksheets for cell in sheet.get("cells", [])]
+        key = "input"
+    else:
+        raw_cells = document.get("cells")
+        key = "source"
+    if not isinstance(raw_cells, list):
+        return None
+    notebook = _Notebook()
+    for number, cell in enumerate(raw_cells, 1):
+        if not isinstance(cell, dict):
+            return None
+        if cell.get("cell_type") != "code":
             continue
-        source = cell.get("source", "")
+        source = cell.get(key, "")
         source = "".join(part for part in source if isinstance(part, str)) if isinstance(source, list) else source
         if not isinstance(source, str):
             return None
-        first = source.lstrip().split(None, 1)[0] if source.strip() else ""
-        if first.startswith("%%") and first not in _PYTHON_CELL_MAGICS:
-            continue  # ``%%bash``, ``%%html``: the cell is not Python.
-        lines, continued = [], False
-        for line in source.splitlines():
-            magic = continued or _MAGIC.match(line) is not None
-            indent = line[: len(line) - len(line.lstrip())]
-            lines.append(f"{indent}pass" if magic and not continued else "" if magic else line)
-            continued = magic and line.rstrip().endswith("\\")
-        found.append((number, "\n".join(lines) + "\n"))
-    return found
+        _read_cell(notebook, number, source)
+    return notebook
+
+
+def _read_cell(notebook: _Notebook, number: int, source: str) -> None:
+    """One code cell: its Python, and what IPython runs that is not Python."""
+
+    first = source.lstrip().split(None, 1)[0] if source.strip() else ""
+    if first.startswith("%%") and first not in _PYTHON_CELL_MAGICS:
+        # ``%%bash``, ``%%writefile``, ``%%python3``: not Python here, but what
+        # the cell runs or writes may call a builder.
+        notebook.opaque.append((number, 1, source))
+        return
+    lines, continued = [], False
+    for offset, line in enumerate(source.splitlines(), 1):
+        magic = continued or _MAGIC.match(line) is not None
+        if magic:
+            notebook.opaque.append((number, offset, line))
+        indent = line[: len(line) - len(line.lstrip())]
+        lines.append(f"{indent}pass" if magic and not continued else "" if magic else line)
+        continued = magic and line.rstrip().endswith("\\")
+    notebook.cells.append((number, "\n".join(lines) + "\n"))
 
 
 def _parse_cell(source: str, path: str) -> ast.Module | None:
@@ -1895,24 +1951,28 @@ class _CallerSearch:
         self._tails: dict[str, set[str]] = {}
 
     # -- resolution ---------------------------------------------------------
-    def targets(self, stem: str, relative: bool) -> list[str]:
+    def targets(self, stem: str, relative: bool, *, tail: int = 1) -> list[str]:
         """The repository modules an import of ``stem`` may load: exactly when relative, else by path suffix.
 
         An absolute import matches a module whose path ends in it (``svc.builders``
         is ``src/svc/builders.py``), and one whose whole path ends it, for a
         package installed under another prefix (``mypkg.svc.builders`` is
-        ``svc/builders.py``).
+        ``svc/builders.py``). ``tail`` is the fewest components a remapped
+        import keeps: a string's spelling remaps only on two or more
+        (``x.builders`` is no module of the repository's, ``x.svc.builders`` is).
         """
 
         if relative:
             spelled = [f"{stem}.py", f"{stem}/__init__.py"] if stem else ["__init__.py"]
             return [path for path in spelled if path in self.paths]
         found = [*self.by_suffix.get(f"{stem}.py", []), *self.by_suffix.get(f"{stem}/__init__.py", [])]
-        for tail in self._remapped(stem):
-            found.extend(path for path in (f"{tail}.py", f"{tail}/__init__.py") if path in self.paths)
+        for kept in self._remapped(stem, tail):
+            # Matched by suffix too: ``mypkg.builders`` is ``src/builders.py``
+            # when ``package_dir={"mypkg": "src"}`` installs it.
+            found.extend([*self.by_suffix.get(f"{kept}.py", []), *self.by_suffix.get(f"{kept}/__init__.py", [])])
         return list(dict.fromkeys(found))
 
-    def _remapped(self, stem: str) -> list[str]:
+    def _remapped(self, stem: str, tail: int = 1) -> list[str]:
         """What ``stem`` may be if its leading package is a prefix the repository is installed under.
 
         ``mypkg/svc/builders`` may be ``svc/builders``; an import that starts
@@ -1922,28 +1982,28 @@ class _CallerSearch:
         parts = stem.split("/")
         if parts[0] in self.top_names:
             return []
-        return ["/".join(parts[start:]) for start in range(1, len(parts))]
+        return ["/".join(parts[start:]) for start in range(1, len(parts) - tail + 1)]
 
-    def carried(self, stem: str, relative: bool) -> set[str]:
+    def carried(self, stem: str, relative: bool, *, tail: int = 1) -> set[str]:
         """The builder names a module ``stem`` names binds."""
 
         found: set[str] = set()
-        for path in self.targets(stem, relative):
+        for path in self.targets(stem, relative, tail=tail):
             found |= self.names.get(path, set())
         return found
 
-    def refs(self, stem: str, relative: bool) -> dict[str, tuple[str, bool]]:
+    def refs(self, stem: str, relative: bool, *, tail: int = 1) -> dict[str, tuple[str, bool]]:
         """The names a module ``stem`` names binds to a module that reaches a builder."""
 
         found: dict[str, tuple[str, bool]] = {}
-        for path in self.targets(stem, relative):
+        for path in self.targets(stem, relative, tail=tail):
             found.update(self.module_refs.get(path, {}))
         return found
 
-    def reaches(self, stem: str, relative: bool) -> bool:
+    def reaches(self, stem: str, relative: bool, *, tail: int = 1) -> bool:
         """Whether a module ``stem`` names binds a builder or a module on the way to one, or is a package above one."""
 
-        if self.carried(stem, relative) or self.refs(stem, relative):
+        if self.carried(stem, relative, tail=tail) or self.refs(stem, relative, tail=tail):
             return True
         holders = [*self.names, *self.module_refs]
         if relative:
@@ -1951,7 +2011,7 @@ class _CallerSearch:
         if any(f"/{stem}/" in f"/{path}" for path in holders):
             return True
         # A package installed under another prefix: ``mypkg.svc`` above ``svc/builders.py``.
-        return any(path.startswith(tail + "/") for tail in self._remapped(stem) for path in holders)
+        return any(f"/{kept}/" in f"/{path}" for kept in self._remapped(stem, tail) for path in holders)
 
     def import_binding(self, alias: ast.alias) -> tuple[str | None, str]:
         """The name ``import a.b.c [as m]`` binds to a module that reaches a builder, and that module's stem.
@@ -2043,25 +2103,43 @@ class _CallerSearch:
             comps = re.split(r"[./\\:]", re.sub(r"\.py[cw]?(?=:|$)", "", body))
             # A piece that is only a module's spelling and the separator its
             # computed rest follows (``"svc."``), or that starts with a
-            # ``.build`` appended to a module named elsewhere.
+            # separator and spells the end of a module's path, a builder after
+            # it, or a builder alone, appended to a name computed before it
+            # (``".builders"``, ``"/builders.py"``, ``".build"``).
             open_end = piece and trailing in {".", ":"} and match.start() == 0 and match.end() == len(text)
-            appended = piece and bool(leading) and match.start() == 0 and comps[0] in self.all_names
+            appended = piece and bool(leading) and match.start() == 0 and self._spells_tail(comps)
             if appended or self._spelling_reaches(comps, open_end=open_end):
                 return match.start(), match.group(0)
         return None
+
+    def _spells_tail(self, comps: list[str]) -> bool:
+        """Whether ``comps`` spell a builder, or the end of a reaching module's path with nothing
+        after it but a name that module binds to a builder."""
+
+        if comps[0] in self.all_names:
+            return True
+        for path in [*self.names, *self.module_refs]:
+            parts = [part for part in PurePosixPath(path).with_suffix("").parts if part != "__init__"]
+            holds = self.names.get(path, set()) | set(self.module_refs.get(path, {}))
+            for cut in range(1, min(len(comps), len(parts)) + 1):
+                if parts[-cut:] == comps[:cut] and (cut == len(comps) or comps[cut] in holds):
+                    return True
+        return False
 
     def _spelling_reaches(self, comps: list[str], *, open_end: bool) -> bool:
         stem = ""
         for k, comp in enumerate(comps):
             stem = _join(stem, comp)
-            holds = self.carried(stem, False) | set(self.refs(stem, False))
             if k + 1 < len(comps):
+                holds = self.carried(stem, False) | set(self.refs(stem, False))
                 if comps[k + 1] in holds:
-                    return True  # ``svc.builders.build``, ``svc.builders:build``, ``builders.build``.
+                    return True  # ``svc.builders.build``, ``svc.builders:build``, ``x.builders.build``.
                 continue
-            if holds and k >= 1:
-                return True  # The module itself: ``svc.builders``.
-            return open_end and self.reaches(stem, False)  # ``svc.`` or ``builders.``, and a computed rest.
+            # The module alone is a module of the repository's only when a
+            # remapped spelling keeps two components (not ``x.builders``).
+            if k >= 1 and (self.carried(stem, False, tail=2) or self.refs(stem, False, tail=2)):
+                return True  # The module itself: ``svc.builders``, ``mypkg.svc.builders``.
+            return open_end and self.reaches(stem, False, tail=2)  # ``svc.``, and a computed rest.
         return False
 
     def module_tails(self) -> dict[str, set[str]]:
@@ -2185,13 +2263,21 @@ class _CallerSearch:
         found, unfinished = self._python_places(scope, pattern)
         if unfinished is not None:
             return found, unfinished
-        texts, unread = self.index.other_texts()
-        for path in sorted(texts):
+        other = self.index.other_texts()
+        if other.incomplete is not None:
+            return found, other.incomplete
+        for path in sorted(other.texts):
             if path == scope or path.startswith(scope + "/"):
                 continue
-            place = self._text_place(path, texts[path], pattern)
+            place = self._text_place(path, other.texts[path], pattern)
             if place is not None:
                 found.append(Interference("caller", path, place[0], place[1]))
+        # A file the search did not read leaves it open only outside the scope,
+        # which the comparison reads itself.
+        unread = next(
+            (why for path, why in sorted(other.skipped.items()) if not (path == scope or path.startswith(scope + "/"))),
+            None,
+        )
         return found, unread
 
     def _python_places(self, scope: str, pattern: re.Pattern[str]) -> tuple[list[Interference], str | None]:
@@ -2218,34 +2304,48 @@ class _CallerSearch:
     def _text_place(self, path: str, text: str, pattern: re.Pattern[str]) -> tuple[int, str] | None:
         """Where a config file names a builder's module, or a notebook's code may call a builder (#1148)."""
 
-        cells = _notebook_cells(text) if path.lower().endswith(".ipynb") else None
-        if cells is None:
+        if not path.lower().endswith(".ipynb"):
             spelled = self.spelled_module(text, paths=False)
             if spelled is None:
                 return None
             return text.count("\n", 0, spelled[0]) + 1, f"names {spelled[1]!r}"
-        return self._notebook_place(path, cells, pattern)
+        notebook = _notebook_cells(text)
+        if notebook is None:
+            # A notebook the search cannot read (another format, invalid JSON)
+            # is a place when it spells what reaches a builder.
+            word = self._spells(text)
+            return None if word is None else (1, f"is a notebook the search cannot read, and spells {word!r}")
+        return self._notebook_place(path, notebook, pattern)
 
-    def _notebook_place(
-        self, path: str, cells: list[tuple[int, str]], pattern: re.Pattern[str]
-    ) -> tuple[int, str] | None:
+    def _spells(self, text: str) -> str | None:
+        """A builder's name or a module on the way to one that ``text`` spells, or None."""
+
+        word = self.words(dynamic=False).search(text) or _STAR_IMPORT.search(text)
+        if word is not None:
+            return word.group(0)
+        return None if text.isascii() else "non-ASCII names"
+
+    def _notebook_place(self, path: str, notebook: _Notebook, pattern: re.Pattern[str]) -> tuple[int, str] | None:
         """Where a notebook's code cells may call a builder, read as one module.
 
-        A cell that does not parse, and spells a builder's name or a module on
-        the way to one, may call it: it is the place. One that spells neither is
-        left out, and the rest are read together.
+        What IPython runs that is not Python (a magic or shell line, a cell
+        under a cell magic) and a cell that does not parse are each a place
+        when they spell a builder's name or a module on the way to one. A cell
+        that spells neither is left out, and the rest are read together.
         """
 
-        names = self.words(dynamic=False)
+        for number, line, raw in notebook.opaque:
+            word = self._spells(raw)
+            if word is not None:
+                return 1, f"runs a magic or shell command that spells {word!r} (code cell {number}, line {line})"
         read: list[tuple[int, str]] = []
-        for number, source in cells:
+        for number, source in notebook.cells:
             if _parse_cell(source, path) is not None:
                 read.append((number, source))
                 continue
-            word = names.search(source) or _STAR_IMPORT.search(source)
-            if word is not None or not source.isascii():
-                spelled = word.group(0) if word else "non-ASCII names"
-                return 1, f"has a code cell that does not parse and spells {spelled!r} (code cell {number})"
+            word = self._spells(source)
+            if word is not None:
+                return 1, f"has a code cell that does not parse and spells {word!r} (code cell {number})"
         where = [(number, offset) for number, source in read for offset in range(1, source.count("\n") + 1)]
         code = "".join(source for _, source in read)
         if not (pattern.search(code) or _STAR_IMPORT.search(code) or not code.isascii()):
@@ -2259,6 +2359,32 @@ class _CallerSearch:
             return None
         cell, line = where[place[0] - 1] if 0 < place[0] <= len(where) else (0, place[0])
         return 1, f"{place[1]} (code cell {cell}, line {line})"
+
+
+def _pieces(node: ast.Constant, parent: ast.AST | None) -> list[tuple[str, bool]]:
+    """A string, and each piece of a name built at run time from it: ``(text, is a piece)``.
+
+    A piece is an f-string's text, an operand of ``+`` or ``%``, or the text
+    between a ``.format`` or ``%`` template's placeholders. A string with
+    spaces in its text is a message, not a name (``f"backend.{key} is required"``).
+    """
+
+    text = node.value
+    if isinstance(parent, ast.JoinedStr):
+        prose = any(
+            isinstance(value, ast.Constant) and isinstance(value.value, str) and re.search(r"\s", value.value)
+            for value in parent.values
+        )
+        return [(text, not prose)]
+    if isinstance(parent, ast.Attribute) and parent.attr == "format" and parent.value is node:
+        fields = _FORMAT_FIELD
+    elif isinstance(parent, ast.BinOp) and isinstance(parent.op, ast.Mod) and parent.left is node:
+        fields = _PERCENT_FIELD
+    else:
+        return [(text, isinstance(parent, ast.BinOp) and isinstance(parent.op, ast.Add | ast.Mod))]
+    if re.search(r"\s", text):
+        return [(text, False)]
+    return [*((segment, True) for segment in fields.split(text) if segment), (text, True)]
 
 
 class _CallerScan:
@@ -2370,17 +2496,14 @@ class _CallerScan:
         elif isinstance(node, ast.Constant) and isinstance(node.value, str) and not isinstance(parent, ast.Expr):
             # Any string that spells a module reaching a builder, whatever
             # reads it; a bare string statement (a docstring) is never run.
-            # A piece of a name built at run time; an f-string with spaces in
-            # its text is a message, not a name (``f"backend.{key} is required"``).
-            piece = (
-                (isinstance(parent, ast.JoinedStr) and not any(
-                    isinstance(value, ast.Constant) and isinstance(value.value, str) and re.search(r"\s", value.value)
-                    for value in parent.values
-                ))
-                or (isinstance(parent, ast.BinOp) and isinstance(parent.op, ast.Add | ast.Mod))
-                or (isinstance(parent, ast.Attribute) and parent.attr == "format")
+            spelled = next(
+                (
+                    found
+                    for text, piece in _pieces(node, parent)
+                    if (found := self.search.spelled_module(text, piece=piece)) is not None
+                ),
+                None,
             )
-            spelled = self.search.spelled_module(node.value, piece=piece)
             if spelled is not None:
                 self._place(node, f"names {spelled[1]!r} in a string")
 

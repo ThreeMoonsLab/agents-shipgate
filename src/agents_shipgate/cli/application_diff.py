@@ -2135,8 +2135,8 @@ _OUTSIDE_ASSUMPTION = (
     "read scope but those named: every Python file, notebook and TOML, CFG, INI and YAML file of "
     "the repository, test code aside, was searched for one on each side, but a call from code "
     "outside the repository or a submodule, from another kind of file (JSON, a shell script, a "
-    "Dockerfile), or through a name built at run time from pieces that spell none of the builder's "
-    "modules is not seen."
+    "Dockerfile), or through a name built at run time from words none of which spells a builder's "
+    "module or the end of one after a separator, such as '.'.join(['svc', 'builders']), is not seen."
 )
 
 

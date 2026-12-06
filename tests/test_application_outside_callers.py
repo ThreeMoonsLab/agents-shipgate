@@ -18,6 +18,8 @@ unobservable, so:
 
 from __future__ import annotations
 
+import json
+
 import pytest
 from test_application_diff import commit, run
 from test_application_diff import repo as repo
@@ -311,6 +313,34 @@ ROUTES = {
         "import registry\n\nagent = registry.lookup('svc').builders.build([])\n",
         "main.py:3",
     ),
+    # #1148 review round 2: the end of a module's path appended to a package
+    # computed elsewhere, however the string is built.
+    "a_module_tail_appended": (
+        "from werkzeug.utils import import_string\n\nPKG = 'svc'\nagent = import_string(PKG + '.builders').build([])\n",
+        "main.py:4",
+    ),
+    "a_module_tail_in_an_f_string": (
+        "from werkzeug.utils import import_string\n\nPKG = 'svc'\nagent = import_string(f'{PKG}.builders').build([])\n",
+        "main.py:4",
+    ),
+    "a_module_tail_in_a_format_template": (
+        "from werkzeug.utils import import_string\n\nPKG = 'svc'\n"
+        "agent = import_string('{}.builders'.format(PKG)).build([])\n",
+        "main.py:4",
+    ),
+    "a_module_tail_in_a_percent_template": (
+        "from werkzeug.utils import import_string\n\nPKG = 'svc'\nagent = import_string('%s.builders' % PKG).build([])\n",
+        "main.py:4",
+    ),
+    "a_module_tail_loaded_then_used": (
+        "from werkzeug.utils import import_string\n\nPKG = 'svc'\nmod = import_string(PKG + '.builders')\n"
+        "agent = mod.build([])\n",
+        "main.py:4",
+    ),
+    "a_file_tail_appended": (
+        "import sys\nfrom tools import run_file\n\nns = run_file(sys.argv[1] + '/builders.py')\n",
+        "main.py:4",
+    ),
 }
 
 
@@ -363,8 +393,6 @@ def test_a_config_file_that_names_no_builder_is_not_a_caller(repo):
 
 
 def _notebook(*cells: str) -> str:
-    import json
-
     return json.dumps(
         {
             "cells": [{"cell_type": "code", "source": cell.splitlines(keepends=True)} for cell in cells],
@@ -411,13 +439,92 @@ def test_a_notebook_that_reaches_no_builder_is_not_a_caller(repo):
     notebook = _notebook(
         "%matplotlib inline\nimport json\nprint(json.dumps({'svc': 1}))",
         "if True:\n    !pip install x \\\n        y\n",
-        "%%bash\necho svc builders build",
+        "%%bash\necho hello",
         "import asyncio\nawait asyncio.sleep(0)",
         "pip install requests",
     )
     base = commit(repo, _base("sdk", **{"demo.ipynb": notebook}))
     head = commit(repo, {"svc/default_agent.py": AFTER})
     assert run(repo, base, head)["comparison_status"] == "compared"
+
+
+#: #1148 review round 2: what IPython runs that is not Python, a notebook in
+#: format 3, and one the search cannot read, each spelling a route to the
+#: builder, with the place's text.
+_ALIAS_CALL = "from svc import builders as b\nagent = b.build([b.read_record, b.delete_record])"
+NOTEBOOK_ROUTES = {
+    "a_line_magic_that_runs_python": (
+        _notebook("from svc.builders import build, delete_record, read_record\n%time agent = build([read_record])"),
+        "runs a magic or shell command that spells 'build' (code cell 1, line 2)",
+    ),
+    "a_cell_magic_that_runs_another_python": (
+        _notebook("%%python3\n" + _ALIAS_CALL),
+        "runs a magic or shell command that spells 'svc' (code cell 1, line 1)",
+    ),
+    "a_cell_magic_that_writes_a_file": (
+        _notebook("%%writefile run.py\n" + _ALIAS_CALL),
+        "runs a magic or shell command that spells 'svc' (code cell 1, line 1)",
+    ),
+    "a_shell_line_that_runs_python": (
+        _notebook('!python -c "from svc import builders as b; b.build([])"'),
+        "runs a magic or shell command that spells 'svc' (code cell 1, line 1)",
+    ),
+    "a_notebook_in_format_3": (
+        json.dumps(
+            {
+                "worksheets": [{"cells": [{"cell_type": "code", "input": _ALIAS_CALL.splitlines(keepends=True)}]}],
+                "metadata": {},
+                "nbformat": 3,
+                "nbformat_minor": 0,
+            }
+        ),
+        "uses b.build (code cell 1, line 2)",
+    ),
+    "a_notebook_the_search_cannot_read": (
+        '{"cells": {"0": {"cell_type": "code", "source": "from svc import builders as b"}}, "nbformat": 4}',
+        "is a notebook the search cannot read, and spells 'svc'",
+    ),
+}
+
+
+@pytest.mark.parametrize("route", sorted(NOTEBOOK_ROUTES))
+def test_a_notebook_route_ipython_runs_is_a_caller(repo, route):
+    notebook, text = NOTEBOOK_ROUTES[route]
+    base = commit(repo, _base("sdk", **{"demo.ipynb": notebook}))
+    head = commit(repo, {"svc/default_agent.py": AFTER})
+    result = run(repo, base, head)
+    assert result["comparison_status"] == "partial"
+    assert f"the repository's demo.ipynb:1 {text}" in _removed(result)["caveats"][0]["reason"]
+
+
+@pytest.mark.parametrize(
+    ("builders", "importer"),
+    [
+        ("src/builders.py", "from mypkg.builders import build\n\nagent = build([])\n"),
+        ("src/svc/builders.py", "from mypkg.svc.builders import build\n\nagent = build([])\n"),
+    ],
+)
+def test_a_package_installed_from_a_source_directory_is_remapped(repo, builders, importer):
+    # ``package_dir={"mypkg": "src"}``: the repository's ``src`` is ``mypkg``.
+    package = builders.rsplit("/", 1)[0]
+    relative_before = "from .builders import build, delete_record, read_record\n\nagent = build([read_record, delete_record])\n"
+    relative_after = "from .builders import build, read_record\n\nagent = build([read_record])\n"
+    files = {"src/__init__.py": "", f"{package}/__init__.py": "", builders: SDK_BUILDERS}
+    base = commit(repo, {**files, f"{package}/default_agent.py": relative_before, "main.py": importer})
+    head = commit(repo, {f"{package}/default_agent.py": relative_after})
+    result = run(repo, base, head)
+    assert result["comparison_status"] == "partial"
+    assert _caveat_places(_removed(result)) == {"main.py:3"}
+
+
+def test_an_unreadable_config_file_inside_the_scope_is_read_by_the_comparison(repo):
+    base = commit(repo, _base("sdk", **{"svc/x.toml": b"name = '\xff\xfe'\n"}))
+    head = commit(repo, {"svc/default_agent.py": AFTER})
+    assert run(repo, base, head)["comparison_status"] == "compared"
+    outside = commit(repo, {"conf/x.toml": b"name = '\xff\xfe'\n"})
+    result = run(repo, base, outside)
+    for caveat in _removed(result)["caveats"]:
+        assert "the search did not finish (conf/x.toml was not readable)" in caveat["reason"]
 
 
 def test_a_script_without_an_extension_is_placed_at_its_own_line(repo):
@@ -451,7 +558,7 @@ def test_the_answer_states_what_the_outside_search_cannot_see(repo):
     result = run(repo, base, head)
     assert result["comparison_status"] == "compared"
     (assumption,) = [item for item in result.get("assumptions", []) if "no caller outside the read scope" in item]
-    for unseen in ("outside the repository", "submodule", "JSON", "name built at run time", "notebook"):
+    for unseen in ("outside the repository", "submodule", "JSON", "name built at run time", "'.'.join", "notebook"):
         assert unseen in assumption
     assert f"Assumed: {assumption}" in _text(repo, base, head)
     # At the repository's root every call is read: nothing is assumed of callers.
