@@ -474,7 +474,7 @@
   "tests/test_config_error_attribution.py": 66.2,
   "tests/test_application_observed_rows.py": 36.5,
   "tests/test_application_evidence.py": 55.0,
-  "tests/test_application_outside_callers.py": 217.7
+  "tests/test_application_outside_callers.py": 251.7
  },
  "measured_at": "cbff1ef0b101",
  "measurement": {
@@ -1010,12 +1010,12 @@
   },
   {
    "source": "junit",
-   "measured_at": "issue #1148 outside-caller search, review round 3",
-   "report_sha256": "b3b5d0052fa79d2f384ec64a0d9004cb0027518022dcb6533b3a05b8f1e9e3f6",
+   "measured_at": "issue #1148 outside-caller search, review round 4",
+   "report_sha256": "c54fdbd44cf8e6b608beee984996819d66cc8e86906ce38b3347d1c3d7b0b238",
    "files": {
-    "tests/test_application_outside_callers.py": 217.7
+    "tests/test_application_outside_callers.py": 251.7
    },
-   "case_count": 127,
+   "case_count": 149,
    "command": "python -m pytest -p no:xdist tests/test_application_outside_callers.py --junitxml=application-outside-callers.xml",
    "time_basis": "JUnit testcase time; original full-suite measurements retained"
   }
