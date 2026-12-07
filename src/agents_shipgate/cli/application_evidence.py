@@ -626,11 +626,20 @@ def build_index(
     return index
 
 
+#: ``uv run`` on the script itself (``--script``, or nothing but options), which
+#: runs Python without naming it; not ``uv run bash``.
+_UV_SCRIPT = re.compile(
+    rb"(?:[/\s]|-S)uv\s(?:\S+\s+)*?run(?:\s(?:.*\s)?(?:--script|-s|--gui-script)(?:\s|$)|(?:\s+-\S+)*\s*$)"
+)
+
+
 def _python_script(head: bytes) -> bool:
-    """Whether a file's first line is a shebang that runs Python."""
+    """Whether a file's first line is a shebang that runs Python: it names it, or PyPy, or is ``uv run --script``."""
 
     first = head.split(b"\n", 1)[0]
-    return first.startswith(b"#!") and b"python" in first
+    if not first.startswith(b"#!"):
+        return False
+    return b"python" in first or b"pypy" in first or _UV_SCRIPT.search(first) is not None
 
 
 def _over_bounds(product: list[tuple[str, str, int]]) -> str | None:

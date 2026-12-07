@@ -373,8 +373,9 @@ the same whole-repository pass looks, in every product file the comparison
 does not read, for code that may reach one of the builders the arguments pass
 through: every other Python file (outside the scope, or under a directory
 the census skips inside it) and, wherever it is, the root included, a `.pyw`
-file, a script without an extension that runs Python, a notebook, and a
-TOML, CFG, INI or YAML file. Test code is not searched, by the path rule
+file, a script without an extension that runs Python (its first line names
+it or PyPy, or is `uv run --script`), a notebook, and a TOML, CFG, INI or
+YAML file. Test code is not searched, by the path rule
 discovery uses: a file under a `test/` or `tests/` directory, or named
 `test_*`, `*_test.py`, `test.py`, `tests.py` or `conftest.py`. So
 `test/run.py` and `scripts/test_smoke.py` are not read, but `tests_util.py`
@@ -467,22 +468,29 @@ not finish — over the bounds above, a file that does not parse or read,
 config and notebook files past their own bounds (20,000 files, 128 MB), one
 of them over 16 MB or unreadable wherever it is, re-exports through more than 16 rounds, a builder's module the search
 did not read — is the same caveat, naming why. With no such call the row is
-established as before. Whenever the search runs, the answer's `assumptions`
-states what was read where and what it cannot see (`Assumed: A builder whose
-parameters supply an agent's lists is assumed to have no caller but those the
-comparison reads and those named. The comparison reads the .py files inside
-the read scope but those under a hidden, vendored, test or
-virtual-environment directory; every other Python file …`): a call from code outside the
-repository or a submodule, from another kind of file (JSON, a shell script, a
-Dockerfile), or through a name built at run time from words none of which
-spells a builder's module or the end of one after a separator
-(`'.'.join(['svc', 'builders'])`), or through a package of the repository
-imported under another prefix and then re-exported, star-imported or handed
-to other code (`from mypkg.svc import *`, `inspect.getmembers(svc)`). At the
-repository's root the comparison reads every `.py` file its census walks, so
-a builder called with different lists from more than one of them stays a
-named limit; the search still runs there, for the files no reader reads, and
-the assumption is stated.
+established as before.
+
+Whenever the search runs, the answer's `assumptions` states what was not
+seen, in two entries (`Assumed: …`):
+
+- **Inside the read scope**, a call is seen only where the comparison's reader
+  follows it. The routes above are the search's, for the files the comparison
+  does not read. In a `.py` file it does read, a call through a string
+  (`import_string('svc.builders:build')`, `symbol_by_name`, `pydoc.locate`,
+  `pkgutil.resolve_name`, `sys.modules['svc.builders']`), `exec` or `eval`, or
+  another package prefix (`from mypkg.svc.builders import build`) is not seen.
+- **Everywhere else**, the search does not see a call from code outside the
+  repository or a submodule, from another kind of file (JSON, a shell script,
+  a Dockerfile), by a name built at run time from pieces none of which spells
+  the builder's module or, after a separator, the end of it
+  (`'.'.join(['svc', 'builders'])`), or through a package of the repository
+  imported under another prefix and then re-exported, star-imported or handed
+  to other code (`from mypkg.svc import *`, `inspect.getmembers(svc)`).
+
+At the repository's root the comparison reads every `.py` file its census
+walks, so a builder called with different lists from more than one of them
+stays a named limit; the search still runs there, for the files no reader
+reads, and both are stated.
 
 ## A scope derived from the change
 

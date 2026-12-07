@@ -2128,27 +2128,32 @@ _ASSUMPTION = (
     "(reflection, exec, computed imports). Every Python file of the repository was searched "
     "for both on each side, and a whole-program doubt is raised only where that search found one."
 )
-#: What the search for a builder's callers the comparison does not read
-#: cannot see (#1148), stated once per answer whenever that search ran: at
-#: any scope, the repository's root included.
+#: What is not seen of a builder's callers (#1148), stated once per answer
+#: whenever the caller search ran, at any scope, the repository's root
+#: included: by the reader, in the files it reads, and by the search, in the
+#: rest.
+_INSIDE_ASSUMPTION = (
+    "In the .py files read inside the read scope, a builder whose parameters supply an agent's lists "
+    "is assumed to have no caller but those the reader follows. It does not follow a name in a string "
+    "(import_string('svc.builders:build'), symbol_by_name, pydoc.locate, pkgutil.resolve_name, "
+    "sys.modules), exec, eval or another package prefix (from mypkg.svc.builders import build)."
+)
 _OUTSIDE_ASSUMPTION = (
-    "A builder whose parameters supply an agent's lists is assumed to have no caller but those the "
-    "comparison reads and those named. The comparison reads the .py files inside the read scope but "
-    "those under a hidden, vendored, test or virtual-environment directory; every other Python file "
-    "of the repository (those, a .pyw file and a script without an extension that runs Python "
-    "included) and every notebook and TOML, CFG, INI and YAML file, wherever it is, test code aside, "
-    "was searched for one on each side. A call from code outside the repository or a submodule, from "
-    "another kind of file (JSON, a shell script, a Dockerfile), through a name built at run time from "
-    "words none of which spells a builder's module or the end of one after a separator, such as "
-    "'.'.join(['svc', 'builders']), or through a package of the repository imported under another "
-    "prefix and then re-exported, star-imported or handed to other code, is not seen."
+    "Elsewhere, such a builder is assumed to have no caller but those named. All other Python (.pyw "
+    "files, scripts without an extension and the scope's hidden, vendored, test and "
+    "virtual-environment directories included), notebooks and TOML, CFG, INI and YAML files were "
+    "searched on both sides, test code aside. Not seen: a call from outside the repository, a "
+    "submodule or another kind of file (JSON, a shell script, a Dockerfile); by a name built at run "
+    "time from pieces that spell neither the builder's module nor, after a separator, its end "
+    "('.'.join(['svc', 'builders'])); or through a package of the repository imported under another "
+    "prefix, then re-exported, star-imported or handed to other code."
 )
 
 
 def _assumptions(*, answered: bool, searched: bool) -> dict[str, list[str]]:
     """The top-level ``assumptions`` of an answer: each search's, when it ran; nothing when neither did."""
 
-    stated = ([_ASSUMPTION] if answered else []) + ([_OUTSIDE_ASSUMPTION] if searched else [])
+    stated = ([_ASSUMPTION] if answered else []) + ([_INSIDE_ASSUMPTION, _OUTSIDE_ASSUMPTION] if searched else [])
     return {"assumptions": stated} if stated else {}
 
 
@@ -2895,7 +2900,7 @@ def _outside_callers(side: Observations, scope: str, index: Callable[[], Evidenc
     establish: every row of the agent states its change as read, about the
     call that supplied it, with the places as a caveat (#1147). Returns
     whether the search ran: what it cannot see is then the answer's
-    assumption (``_OUTSIDE_ASSUMPTION``).
+    assumptions (``_INSIDE_ASSUMPTION``, ``_OUTSIDE_ASSUMPTION``).
     """
 
     if not side.supplied:

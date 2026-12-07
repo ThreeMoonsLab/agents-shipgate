@@ -844,6 +844,41 @@ def test_a_script_without_an_extension_is_placed_at_its_own_line(repo):
     assert _caveat_places(_removed(result)) == {"bin/run:3"}
 
 
+def test_a_script_uv_runs_is_a_python_script(repo):
+    script = "#!/usr/bin/env -S uv run --script\n# /// script\n# ///\nfrom svc.builders import build\nagent = build([])\n"
+    base = commit(repo, _base("sdk", **{"bin/run": script}))
+    head = commit(repo, {"svc/default_agent.py": AFTER})
+    result = run(repo, base, head)
+    assert result["comparison_status"] == "partial"
+    assert _caveat_places(_removed(result)) == {"bin/run:5"}
+
+
+@pytest.mark.parametrize(
+    ("first", "python"),
+    [
+        ("#!/usr/bin/env -S uv run --script", True),
+        ("#!/usr/bin/env -S uv run -s", True),
+        ("#!/usr/bin/env -Suv run --script", True),
+        ("#!/usr/bin/env -S uv run --quiet --with rich --script", True),
+        ("#!/usr/bin/env -S uv --quiet run --gui-script\r", True),
+        ("#!/usr/local/bin/uv run", True),
+        ("#!/usr/bin/env -S uv run --quiet", True),
+        ("#!/usr/bin/env pypy3", True),
+        ("#!/usr/bin/env -S uv run python", True),
+        # Another program uv runs, and no uv at all: read as Python, one that
+        # does not parse would leave every search of the repository open.
+        ("#!/usr/bin/env -S uv run bash", False),
+        ("#!/usr/bin/env -S uv run --with rich bash", False),
+        ("#!/usr/bin/env -S uv tool run ruff", False),
+        ("#!/usr/bin/env -S louv run --script", False),
+        ("#!/bin/sh", False),
+        ("uv run --script", False),
+    ],
+)
+def test_a_shebang_that_runs_python(first, python):
+    assert application_evidence._python_script(f"{first}\nrun --script\n".encode()) is python
+
+
 def test_a_re_export_chain_past_the_round_bound_leaves_the_census_open(repo):
     # lib/z00 re-exports from lib/z01 … lib/z19 from svc.builders: read in
     # path order, each round settles one more link, so 20 links pass the
@@ -866,31 +901,46 @@ def test_the_answer_states_what_the_outside_search_cannot_see(repo):
     head = commit(repo, {"svc/default_agent.py": AFTER})
     result = run(repo, base, head)
     assert result["comparison_status"] == "compared"
-    (assumption,) = [item for item in result.get("assumptions", []) if "no caller but those the comparison reads" in item]
+    inside, elsewhere = [item for item in result["assumptions"] if "assumed to have no caller but those" in item]
+    # Inside the scope only what the reader follows is seen (the search does
+    # not read it), so each route it does not follow is named.
+    assert inside.startswith("In the .py files read inside the read scope, ") and "no caller but those the reader follows" in inside
+    for unseen in (
+        "import_string('svc.builders:build')",
+        "symbol_by_name",
+        "pydoc.locate",
+        "pkgutil.resolve_name",
+        "sys.modules",
+        "exec, eval",
+        "another package prefix (from mypkg.svc.builders import build)",
+    ):
+        assert unseen in inside
     for unseen in (
         "outside the repository",
         "submodule",
         "JSON",
         "name built at run time",
         "'.'.join",
-        "imported under another prefix and then re-exported, star-imported or handed to other code",
+        "a shell script",
+        "a Dockerfile",
+        "imported under another prefix, then re-exported, star-imported or handed to other code",
     ):
-        assert unseen in assumption
+        assert unseen in elsewhere
     for searched in (
-        "The comparison reads the .py files inside the read scope",
-        "but those under a hidden, vendored, test or virtual-environment directory",
-        "a .pyw file",
-        "without an extension",
-        "notebook",
+        ".pyw files",
+        "scripts without an extension",
+        "hidden, vendored, test and virtual-environment directories",
+        "notebooks and TOML, CFG, INI and YAML files were searched on both sides, test code aside",
     ):
-        assert searched in assumption
-    assert f"Assumed: {assumption}" in _text(repo, base, head)
+        assert searched in elsewhere
+    text = _text(repo, base, head)
+    assert f"Assumed: {inside}\nAssumed: {elsewhere}\n" in text
     # At the repository's root the comparison reads every .py file but no
     # notebook, config file or script without an extension: the search runs,
-    # and its assumption is stated.
+    # and both are stated.
     whole = run(repo, base, head, "--scope", ".")
     assert whole["comparison_status"] == "compared"
-    assert assumption in whole["assumptions"]
+    assert [item for item in whole["assumptions"] if "assumed to have no caller but those" in item] == [inside, elsewhere]
 
 
 def test_a_config_file_over_the_bound_leaves_the_census_open(repo, monkeypatch):
