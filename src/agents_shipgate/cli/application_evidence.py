@@ -1764,10 +1764,12 @@ _SPELLING = re.compile(r"([./\\:]?)([A-Za-z_]\w*(?:[./\\:][A-Za-z_]\w*)*)([./\\:
 #: The placeholders a ``str.format`` or ``%`` template's computed parts fill.
 _FORMAT_FIELD = re.compile(r"\{[^{}]*\}")
 _PERCENT_FIELD = re.compile(r"%(?:\([^()]*\))?[-#0 +]*(?:\*|[1-9]\d*)?(?:\.(?:\*|\d+))?[a-zA-Z]")
-#: A URL. Tried only where a run of its scheme's characters starts: tried at
-#: each of them, a long run that is no URL (committed hex, a token) costs the
-#: square of its length.
-_URL = re.compile(r"(?<![\w+.\-])[\w+.\-]+://\S*")
+#: A URL, to a quote, a comma or a bracket. Only of a scheme that names another
+#: host: ``module://svc.builders`` and ``file://svc/builders.py`` name code
+#: here. Tried only where a run of a scheme's characters starts: tried at each
+#: of them, a long run that is no URL (committed hex, a token) costs the square
+#: of its length.
+_URL = re.compile(r"(?<![\w+.\-])(?i:(?:git\+)?(?:https?|wss?|s?ftps?|ssh|git))://[^\s\"'`,<>()\[\]{}]*")
 _WORD = re.compile(r"\w+")
 #: Lines of a notebook cell that IPython runs as a magic or a shell command.
 _MAGIC = re.compile(r"^\s*[%!]")
