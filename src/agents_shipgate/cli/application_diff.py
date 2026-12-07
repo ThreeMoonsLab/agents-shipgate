@@ -2773,7 +2773,6 @@ def _raise_writes(
         key for key in side.agents
         if key[1] in names_touched or key[0] in sources_touched or None in sources_touched
     }
-    writes = evidence.writes_and_escapes()
     known = {
         key: (
             key[0] if not repository_scope else f"{repository_scope}/{key[0]}",
@@ -2792,15 +2791,7 @@ def _raise_writes(
         module, names, _ = known[(source, agent)]
         # Set aside only through a name surely bound to that other agent.
         others = [(path, settled) for key, (path, _, settled) in known.items() if key != (source, agent)]
-        withheld, caveats = [], []
-        for item in writes:
-            about = _reaches(item, names, module, others)
-            if about is False or (about is None and item.kind == "escape"):
-                continue
-            beside = item.path == module or module in evidence.imports.get(item.path, ())
-            if item.handed_on and not beside and item.target not in names:
-                continue
-            (withheld if about and item.kind == "capability" and not item.copy else caveats).append(item)
+        withheld, caveats = _writes_about(evidence, names, module, others)
         bindings = [key[2] for key in side.bindings if key[:2] == (source, agent)]
         if withheld:
             message = (
@@ -2817,6 +2808,24 @@ def _raise_writes(
             )
             for tool in [None, *bindings]:
                 side.gap(message, source=source, agent=agent, tool=tool, doubts=(DOUBT_CONSTRUCTION,))
+
+
+def _writes_about(
+    evidence: EvidenceIndex, names: set[str], module: str, others: list[tuple[str, set[str] | _Settled]]
+) -> tuple[list[Interference], list[Interference]]:
+    """The writes that withhold this agent's rows, and those that are only a caveat on them."""
+
+    withheld: list[Interference] = []
+    caveats: list[Interference] = []
+    for item in evidence.writes_and_escapes():
+        about = _reaches(item, names, module, others)
+        if about is False or (about is None and item.kind == "escape"):
+            continue
+        beside = item.path == module or module in evidence.imports.get(item.path, ())
+        if item.handed_on and not beside and item.target not in names:
+            continue
+        (withheld if about and item.kind == "capability" and not item.copy else caveats).append(item)
+    return withheld, caveats
 
 
 def _caveat_place(scope: str, place: str | None) -> str | None:
