@@ -2003,6 +2003,21 @@ def _exports(tree: ast.Module) -> _Exports:
     return exports
 
 
+def _module_names(tree: ast.Module) -> frozenset[str]:
+    """Every name a module's module-level statements bind, but what a star import does."""
+
+    names: set[str] = set()
+    for node in _module_level(tree):
+        if isinstance(node, ast.Import | ast.ImportFrom):
+            names.update(alias.asname or alias.name.split(".", 1)[0] for alias in node.names)
+        elif isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
+            names.add(node.name)
+        elif isinstance(node, ast.Assign | ast.AnnAssign) and node.value is not None:
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            names.update(*(_target_names(target) for target in targets if isinstance(target, ast.Name | ast.Tuple | ast.List)))
+    return frozenset(names)
+
+
 class _Words:
     """Words to find in a text, each whole.
 
@@ -2095,8 +2110,13 @@ class _CallerSearch:
         self._held: frozenset[str] | None = None
         self._all_names: frozenset[str] | None = None
         self._words: dict[bool, _Words] = {}
+        #: ``builder's own name -> the modules that define one``.
+        self.defined: dict[str, set[str]] = {}
         for path, name in builders:
             self._hold(path, self.names.get(path, set()) | {name}, {})
+            self.defined.setdefault(name, set()).add(path)
+        #: ``package -> the names its __init__ binds``, once asked.
+        self._package_names: dict[str, frozenset[str]] = {}
         self._exports: dict[str, _Exports] = {}
         #: The files whose place calls a builder by name.
         self.calls: set[str] = set()
@@ -2240,6 +2260,29 @@ class _CallerSearch:
         if len(parts) < 2 or parts[0] in self.top_names:
             return False
         return parts[-1] in self.runs
+
+    def lazily(self, stem: str, relative: bool, name: str) -> bool:
+        """Whether ``name``, read from the package ``stem``, may be a builder of that name the package
+        hands on without binding it: a module ``__getattr__``, ``lazy_loader.attach_stub``.
+
+        The package is one above the builder's module, and neither binds the
+        name itself nor holds a module of it.
+        """
+
+        for path in self.defined.get(name, ()):
+            for package in [parent.as_posix() for parent in PurePosixPath(path).parents][:-1]:
+                if (package == stem if relative else f"/{package}".endswith(f"/{stem}")) and self._may_hand_on(package, name):
+                    return True
+        return False
+
+    def _may_hand_on(self, package: str, name: str) -> bool:
+        init = f"{package}/__init__.py"
+        if init not in self.paths or not self.paths.isdisjoint({f"{package}/{name}.py", f"{package}/{name}/__init__.py"}):
+            return False
+        if package not in self._package_names:
+            tree = self._tree(init)
+            self._package_names[package] = frozenset() if tree is None else _module_names(tree)
+        return name not in self._package_names[package]
 
     def from_stem(self, path: str, node: ast.ImportFrom) -> tuple[str, bool]:
         """The module ``from … import`` at ``path`` names: ``(stem, relative)``."""
@@ -2766,6 +2809,8 @@ class _CallerScan:
             bound = alias.asname or alias.name
             if alias.name in carried:
                 self.builders[bound] = alias.name
+            elif search.lazily(stem, relative, alias.name):
+                self._place(node, f"imports {alias.name} from {'.' * node.level}{node.module or ''}")
             joined = _join(stem, alias.name)
             if alias.name in held:
                 self._module(bound, held[alias.name])
@@ -2943,7 +2988,8 @@ class _CallerScan:
                 return
             attr = parent.attr
             spelled.append(attr)
-            if attr in self.search.carried(stem, relative) or attr in _NAMESPACE_DUNDERS:
+            carried = attr in self.search.carried(stem, relative) or self.search.lazily(stem, relative, attr)
+            if carried or attr in _NAMESPACE_DUNDERS:
                 self._place(name, f"uses {'.'.join(spelled)}", read=parent)
                 return
             step = self._step(stem, relative, attr)
