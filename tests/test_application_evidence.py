@@ -963,6 +963,24 @@ def test_a_list_handed_on_that_names_no_agent_is_a_caveat_only_beside_the_agent(
     assert result["comparison_status"] == ("partial" if caveat else "compared")
 
 
+@pytest.mark.parametrize(
+    ("code", "said", "handed_on", "target"),
+    [
+        ("a.tools.clear()", "changes a.tools", False, "a"),
+        ("a.tools.append(t)", "adds to a.tools", False, "a"),
+        ("drop(a.tools)", "hands on a.tools", True, "a"),
+        ("setattr(a, name, [])", "may change any list of a", True, "a"),
+        ("import operator\noperator.attrgetter('tools')(a)", "hands on an object.tools", True, None),
+        # A name given another object changes no list of the one it named.
+        ("from agents import Agent\nb = Agent(name='b', tools=[])\nb = harden(b)", None, None, None),
+    ],
+)
+def test_a_list_change_is_tied_to_what_its_module_imports(code, said, handed_on, target):
+    index = _index({"svc/app.py": "", "main.py": "from svc.app import a\n" + code + "\n"})
+    found = [(item.text, item.handed_on, item.target) for item in index.items if item.kind == "capability"]
+    assert found == ([(said, handed_on, target)] if said else [])
+
+
 def test_a_tied_write_is_set_aside_only_for_another_agent_the_comparison_read():
     from agents_shipgate.cli.application_diff import _reaches
     from agents_shipgate.cli.application_evidence import Interference
