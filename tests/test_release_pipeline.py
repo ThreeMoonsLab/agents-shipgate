@@ -1782,16 +1782,18 @@ def test_the_publication_lock_carries_the_signer() -> None:
         "constraints/build-backend.txt"
     ) in header
     assert "UV_EXCLUDE_NEWER=2026-11-06T00:00:00Z" in header
-    # The pairs chain: build-backend.txt is also installed beside dev.txt, so
-    # a refresh that leaves out any lock of the chain moves `packaging` past
-    # it. Followed literally, a command naming two of the three fails
-    # scripts/verify_dependency_lock.py as soon as `packaging` has a newer
-    # release than the third pins. Both headers this change wrote name all.
+    # The pairs chain: build-backend.txt is also installed beside dev.txt, and
+    # by the Action beside action-runtime.txt (#1032), so a refresh that leaves
+    # out any lock of the chain moves `packaging` past it. Followed literally, a
+    # command naming only some of them fails scripts/verify_dependency_lock.py
+    # as soon as `packaging` has a newer release than one left out pins. Both
+    # headers name all.
     chain = _co_installed_chain("constraints/release-publish.txt", CO_INSTALLED)
     assert chain == {
         "constraints/release-publish.txt",
         "constraints/build-backend.txt",
         "constraints/dev.txt",
+        "constraints/action-runtime.txt",
     }
     for lock in ("constraints/release-publish.txt", "constraints/build-backend.txt"):
         lock_header = (REPO_ROOT / lock).read_text(encoding="utf-8").split(DECLARATION_SENTINEL)[0]
