@@ -78,7 +78,7 @@ allow list from `Bash(npm test)` / `Read(src/**)` to `Bash(*)` / `Read(**)` /
 capability-change class this pilot exists to observe.
 
 **Published build measured: `1.3.0`.** Preview measured:
-`0.16.0+preview.20260903.gb61aca7`. Source tree: `1.3.0`, runtime contract 42.
+`0.16.0+preview.20260903.gb61aca7`. Source tree: `1.3.0`, runtime contract 43.
 The released and source-tree columns were both rerun on 2026-11-08, after
 `v1.3.0` was published, each on its own fresh fixture: the released column from
 `pip install agents-shipgate==1.3.0` in a clean virtualenv outside any checkout
@@ -117,6 +117,26 @@ inventory, baseline and drift 0.7 against 0.9, beside the others `contract
 `host_coverage`, which adds the OpenShell adapter as `not_applicable`, and in
 `verify`'s `forbidden_file_edits`, which adds the OpenShell policy file
 (`.shipgate/openshell.json`). On this fixture `1.3.0` changes no cell.
+
+#1045 then moved this tree's runtime contract to 43, adding exit code `5` to
+`exit_code_policy`. The source-tree column was rerun on 2026-11-29 through
+`./shipgate` on a fresh fixture rebuilt from the description above, beside
+`main` at `bed9be355f` (runtime contract 42) run the same way. The two returned
+identical cells except the runtime contract, 42 against 43. Both differ from
+the 2026-11-08 source-tree run in two cells that changes on `main` since then
+made, not #1045: host-grant inventory schema 0.10 (#1200), and `init --write
+--ci` now installs the host-only advisory workflow
+`.github/workflows/agents-shipgate.yml`, pinned
+`ThreeMoonsLab/agents-shipgate@v1.3.0`, beside the audit handoff, with no
+manifest written (#1190). Every other cell is the 2026-11-08 one: `check`
+blocking with four violations and visible coverage, manifest-free `verify`
+exiting 0 with six advisory rows, drift naming the same six signals, and
+`diff` exiting 0, `comparable`, with six rows, four of them widening, read as
+4 changes. Against `main`, the `diff`, drift, `verify` and `verify --preview`
+output is identical apart from the fixture's paths and commit ids; the rest
+differs only in the launcher in printed commands, `init --json`'s contract
+version and the input id that carries it, and `contract --json`'s
+`exit_code_policy`.
 
 The paragraphs below record the earlier runs, on 2026-10-01 and 2026-10-02,
 while `1.2.0` was the newest release.
@@ -234,12 +254,12 @@ expansion signals. It shipped as a qualified release.
 
 | | Released `v1.3.0` (`pip install`) | Preview `0.16.0+preview.20260903` (`gh release download`) | Source tree |
 | --- | --- | --- | --- |
-| Runtime contract | 42 | 29 | 42 |
-| Host-grant inventory schema | 0.9 | 0.2 | 0.9 |
+| Runtime contract | 42 | 29 | 43 |
+| Host-grant inventory schema | 0.9 | 0.2 | 0.10 |
 | `check` on the fixture | `block` / `critical`, **4 violations** | `block` / `critical`, **4 violations** | `block` / `critical`, **4 violations** |
 | Coverage limit visible (`host_coverage`, `excluded_scopes`) | yes | yes | yes |
-| `init --write --ci` Action pin | not applicable — host audit handoff, no workflow written | `@v0.16.0+preview.20260903.gb61aca7` — **no such tag** (the release tag is `preview-`-prefixed) | not applicable — host audit handoff, no workflow written |
-| `init` then `verify` on this Route H repo | `init` exits 0 with audit handoff; manifest-free `verify` exits 0 and names six advisory change rows | exit 2 | `init` exits 0 with audit handoff; manifest-free `verify` exits 0 and names six advisory change rows |
+| `init --write --ci` Action pin | not applicable — host audit handoff, no workflow written | `@v0.16.0+preview.20260903.gb61aca7` — **no such tag** (the release tag is `preview-`-prefixed) | `@v1.3.0` — the host-only advisory workflow, beside the host audit handoff (#1190) |
+| `init` then `verify` on this Route H repo | `init` exits 0 with audit handoff; manifest-free `verify` exits 0 and names six advisory change rows | exit 2 | `init` exits 0 with audit handoff and the host-only advisory workflow; manifest-free `verify` exits 0 and names six advisory change rows |
 | `audit --host --save-baseline` → `--drift` | works, all 4 expansion signals, plus 2 `permission_widened` | works | works, the same 6 signals |
 | `diff` against the fixture base (Git-backed Route H) | exit 0, `comparable`, 6 rows, 4 widening, read as 4 changes | not measured | exit 0, `comparable`, the same 6 rows and 4 changes |
 | Qualification | **none** — advisory channel, no qualification claim | **none** — no adjudicated corpus, nothing signed | not a distributed build |

@@ -1,5 +1,13 @@
 # Current Agent Contract
 
+Runtime contract v43, unreleased, adds exit code `5` to `exit_code_policy`
+(#1045). `apply-patches` already exited `5` when it refused a requested write,
+and the contract had no row for it. The map is now a projection of one
+exit-code table, and its `20` meaning names the advisory `fail_on` match it
+left out. No command's exit code moves; `minimum_control_contract_version`
+stays `21`. The table is in
+[`STABILITY.md` § Exit codes](../STABILITY.md#exit-codes).
+
 Runtime contract v42, new in 1.3.0, stops an empty preflight plan from minting
 authority (#610). Through preflight `0.5` a plan that named nothing to route
 returned the shared `complete` state, whose `permissions` grant `merge` and
@@ -719,7 +727,8 @@ past what the run evaluated; the route comes from the verifier bytes captured
 inside that read, so a pointer is never reported beside another generation's
 decision. `artifacts[].path` is relative to the directory the command was
 invoked from. `exit_code` reports the CI gate signal, which is
-mode-dependent — in advisory mode a `blocked` decision still exits 0 — so
+mode-dependent — with no `fail_on` in effect, advisory mode exits 0 on a
+`blocked` decision — so
 `permissions.merge` is the only field that answers "may I merge". The full
 `verifier.json` remains the authoritative substrate and is unchanged;
 `verify --json` still emits it.
@@ -816,7 +825,7 @@ Downstream repos generated with
 
 - Latest release: `v1.3.0`
 - In-tree runtime: `1.3.0` — see [pyproject.toml](../pyproject.toml)
-- Runtime contract: `42` (minimum control contract: `21`)
+- Runtime contract: `43` (minimum control contract: `21`)
 - Current report schema: `1.0`, frozen, superseding `0.43` — [`docs/report-schema.v1.0.json`](report-schema.v1.0.json); the `1.x` rules are in [`docs/report-1-0-contract.md`](report-1-0-contract.md)
 - Current packet schema: `0.18` — [`docs/packet-schema.v0.18.json`](packet-schema.v0.18.json)
 - Current shared agent result schema: `agent_result_v3` — [`docs/agent-result-schema.v3.json`](agent-result-schema.v3.json)

@@ -51,7 +51,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 #: compare ``schema_version`` against or pick a schema file by.
 BOUNDARY_RESULT_SCHEMA_TOKEN = re.compile(r"shipgate\.agent_boundary_result/v\d+")
 EXPECTED_CLAUDE_CODE_SKILL_RENDER_SHA256 = {
-    ".claude/skills/agents-shipgate/SKILL.md": "cf39bcf5f2bf498b6746cc879100f308b4216e4d719d26f9944e20d702df617b",
+    ".claude/skills/agents-shipgate/SKILL.md": "ac7ca28bdfa4f68130dea0020057f13cd6f2f090abd94ca5c46b13b091a7118c",
     ".claude/skills/agents-shipgate/ci-recipes/advisory-pr-comment.yml": "4003fee3f7034504a90e7fee571bd224fbcfe2ddb63e122f38ff40407d0616d5",
     ".claude/skills/agents-shipgate/prompts/add-shipgate-to-repo.md": "c93c4e412b3d2d63f258df5d517e6ff0f5f64302f39ba70420ad927299e2beeb",
     ".claude/skills/agents-shipgate/prompts/decide-shipgate-relevance.md": "ab4c162dd2543a66638145f437a5a74c9166253f5d7a310cc8293cb5ccb0c54c",
@@ -224,7 +224,7 @@ def test_local_contract_renderer_exposes_agent_operational_fields() -> None:
     payload = json.loads(render_local_contract_file())
     assert payload["schema_version"] == "10"
     assert payload["agents_shipgate_version"]
-    assert payload["contract_version"] == "42"
+    assert payload["contract_version"] == "43"
     assert payload["minimum_control_contract_version"] == "21"
     assert payload["primary_commands"]["verify_pr"].startswith("agents-shipgate verify")
     assert payload["primary_commands"]["host_audit"].startswith("shipgate audit --host")
