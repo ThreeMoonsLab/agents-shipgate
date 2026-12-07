@@ -10,11 +10,14 @@ Agents Shipgate checks are deterministic static checks. They do not certify safe
 - `medium`: review during release hardening.
 - `low` and `info`: informational.
 
-Among Findings, only unsuppressed `critical` findings block strict mode by
-default. Independently, report v0.29 semantic `insufficient_evidence` also
-exits `20` in strict mode; semantic gaps are not Findings and cannot be
-suppressed. Suppressed Findings remain in JSON with `suppressed: true` and are
-excluded from active severity counts.
+Among Findings, only unsuppressed `critical` findings match strict mode's
+default `fail_on`. Strict mode also exits `20` on a `blocked` or
+`insufficient_evidence` decision, a semantic, binding or policy evidence gap,
+or an active `blocks_release` finding; evidence gaps are not Findings and
+cannot be suppressed. Advisory mode exits `20` only on a `fail_on` match. The
+full rule is in [STABILITY.md § Exit codes](../STABILITY.md#exit-codes).
+Suppressed Findings remain in JSON with `suppressed: true` and are excluded
+from active severity counts.
 
 ## Evidence Coverage
 

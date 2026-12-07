@@ -17,7 +17,7 @@ from agents_shipgate.core.domain import (
     SourceSurfaceOmission,
     Tool,
 )
-from agents_shipgate.core.errors import InputParseError
+from agents_shipgate.core.errors import InputParseError, format_exception_text
 from agents_shipgate.core.static_inputs import active_static_input_snapshot, read_static_input_text
 from agents_shipgate.inputs import common as input_common
 from agents_shipgate.inputs.common import (
@@ -168,9 +168,14 @@ def load_openapi_tools(source: ToolSourceConfig, base_dir: Path) -> LoadedToolSo
             except MemoryError:
                 raise
             except Exception as exc:  # noqa: BLE001 - source parse boundary.
+                # Building the tool validates what the document declares, so a
+                # ValidationError here is the document's; describe it by field.
                 raise InputParseError(
                     "Unable to parse OpenAPI operation "
-                    f"{method_lower.upper()} {api_path}: {type(exc).__name__}: {exc}"
+                    f"{method_lower.upper()} {api_path}: {type(exc).__name__}: "
+                    + format_exception_text(
+                        exc, validation_label="the tool read from it failed validation"
+                    )
                 ) from exc
             if tool.name in seen_names:
                 warnings.append(

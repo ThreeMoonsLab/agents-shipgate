@@ -20,8 +20,9 @@ test code excluded):
    or anywhere once the repository writes ``sys.path``), and a write to an
    agent's capability fields (``x.tools = …``, ``x.tools.append(…)``,
    ``setattr(x, "tools", …)``, ``x.clone(tools=…)``), or one of its lists going
-   anywhere the readers do not recognise as only reading it
-   (``list.remove(x.tools, t)``, ``drop(x.tools)``; #1249 review).
+   where it may be changed (``list.remove(x.tools, t)``, ``drop(x.tools)``).
+   ``inputs/agent_list_changes.py`` finds these in a module, for this search as
+   for the compared files; which agent each is about, this search tells.
 2. **Constructor identity is not escape.** What ``Agent`` names at a call site
    is a question about rebinding (item 1). Whether the constructed object is
    changed later is the capability-write search. A module that imports the
@@ -56,8 +57,16 @@ from dataclasses import dataclass, field
 from pathlib import PurePosixPath
 
 from agents_shipgate.core.python_source import parse_python
+from agents_shipgate.inputs.agent_list_changes import (
+    ADDED_TO,
+    CHANGED,
+    HANDED_ON,
+    REPLACED,
+    ListChange,
+    list_changes,
+)
 from agents_shipgate.inputs.builder_calls import census_reads
-from agents_shipgate.inputs.openai_sdk_static import _capability_changes, _touches_capabilities
+from agents_shipgate.inputs.list_expressions import CAPABILITY_FIELDS as _CAPABILITIES
 from agents_shipgate.inputs.tool_reach import _BUILTIN_NAMES as _BUILTINS
 
 SDK = "openai_agents_sdk"
@@ -94,7 +103,6 @@ _CONSTRUCTION_DUNDERS = frozenset(
         "__class_getitem__",
     }
 )
-_CAPABILITIES = frozenset({"tools", "handoffs", "mcp_servers", "sub_agents"})
 _MUTATORS = frozenset(
     {"append", "extend", "insert", "remove", "pop", "clear", "sort", "reverse", "__setitem__", "__delitem__", "__iadd__"}
 )
@@ -442,7 +450,7 @@ class Interference:
     #: (``from m import x`` then ``x = other`` may be anything; #1250 review).
     sole_import: bool = False
     #: A list handed on, not written (``drop(x.tools)``): evidence against the
-    #: agent it names, and where the agent's module is at hand, not elsewhere.
+    #: agent it names, and beside it, not elsewhere.
     handed_on: bool = False
 
     @property
@@ -686,6 +694,7 @@ def _scan_modules(
         scan = _ModuleScan(path, tree, index.local_roots, modules)
         try:
             scan.run()
+            scan.list_changes(texts[path])
         except RecursionError:
             index.incomplete = f"{path} is nested too deeply to search"
             return None
@@ -1030,9 +1039,7 @@ class _ModuleScan:
             self.module_writes.append((None, None))
         self._local_exports()
         classes = self._enclosing_classes()
-        touched = False
         for node in ast.walk(self.tree):
-            touched = touched or _touches_capabilities(node)
             if isinstance(node, ast.Assign | ast.AugAssign | ast.AnnAssign | ast.Delete):
                 if isinstance(node, ast.AnnAssign) and node.value is None:
                     continue
@@ -1042,8 +1049,6 @@ class _ModuleScan:
                         self._target(node, item, classes)
             elif isinstance(node, ast.Call):
                 self._call(node, classes)
-        if touched:
-            self._handed_on(classes)
 
     def forget_tree(self) -> None:
         """Drop the syntax tree once scanned: linking the modules reads only what the scan recorded.
@@ -1228,8 +1233,6 @@ class _ModuleScan:
             self._add("import_table", statement, f"{verb} {_short(target)}")
         if self._is_sys(target, "path"):
             self.path_writes.append((self.path, statement.lineno))
-        if target.attr in _CAPABILITIES:
-            self._capability(statement, target.value, f"{verb} {_short(target)}", classes)
 
     def _subscript_target(self, statement: ast.stmt, target: ast.Subscript, classes: dict[int, str], verb: str) -> None:
         holder = target.value
@@ -1246,8 +1249,6 @@ class _ModuleScan:
             if (owner is not None and _root_name(owner) in self.framework) or key in _EXPORTS:
                 families = _EXPORTS.get(key) if isinstance(key, str) else None
                 self._add("framework_name", statement, f"{verb} {_short(target)}", families or BOTH)
-        elif isinstance(holder, ast.Attribute) and holder.attr in _CAPABILITIES:
-            self._capability(statement, holder.value, f"{verb} {_short(target)}", classes)
         elif isinstance(target.slice, ast.Constant) and target.slice.value in _EXPORTS:
             # ``carrier["Agent"] = …`` into whatever mapping: a namespace
             # the search did not recognise is still named by its key.
@@ -1266,7 +1267,7 @@ class _ModuleScan:
         if isinstance(func, ast.Attribute):
             self._method_call(node, func, classes)
         if _is_replace(func) and node.args and any(keyword.arg in _CAPABILITIES for keyword in node.keywords):
-            self._capability(node, node.args[0], f"copies with new capabilities: {_short(node)}", classes, copy=True)
+            self._copy(node, node.args[0], classes)
         self._escapes(node)
 
     def _setattr_call(self, node: ast.Call, classes: dict[int, str]) -> None:
@@ -1284,8 +1285,6 @@ class _ModuleScan:
             self._add("import_table", node, f"calls {_short(node)}")
         elif isinstance(owner, ast.Name | ast.Attribute):
             self._reexported_write(node, owner, key if isinstance(key, str) else None, f"calls {_short(node)}")
-        if isinstance(key, str) and key in _CAPABILITIES:
-            self._capability(node, owner, f"calls {_short(node)}", classes)
 
     def _method_call(self, node: ast.Call, func: ast.Attribute, classes: dict[int, str]) -> None:
         holder = func.value
@@ -1310,35 +1309,31 @@ class _ModuleScan:
             self.path_writes.append((self.path, node.lineno))
         elif isinstance(holder, ast.Name) and holder.id == "site" and func.attr == "addsitedir":
             self.path_writes.append((self.path, node.lineno))
-        elif isinstance(holder, ast.Attribute) and holder.attr in _CAPABILITIES and func.attr in _MUTATORS:
-            self._capability(node, holder.value, f"calls {_short(node)}", classes)
         elif func.attr in {"clone", "model_copy"} and _copies_capabilities(node):
-            self._capability(node, holder, f"copies with new capabilities: {_short(node)}", classes, copy=True)
+            self._copy(node, holder, classes)
 
-    def _capability(
-        self, node: ast.AST, receiver: ast.expr, text: str, classes: dict[int, str], *, copy: bool = False
-    ) -> None:
-        """A write to (or copy of) capability fields, unless its receiver is proven no agent."""
+    def _copy(self, node: ast.Call, receiver: ast.expr, classes: dict[int, str]) -> None:
+        """A copy with other capabilities, unless what it copies is proven no agent."""
 
         tie = self._tie(node, receiver, classes)
         if tie is not None:
-            self._add("capability", node, text, copy=copy, **tie)
+            self._add("capability", node, f"copies with new capabilities: {_short(node)}", copy=True, **tie)
 
-    def _handed_on(self, classes: dict[int, str]) -> None:
-        """Each capability list this module sends where the readers do not model it as only read (#1249 review).
+    def list_changes(self, text: str) -> None:
+        """Each place this module may change an object's capability lists, tied to the object as far as it can be.
 
-        The readers' own rule, for the modules they do not read:
-        ``list.remove(x.tools, t)``, ``drop(x.tools)``, ``t = x.tools`` changed
-        later, ``vars(x)["tools"] = …``, ``object.__setattr__(x, "tools", …)``.
+        A name given another object (``REPLACED``) changes no list of the one
+        it named: a copy is recorded as a copy.
         """
 
-        written = {(item.line, item.target, item.module) for item in self.items if item.kind == "capability"}
-        for receiver, site in _capability_changes(self.tree, _CAPABILITIES, escapes=True):
-            tie = self._tie(site, receiver, classes)
-            # What the search already recorded as a write at that line is not said twice.
-            if tie is not None and (site.lineno, tie.get("target"), tie.get("module")) not in written:
-                verb = "calls" if isinstance(site, ast.Call) else "runs"
-                self._add("capability", site, f"{verb} {_short(site).splitlines()[0]}", handed_on=True, **tie)
+        found: dict[Interference, None] = {}
+        for change in list_changes(self.tree, text):
+            tie = {} if change.receiver is None else self._tie(change.receiver, change.receiver, {})
+            if change.kind == REPLACED or tie is None:
+                continue
+            handed_on = change.kind == HANDED_ON
+            found[Interference("capability", self.path, change.line, _said(change), handed_on=handed_on, **tie)] = None  # type: ignore[arg-type]
+        self.items.extend(found)
 
     def _tie(self, node: ast.AST, receiver: ast.expr, classes: dict[int, str]) -> dict[str, object] | None:
         """The name and module a capability write's receiver is, as far as the search can tell; None when no agent."""
@@ -1590,6 +1585,16 @@ class _ModuleScan:
                 target=original or name,
                 module=module,
             )
+
+
+def _said(change: ListChange) -> str:
+    """What a change does, as the line that names it says it."""
+
+    verb = {CHANGED: "changes", ADDED_TO: "adds to", HANDED_ON: "hands on"}[change.kind]
+    owner = "an object" if change.receiver is None else _short(change.receiver)
+    if len(change.capabilities) > 1:
+        return f"may change any list of {owner}"
+    return f"{verb} {owner}.{next(iter(change.capabilities))}"
 
 
 def _literal_import(node: ast.Call) -> str | None:

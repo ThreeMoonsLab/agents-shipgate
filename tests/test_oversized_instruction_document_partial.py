@@ -142,7 +142,7 @@ def _all_routes(repo: Path, tmp_path: Path) -> tuple[str, dict, str, str]:
     if payload["review"] is not None:
         assert comparison["review"]["changes"] == payload["review"]["changes"]
     Draft202012Validator(
-        json.loads((ROOT / "docs/verifier-schema.v0.21.json").read_text(encoding="utf-8"))
+        json.loads((ROOT / "docs/verifier-schema.v0.22.json").read_text(encoding="utf-8"))
     ).validate(verifier)
     return text, payload, (out / "pr-comment.md").read_text(encoding="utf-8"), verify_text
 

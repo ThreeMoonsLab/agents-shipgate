@@ -225,25 +225,39 @@ decides, as it does for a reason no reader classified:
 | A caller might change the list | The list was read, but a caller's returned agent handle may change it, or another binding of the agent is incomplete. Whether these become caveats is not decided. | `not_established`, with `candidate_change` |
 | The rest of the program | The constructor's identity, its builder's callers (the caller census, a call in a file the comparison does not read included), the import search. | States its change, with these as `caveats` |
 
-A change to an agent's lists after construction is recorded for the agent, or
-for the module that makes it, not for each binding: `agent.tools.remove(t)`,
-`agent.tools = [...]`, `del agent.tools[0]`, a handle to `agent.tools`, a
-caller's returned handle, or an object's lists changed in a module the
-comparison does not read for that, whose reach is not established. For
-`diff --application` the readers also count as such a change the list, or the
-agent's namespace (`agent.__dict__`, `vars(agent)`), going anywhere they do not
-recognise as only reading it — a call it is handed to (`drop(agent.tools)`,
-`operator.delitem(agent.tools, 0)`, `list.remove(agent.tools, t)`), a method
-reached on it (`agent.tools.__delitem__(0)`, `agent.__dict__.update(...)`), a
-value it becomes — and the attribute set or reached by name
-(`object.__setattr__(agent, "tools", …)`, `operator.attrgetter("tools")`). A
-change on a value the reader cannot identify, or one the census records, bears
-on the agents of its file, and the census's also on an agent whose row names
-that module (the module that retains or uses it). On a side that constructs the agent and records
-one, the list was not read: the binding read from the construction may be one
-the agent no longer holds. So a row that would state its change is withheld
-there and names that change, whether its own reasons are all the rest of the
-program or it has none.
+A list changed after its agent is built was not read where it is changed, so
+what a row read from the construction may not be what the agent holds. A row
+that would state its change is then withheld, and names that one:
+
+- **A row with no reason of its own**, or with none but a call of its builder
+  in a file the comparison does not read
+  ([A builder's other callers](#a-builders-other-callers)), is withheld only by
+  a write to its own agent's list, in the file that builds the agent: `agent.tools = [...]`,
+  `del agent.tools[0]`, `agent.tools.remove(t)`, `setattr(agent, "tools", …)`,
+  or the agent replaced under its own name (`agent = agent.clone(tools=[...])`).
+  A write that only adds to the list (`agent.tools.append(t)`) takes no tool
+  out; it is the limit on the agent it is below.
+- **Any other row whose every reason is the rest of the program**, and one whose every
+  reason [the search below](#when-a-doubt-is-raised-at-all) answered, is stated
+  only where nothing in the files read may have changed the list, on a side that
+  builds the agent. It is withheld by a write to a list of that kind in any file,
+  unless it is certainly another object's (a method's own `self.tools`, an
+  instance of a class the program defines, another agent's list that no other
+  object holds). It is withheld by the list, the agent's namespace
+  (`agent.__dict__`, `vars(agent)`) or the agent going anywhere the comparison
+  does not recognise as only reading it: a call it is handed to
+  (`drop(agent.tools)`, `list.remove(agent.tools, t)`, another agent's
+  `Agent(tools=agent.tools)`), a name another module may use, a method of the
+  list that is not called there (`map(agent.tools.remove, …)`), an attribute
+  set by a computed name (`setattr(agent, name, v)`). And it is withheld by a
+  change a reader recorded in `coverage_gaps` for the agent, or for none.
+
+None of these is itself a coverage gap: they are read for `diff --application`
+alone, and move nothing but the row they withhold. What no file read shows is
+not seen: code the program calls outside them (an installed package the agent
+is handed to, the framework's own runner included), a file outside the scope
+(which the search below reads, for an agent it answered a doubt of), a test. The
+`Caveats:` line says so, where each row it counts was read for any such change.
 
 A comparison with any caveat, as with any withheld candidate, is `partial`;
 `compared` keeps its meaning. The text leads with the findings that state a
@@ -257,7 +271,7 @@ reads:
 
 ```text
 support_agent [partial]: ~issue_refund (no new reach established; not read beyond app.py:22; 1 caveat below)
-Caveats: 1 row states its change as read; the rest of the program was not proven to leave it so (1 cause).
+Caveats: 1 row states its change as read. No file read was seen to change the list; the rest of the program, and code outside those files, was not proven to leave it so (1 cause).
   - the constructor identity is not established: a framework constructor or namespace is retained or used opaquely in app.py:33 [1 row, base/head]
 ```
 
@@ -312,15 +326,14 @@ stated, so a tool the other side adds or removes stays withheld:
   installed package outranks, so it is not one. Found: the stop stays, now a
   caveat that names the line (`the repository shows interference: patch.py:3
   assigns agents.Agent`). Not found: no doubt.
-- **Writes to an agent's capability fields** — `x.tools = …`,
-  `x.tools.append(…)`, `setattr(x, "tools", …)` — anywhere in the repository,
-  asked of every agent one of whose stops was answered, on either side. One
-  that names this agent withholds its rows and names the line, and so does its
-  list going anywhere the readers do not recognise as only reading it
-  (`drop(agent.tools)`, `list.remove(agent.tools, t)`, `vars(agent)["tools"] =
-  …`), in any module of the repository; a list handed on that the search cannot
-  tie to an agent is a caveat in this agent's module or one that imports it, and
-  nothing elsewhere (an MCP session's `.tools`). A write the search
+- **Changes to an agent's lists**, found as they are in the compared files (a
+  write, or the list going where it may be changed: `x.tools = …`,
+  `x.tools.append(…)`, `drop(x.tools)`, `vars(x)["tools"] = …`), but anywhere in
+  the repository, and asked of every agent one of whose stops was answered, on
+  either side. One that names this agent withholds its rows and names the line.
+  A list handed on that the search cannot tie to an agent is a caveat in this
+  agent's module or one that imports it, and nothing elsewhere (an MCP
+  session's `.tools`). A write the search
   cannot tie to an agent, a copy with other capabilities (`x.clone(tools=…)`),
   or the agent handed to code the repository does not hold (an import from
   outside it, a name the module never binds, a computed callee; also inside a

@@ -10,6 +10,7 @@ from agents_shipgate.cli._artifact_lifecycle import ArtifactLifecycleError
 from agents_shipgate.cli._helpers import (
     _apply_strict_plugins,
     _diagnose_config_error,
+    _echo_internal_error,
     _echo_next_action_hint,
     _parse_fail_on,
     _parse_formats,
@@ -612,14 +613,14 @@ def register(app: typer.Typer) -> None:
         except Exception as exc:  # noqa: BLE001 - CLI boundary.
             if verbose:
                 logger.exception("unhandled exception")
-            typer.echo(f"Internal error: {exc}", err=True)
+            detail = _echo_internal_error(exc)
             guidance = (
                 "Re-run with --verbose for a stack trace; this is a bug — please "
                 "file an issue."
             )
             _emit_agent_mode_error(
                 "internal_error",
-                message=str(exc),
+                message=detail,
                 next_action=guidance,
                 next_actions=[
                     NextAction(kind="review", why=guidance).model_dump(mode="json")

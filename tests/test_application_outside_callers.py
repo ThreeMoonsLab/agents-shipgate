@@ -33,12 +33,17 @@ import pytest
 from test_application_diff import commit, run
 from test_application_diff import repo as repo
 from test_application_evidence import _steps
+from test_application_list_changes import _change, _side
 from typer.testing import CliRunner
 
 from agents_shipgate.cli import application_evidence
 from agents_shipgate.cli.application_caveats import ELSEWHERE, reason_class
+from agents_shipgate.cli.application_diff import _comparison_status, compare
 from agents_shipgate.cli.application_evidence import build_index
+from agents_shipgate.cli.application_summary import _caveat_lines
 from agents_shipgate.cli.main import app
+from agents_shipgate.core.domain import DOUBT_CONSTRUCTION
+from agents_shipgate.inputs.agent_list_changes import HANDED_ON
 
 SDK_BUILDERS = '''from agents import Agent, function_tool
 
@@ -201,6 +206,89 @@ def test_a_test_that_calls_the_builder_is_not_a_caller(repo):
     result = run(repo, base, head)
     assert result["comparison_status"] == "compared"
     assert _removed(result)["before"]["call_sites"] == ["svc/default_agent.py:3"]
+
+
+# -- beside what the readers doubt, and what may change the agent's lists ------
+
+
+@pytest.mark.parametrize("framework", ["sdk", "adk"])
+def test_an_unread_call_does_not_withhold_the_row_main_states(repo, framework):
+    """Some object's tools are changed in the scope: ``main`` states the row, so the call is only its caveat (#1249)."""
+
+    base = commit(
+        repo, _base(framework, **{"main.py": MAIN, "svc/util.py": "def prune(thing, gone):\n    thing.tools.remove(gone)\n"})
+    )
+    head = commit(repo, {"svc/default_agent.py": AFTER})
+    result = run(repo, base, head)
+    assert result["comparison_status"] == "partial"
+    row = _removed(result)
+    assert (row["change"], row["uncertainty"]) == ("removed", {})
+    assert {(caveat["side"], caveat["at"]) for caveat in row["caveats"]} == {("base", "main.py:3"), ("head", "main.py:3")}
+    # The answer does not say no file read changes such a list.
+    assert "Caveats: 1 row states its change as read; the rest of the program was not proven to leave it so (1 cause).\n" in (
+        _text(repo, base, head)
+    )
+
+
+_CALLED = (
+    "OpenAI Agents SDK agent 'a': its constructor caller census is not established: a call of its builder `build` "
+    "(app.py:2) in a file the comparison does not read may build another agent named 'a': the repository's main.py:3 calls build."
+)
+_WRITTEN = "Other code may change what 'a' holds at run time: main.py:3 changes x.tools; whether it reaches this agent is not established."
+
+
+@pytest.mark.parametrize("row", ["changed", "added", "removed"])
+@pytest.mark.parametrize("called", ["base", "head"])
+@pytest.mark.parametrize("doubt", ["none", "left", "answered"])
+@pytest.mark.parametrize(
+    ("change", "stated_by_main", "only_1147"),
+    [(_change(), True, True), (_change(HANDED_ON), False, True), (_change(names=()), False, True), (None, False, False)],
+)
+def test_an_unread_call_is_no_doubt_a_reader_left(change, stated_by_main, only_1147, doubt, called, row):
+    """Which list change withholds a row is what it is without the call; the row names the call either way."""
+
+    sides = {"base": _side("a" * 64, doubt=False), "head": _side("b" * 64, doubt=False)}
+    for side in sides.values():
+        # What the evidence search raised is no reason on a row main states.
+        side.gap(_WRITTEN, source="app.py", agent="a", tool="t")
+        side.raised.add(_WRITTEN)
+    if doubt != "none":
+        left = _side("a" * 64, doubt=True).coverage_gaps
+        sides[called].answered += left if doubt == "answered" else []
+        sides[called].coverage_gaps += left if doubt == "left" else []
+    for tool in (None, "t"):
+        # As `_outside_callers` records it: after the evidence is weighed.
+        sides[called].gap(_CALLED, source="app.py", agent="a", tool=tool, doubts=(DOUBT_CONSTRUCTION,))
+    sides[called].unread_calls.add(_CALLED)
+    if change is not None:
+        sides[called].changes["app.py"] = [change]
+    if row != "changed":
+        del sides["base" if row == "added" else "head"].bindings["app.py", "a", "t"]
+    [found], read_same = compare(sides["base"], sides["head"])
+    withheld = stated_by_main if doubt == "none" else only_1147
+    assert found["change"] == ("not_established" if withheld else row)
+    said = {caveat["reason"] for caveat in found["caveats"]} | set().union(*found["uncertainty"].values())
+    assert _CALLED in said
+    assert (_WRITTEN in said) is (doubt != "none")
+    assert _comparison_status(sides["base"], sides["head"], read_same, [found]) == "partial"
+
+
+_CENSUS = "the constructor caller census is not established: app.py:40"
+
+
+@pytest.mark.parametrize(
+    ("causes", "read"),
+    [
+        ({_CENSUS: [0, 1]}, True),
+        ({_CENSUS: [0, 1], _CALLED: [1]}, True),
+        ({_CENSUS: [0], _CALLED: [1]}, False),
+        ({_CALLED: [0, 1]}, False),
+    ],
+)
+def test_the_caveats_say_no_file_changes_a_list_only_of_rows_held_to_it(causes, read):
+    caveats = [{"example": reason, "reasons": 1, "rows": rows, "sides": ["head"]} for reason, rows in causes.items()]
+    line = _caveat_lines({"counts": {"with_caveats": 2}, "caveats": caveats})[0]
+    assert ("No file read was seen to change the lists" in line) is read
 
 
 # -- the benchmark's rule: no `compared` while a caller is unread --------------

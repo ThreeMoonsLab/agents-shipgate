@@ -27,6 +27,8 @@ import re
 from collections import Counter
 from typing import Any
 
+from agents_shipgate.cli.application_caveats import UNREAD_CALL_MARKER
+
 #: The most tools a finding describes one line each.
 MAX_TOOL_LINES = 4
 #: More tools than this are counted rather than listed in a finding's header.
@@ -1063,10 +1065,16 @@ def _caveat_lines(summary: dict[str, Any]) -> list[str]:
     if not caveats:
         return []
     rows = summary["counts"].get("with_caveats", 0)
+    states, lists, them = ("states its", "the list", "it") if rows == 1 else ("state their", "the lists", "them")
+    # A row whose one cause is an unread call of its builder is stated whatever
+    # some other object's list has done to it (``_settle_row``, #1148).
+    held = {row for cause in caveats if UNREAD_CALL_MARKER not in cause["example"] for row in cause["rows"]}
+    unchanged = f". No file read was seen to change {lists}; the rest of the program, and code outside those files,"
+    if not all(held.issuperset(cause["rows"]) for cause in caveats):
+        unchanged = "; the rest of the program"
     lines = [
-        f"Caveats: {_plural(rows, 'row')} state{'s' if rows == 1 else ''} {'its' if rows == 1 else 'their'} "
-        f"change as read; the rest of the program was not proven to leave "
-        f"{'it' if rows == 1 else 'them'} so ({_plural(len(caveats), 'cause')})."
+        f"Caveats: {_plural(rows, 'row')} {states} change as read{unchanged} was not proven to leave {them} so "
+        f"({_plural(len(caveats), 'cause')})."
     ]
     for cause in caveats[:MAX_CAUSE_LINES]:
         extra = []

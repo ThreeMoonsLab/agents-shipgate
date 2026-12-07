@@ -1,0 +1,214 @@
+"""Part 1's table of list changes, with the evidence search asked first (#1147, part 2).
+
+``test_application_list_changes`` settles each shape from what the readers alone
+leave it. Here the search has answered what it can before that: a row can reach
+the settlement with no reason left, though ``main`` withholds it. It is still
+withheld by any change its program may make, and a row ``main`` states is still
+``main``'s to state. The one difference is the search's purpose: a row with
+caveats loses those that were answered.
+
+The tables are part 1's, for the SDK; what the two frameworks differ in here is
+which caveats the search answers, so those are read for both.
+"""
+
+from __future__ import annotations
+
+import pytest
+from test_application_list_changes import (
+    _ROOT,
+    BOTH,
+    CAVEATED,
+    EDITS,
+    EDITS_ELSEWHERE,
+    FRAMEWORKS,
+    SHARED,
+    SHARED_EDITS,
+    STATED,
+    STATED_CHANGED,
+    _change,
+    _elsewhere,
+    _shared,
+    _side,
+    app,
+    directions,
+    read,
+)
+
+from agents_shipgate.cli.application_diff import _comparison_status, _weigh_evidence, compare
+from agents_shipgate.cli.application_evidence import build_index
+from agents_shipgate.cli.discovery.signals import _is_test_path
+from agents_shipgate.inputs.agent_list_changes import HANDED_ON
+
+
+def asked(tmp_path, base: dict[str, str], head: dict[str, str]) -> tuple[dict[tuple[str, str], dict], str]:
+    """The rows, and the comparison's status, once the evidence search is asked of both sides."""
+
+    sides = []
+    for side, files in (("base", base), ("head", head)):
+        index = build_index(
+            [(path, path, len(text)) for path, text in files.items()],
+            lambda pending, files=files: {path: files[path] for path, _, _ in pending},
+            is_test=_is_test_path,
+        )
+        sides.append((read(tmp_path, side, files), tmp_path / side, lambda index=index: index))
+    _weigh_evidence(*sides)
+    rows, read_same = compare(sides[0][0], sides[1][0])
+    status = _comparison_status(sides[0][0], sides[1][0], read_same, rows)
+    return {(row["agent"], row["tool"]): row for row in rows}, status
+
+
+#: A framework run beside the agent: `main` withholds every row of the agent for
+#: it, and the search answers it.
+RUN = "\n\n\ndef main():\n    Runner.run_sync(src, 'hi')\n"
+#: The shapes of part 1's table whose caveats the search answers, by framework.
+ANSWERED = {
+    "adk": {"in src.tools", "sys.path", "run helper"},
+    "sdk": {
+        "in src.tools", "sys.path", "run", "run helper", "local handle", "a class's own list",
+        "an attribute no list has", "a method",
+    },
+}
+
+
+_EVERY_EDIT = {
+    **{name: (code, {}) for name, code in EDITS.items()},
+    **{f"{name}, elsewhere": (code, _elsewhere("sdk", others)) for name, (code, others) in EDITS_ELSEWHERE.items()},
+}
+
+
+@pytest.mark.parametrize("edit", sorted(_EVERY_EDIT))
+def test_an_edit_still_withholds_rows_whose_doubts_were_answered(tmp_path, edit):
+    code, others = _EVERY_EDIT[edit]
+    for direction, sides in directions("sdk", code + RUN, "", others).items():
+        found, status = asked(tmp_path / direction, *sides)
+        row = found["src", "delete_record"]
+        assert (row["change"], row["candidate_change"], row["caveats"]) == ("not_established", direction, [])
+        assert status == "partial"
+
+
+@pytest.mark.parametrize("shape", sorted({**STATED, **STATED_CHANGED}))
+def test_a_row_main_states_is_still_stated(tmp_path, shape):
+    imports, code = {**STATED, **STATED_CHANGED}[shape]
+    found, _ = asked(
+        tmp_path,
+        {"app.py": app("sdk", code, imports=imports)},
+        {"app.py": app("sdk", code, imports=imports, body='x + "!"')},
+    )
+    row = found["src", "delete_record"]
+    assert (row["change"], row["uncertainty"], row["caveats"]) == ("changed", {}, [])
+
+
+@FRAMEWORKS
+@pytest.mark.parametrize("shape", sorted(CAVEATED))
+def test_a_row_only_1147_states_loses_the_caveats_the_search_answers(tmp_path, framework, shape):
+    imports, code = CAVEATED[shape]
+    found, status = asked(
+        tmp_path,
+        {"app.py": app(framework, code, imports=imports)},
+        {"app.py": app(framework, code, imports=imports, body='x + "!"')},
+    )
+    row = found["src", "delete_record"]
+    answered = shape in ANSWERED[framework]
+    assert (row["change"], row["uncertainty"], bool(row["caveats"])) == ("changed", {}, not answered)
+    assert status == ("compared" if answered else "partial")
+
+
+def test_a_list_two_agents_hold(tmp_path):
+    for form, (code, agents) in SHARED.items():
+        found, _ = asked(
+            tmp_path / form,
+            {"app.py": _shared("sdk", code, "read_record")},
+            {"app.py": _shared("sdk", code, "read_record, delete_record")},
+        )
+        assert {key: (row["change"], row["caveats"]) for key, row in found.items()} == {
+            (agent, "delete_record"): ("added", []) for agent in agents
+        }, form
+    for edit, (code, others) in SHARED_EDITS.items():
+        found, _ = asked(
+            tmp_path / edit,
+            {"app.py": _shared("sdk", code, BOTH), **others},
+            {"app.py": _shared("sdk", _ROOT, "read_record")},
+        )
+        assert {row["change"] for key, row in found.items() if key != ("root", "read_record")} == {"not_established"}, edit
+
+
+# -- what `main` states, and what the search answered ----------------------------
+
+#: A list handed on, in a file nothing ties to the agent: the search raises
+#: nothing for it, and only a row `main` withholds is withheld by it.
+_LISTS = {"other.py": "def listed(thing):\n    return thing.tools\n"}
+
+
+@FRAMEWORKS
+def test_the_same_change_is_judged_by_who_states_the_row(tmp_path, framework):
+    """No row has a reason left: that `main` withholds the second, for its run, is what tells it apart."""
+
+    run = {"adk": "def helper(agent, q):\n    return Runner.run(agent, q)\n\n\ndef main():\n    helper(src, 'hi')", "sdk": RUN}[framework]
+    said = {}
+    for name, code, others in (("main states", "", _LISTS), ("only #1147 states", run, _LISTS), ("nothing handed on", run, {})):
+        for direction, sides in directions(framework, code, "", others).items():
+            found, status = asked(tmp_path / name / direction, *sides)
+            row = found["src", "delete_record"]
+            said.setdefault(name, set()).add((row["change"] == direction, status, *(row["uncertainty"].get("base") or [])))
+            assert row["caveats"] == []
+    handed_on = "An object's tools are handed on at other.py:2, where they may be changed; it may be this agent."
+    assert said == {
+        "main states": {(True, "compared")},
+        "only #1147 states": {(False, "partial", handed_on)},
+        "nothing handed on": {(True, "compared")},
+    }
+
+
+@pytest.mark.parametrize("side", ["base", "head"])
+@pytest.mark.parametrize("answered", [False, True])
+@pytest.mark.parametrize(
+    ("change", "stated_by_main", "only_1147"),
+    [
+        (_change(), True, True),
+        (_change(HANDED_ON), False, True),
+        (_change(names=()), False, True),
+        (_change(names=("b",)), False, False),
+        (None, False, False),
+    ],
+)
+def test_an_answered_doubt_is_judged_as_one_that_stayed(change, stated_by_main, only_1147, answered, side):
+    sides = {"base": _side("a" * 64, doubt=False), "head": _side("b" * 64, doubt=False)}
+    if answered:
+        # What `_settle_answered` leaves: the reader's gap, answered.
+        sides[side].answered = _side("a" * 64, doubt=True).coverage_gaps
+    if change is not None:
+        sides[side].changes["app.py"] = [change]
+    [row], read_same = compare(sides["base"], sides["head"])
+    withheld = only_1147 if answered else stated_by_main
+    assert (row["change"] == "not_established", row["caveats"]) == (withheld, [])
+    # A row withheld with no gap left on either side is still no complete answer.
+    assert _comparison_status(sides["base"], sides["head"], read_same, [row]) == ("partial" if withheld else "compared")
+
+
+@pytest.mark.parametrize("missing", ["base", "head"])
+@pytest.mark.parametrize("answered", [False, True])
+def test_an_answered_doubt_about_the_side_that_does_not_show_the_binding(missing, answered):
+    """A tool added or removed: `main` withholds it for what may hold it unread at the other side."""
+
+    sides = {"base": _side("a" * 64, doubt=False), "head": _side("a" * 64, doubt=False)}
+    del sides[missing].bindings["app.py", "a", "t"]
+    sides["base"].changes["other.py"] = [_change(HANDED_ON, names=())]
+    if answered:
+        sides[missing].gap("a reader's doubt", source="app.py", agent="a")
+        sides[missing].answered, sides[missing].coverage_gaps = sides[missing].coverage_gaps, []
+    [row], _ = compare(sides["base"], sides["head"])
+    assert (row["change"] == "not_established") is answered
+
+
+_WRITTEN = "Other code may change what 'a' holds at run time: main.py:3 changes x.tools; whether it reaches this agent is not established."
+
+
+@pytest.mark.parametrize("doubt", [False, True])
+def test_a_reason_the_search_raised_is_no_doubt_about_what_main_states(doubt):
+    sides = {"base": _side("a" * 64, doubt=doubt), "head": _side("b" * 64, doubt=doubt)}
+    for side in sides.values():
+        side.gap(_WRITTEN, source="app.py", agent="a", tool="t")
+        side.raised.add(_WRITTEN)
+    [row], _ = compare(sides["base"], sides["head"])
+    assert row["change"] == "changed"
+    assert any(caveat["reason"] == _WRITTEN for caveat in row["caveats"]) is doubt

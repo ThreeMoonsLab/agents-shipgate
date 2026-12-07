@@ -18,19 +18,35 @@ VerifierBaseStatus = Literal[
     "skipped",
     "diff_from_provided",
     "ref_missing",
+    # v0.22 (#1071): neither ``--base`` nor ``--no-base`` was given and base
+    # detection found nothing to compare against, so no committed change was
+    # read. ``ref_missing`` stays the state for a named ref (a ``--base``, or
+    # the head) that is not available locally. Through v0.21 this stop
+    # published ``ref_missing`` and a consumer could tell the two apart only by
+    # the ``base_unresolved`` token that ``diff_status.detail`` begins with.
+    "base_unresolved",
     "archive_failed",
     "missing_manifest",
     "scan_failed",
     "cache_hit",
     "succeeded",
 ]
+#: The base states in which a comparison was asked for and its input was not
+#: available: the run carries its own recovery (``fetch_base``) and no base
+#: evidence. One set, so each consumer that routes on it reads the same class
+#: and a new state joins every consumer at once.
+UNAVAILABLE_BASE_STATUSES: frozenset[str] = frozenset(
+    {"ref_missing", "base_unresolved", "archive_failed"}
+)
 VerifierExecution = Literal["not_run", "succeeded", "skipped", "failed"]
 VerifierHeadStatus = VerifierExecution
 # How completely the compared change set was read, and — when it was not read
 # in full — why. This is an input-acquisition fact, never a verdict: an
 # unreadable diff says nothing about what the PR contains, so a consumer must
 # not read anything but ``complete`` as evidence that a PR is unrelated to
-# agent capabilities.
+# agent capabilities. A stop reason (``not_attempted``, ``manifest_removed``)
+# may name what the change did that stopped the read; it is still why the diff
+# was not read, never a verdict on the change.
 # ``unknown`` is reachable only through legacy normalization: a pre-v0.7
 # artifact recorded no input health at all, and saying so is the one honest
 # answer. Current emitters never produce it. Like every value other than
@@ -40,6 +56,13 @@ DiffInputReason = Literal[
     # Verification stopped before it read any diff (e.g. no manifest to gate
     # against). Nothing failed in Git; nothing about the change set is known.
     "not_attempted",
+    # v0.22 (#1071): verification stopped before it read any diff because the
+    # change removes the configured manifest that the compared commit holds.
+    # Like ``not_attempted``, nothing failed in Git and nothing else about the
+    # change set is known; no fetch repairs it, and a human decides whether
+    # Shipgate may be removed. Through v0.21 this stop published
+    # ``not_attempted``.
+    "manifest_removed",
     "refs_missing",
     # A shallow checkout truncated a merge base that does exist (deepen), as
     # against ``unrelated_histories``, where no common ancestor exists at all
@@ -513,6 +536,38 @@ class AgentController(BaseModel):
     user_message_template: str | None = None
 
 
+#: Every frozen verifier version this model reads forward. None of them could
+#: publish the typed stops `0.22` added (#1071), so a payload claiming one
+#: under any of these versions is not that build's output.
+_PRE_TYPED_STOP_VERSIONS = frozenset(f"0.{minor}" for minor in range(1, 22))
+
+
+def _refuse_typed_stop_claims(payload: dict[str, Any]) -> None:
+    diff_status = payload.get("diff_status")
+    if payload.get("base_status") == "base_unresolved":
+        raise ValueError("Legacy verifier cannot claim base_status base_unresolved")
+    if isinstance(diff_status, dict) and diff_status.get("reason") == "manifest_removed":
+        raise ValueError("Legacy verifier cannot claim diff_status reason manifest_removed")
+
+
+def _read_typed_stops_forward(payload: dict[str, Any]) -> dict[str, Any]:
+    """Refuse a typed stop under a frozen version, and read `0.21` as `0.22` (#1071).
+
+    `0.22` adds only the two typed stop values. A `0.21` artifact reads as it
+    was published: its no-base stop keeps `ref_missing`, which every consumer
+    already routes as an unavailable base, and its manifest-removal stop keeps
+    `not_attempted`. Neither is upgraded by reading `detail`. Relabelled, it
+    passes through the rest of the legacy reader as a current artifact does.
+    """
+
+    version = payload.get("verifier_schema_version")
+    if version in _PRE_TYPED_STOP_VERSIONS:
+        _refuse_typed_stop_claims(payload)
+    if version == "0.21":
+        return {**payload, "verifier_schema_version": "0.22"}
+    return payload
+
+
 class VerifierArtifact(BaseModel):
     """Machine-readable artifact emitted by ``agents-shipgate verify``.
 
@@ -720,7 +775,7 @@ class VerifierArtifact(BaseModel):
         },
     )
 
-    verifier_schema_version: Literal["0.21"] = "0.21"
+    verifier_schema_version: Literal["0.22"] = "0.22"
     static_analysis_only: Literal[True] = True
     runtime_behavior_verified: Literal[False] = False
     static_verdict_disclaimer: str = STATIC_VERDICT_DISCLAIMER
@@ -788,7 +843,7 @@ class VerifierArtifact(BaseModel):
 
         if not isinstance(data, dict):
             return data
-        normalized = dict(data)
+        normalized = _read_typed_stops_forward(dict(data))
         legacy_version = normalized.get("verifier_schema_version")
         if legacy_version == "0.20":
             comparison = normalized.get("host_comparison")
@@ -846,7 +901,7 @@ class VerifierArtifact(BaseModel):
                 raise ValueError("Legacy verifier cannot claim hook script dependencies")
             # Its coverage reads as it was published: every item a read
             # source, and the search for unread inputs not recorded.
-            return {**normalized, "verifier_schema_version": "0.21"}
+            return {**normalized, "verifier_schema_version": "0.22"}
         if legacy_version in {"0.18", "0.19"}:
             comparison = normalized.get("host_comparison")
             if (
@@ -872,11 +927,11 @@ class VerifierArtifact(BaseModel):
             # empty list is exactly what that build knew (#721). Neither
             # recorded what a comparison established per source, so coverage
             # reads as not recorded, never as an empty list (#812).
-            return {**normalized, "verifier_schema_version": "0.21"}
+            return {**normalized, "verifier_schema_version": "0.22"}
         if legacy_version == "0.17":
             if "host_comparison" in normalized:
                 raise ValueError("Legacy verifier cannot claim host comparison evidence")
-            return {**normalized, "verifier_schema_version": "0.21", "host_comparison": None}
+            return {**normalized, "verifier_schema_version": "0.22", "host_comparison": None}
         if legacy_version == "0.16":
             if "host_comparison" in normalized:
                 raise ValueError("Legacy verifier cannot claim host comparison evidence")
@@ -885,7 +940,7 @@ class VerifierArtifact(BaseModel):
             # those blanks or synthesize permission from a diagnostic verdict.
             if "conditional_file_edits" in normalized:
                 raise ValueError("Legacy verifier artifacts cannot carry conditional edit rules")
-            return {**normalized, "verifier_schema_version": "0.21", "conditional_file_edits": []}
+            return {**normalized, "verifier_schema_version": "0.22", "conditional_file_edits": []}
         legacy = legacy_version in {
             "0.1",
             "0.2",
@@ -946,7 +1001,7 @@ class VerifierArtifact(BaseModel):
             raise ValueError("Legacy verifier cannot claim host comparison evidence")
         if "conditional_file_edits" in normalized:
             raise ValueError("Legacy verifier artifacts cannot carry conditional edit rules")
-        normalized["verifier_schema_version"] = "0.21"
+        normalized["verifier_schema_version"] = "0.22"
         # Preserve the historical standing deny-list; never infer the new proof.
         normalized.setdefault("conditional_file_edits", [])
         # A pre-v0.7 artifact recorded nothing about whether its diff was

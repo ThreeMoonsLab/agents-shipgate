@@ -25,10 +25,10 @@ import typer
 from agents_shipgate.cli.application_caveats import (
     ELSEWHERE,
     UNCLASSIFIED,
+    UNREAD_CALL_MARKER,
     WRITE_ELSEWHERE_MARKER,
     changes_a_list,
     only_caveats,
-    reach_unknown,
     reason_class,
 )
 from agents_shipgate.cli.application_evidence import (
@@ -87,6 +87,13 @@ from agents_shipgate.core.verification_identity import build_engine_requirement
 from agents_shipgate.inputs.agent_construction_identity import (
     source_binding_labels,
     source_construction_label,
+)
+from agents_shipgate.inputs.agent_list_changes import (
+    CHANGED,
+    HANDED_ON,
+    REPLACED,
+    ListChange,
+    list_changes,
 )
 from agents_shipgate.inputs.google_adk import adk_agent_subclasses, load_google_adk_artifacts
 from agents_shipgate.inputs.object_tools import object_display, reading_object_bindings
@@ -149,6 +156,9 @@ class Observations:
     #: Test files under the scope, which never establish the application
     #: (#876): a test double's agent is not the application's agent.
     excluded_tests: list[str] = field(default_factory=list)
+    #: Where each product file may change an agent's lists after it is built, by
+    #: path (#1249 review). Not published: it only withholds a row.
+    changes: dict[str, list[ListChange]] = field(default_factory=dict)
     #: What a gap's reason doubts (``DOUBT_*``), as the code that recorded it
     #: said, by ``(source, agent, tool, reason)`` (#1146). Not published; a gap
     #: without an entry doubts something unclassified.
@@ -161,6 +171,16 @@ class Observations:
     #: scope-relative (#1148). Another call of one of those builders constructs
     #: another agent under this name.
     supplied: dict[tuple[str, str], tuple[list[tuple[str, int, str]], list[str]]] = field(default_factory=dict)
+    #: The gaps the evidence search answered, as the readers recorded them, and
+    #: the reasons it raised itself (#1147, part 2). Not published: they tell a
+    #: row the readers leave no reason, which ``main`` states, from one whose
+    #: every reason was answered, which only #1147 does.
+    answered: list[dict[str, Any]] = field(default_factory=list)
+    raised: set[str] = field(default_factory=set)
+    #: The reasons the search for a builder's other callers added (#1148). Not
+    #: published: no reader left one and the evidence search answered none, so
+    #: a row with no other reason is still ``main``'s to state, with its caveat.
+    unread_calls: set[str] = field(default_factory=set)
 
     def gap(
         self,
@@ -194,19 +214,7 @@ class Observations:
     def absence_gaps(
         self, key: tuple[str, str, str], moves: dict[str, str] | None = None
     ) -> list[str]:
-        reasons = []
-        for gap in self.coverage_gaps:
-            path = gap["source"]
-            if path is not None:
-                path = (moves or {}).get(path, path)
-            if (
-                gap["affects"] == "binding_presence"
-                and (path is None or key[0] == path or key[0].startswith(path + "/"))
-                and (gap["agent"] is None or gap["agent"] == key[1])
-                and (gap["tool"] is None or gap["tool"] == key[2])
-            ):
-                reasons.append(gap["reason"])
-        return sorted(set(reasons))
+        return sorted({gap["reason"] for gap in self.coverage_gaps if _bears_on_absence(gap, key, moves)})
 
     def tool_gaps(self, key: tuple[str, str, str]) -> list[str]:
         """Gaps naming this one binding, which even a present binding carries."""
@@ -221,12 +229,7 @@ class Observations:
 
         found: dict[str, frozenset[str]] = {}
         for gap in self.coverage_gaps:
-            if not (
-                gap["affects"] == "binding_presence"
-                and gap["tool"] == key[2]
-                and gap["agent"] in (None, key[1])
-                and (gap["source"] is None or key[0] == gap["source"])
-            ):
+            if not _names_binding(gap, key):
                 continue
             reason = gap["reason"]
             kinds = self.doubts.get((gap["source"], gap["agent"], gap["tool"], reason), frozenset())
@@ -253,35 +256,47 @@ class Observations:
                 found[reason] = found.get(reason, frozenset()) | (kinds or frozenset({UNCLASSIFIED}))
         return found
 
-    def list_changes(self, key: tuple[str, str, str], named: frozenset[str] = frozenset()) -> list[str]:
-        """Each recorded change to this agent's capability lists after construction (#1249 review).
+    def doubted_as_read(
+        self, key: tuple[str, str, str], reasons: list[str], moves: dict[str, str] | None = None, *, absent: bool
+    ) -> bool:
+        """Whether a reader left this side of a row a reason, answered since or not (#1147, part 2).
 
-        Only where this side constructs an agent of that name: one recorded
-        for the agent, and one recorded for no agent in a file it is
-        constructed in. The census's names no agent and its reach is not
-        established: it also bears where the row's own reasons name its file
-        (``named``), the module that retains or uses the agent.
+        ``reasons``: those it has now. ``absent``: what bears on it is what may
+        hold the binding unread, not only what names it.
         """
 
-        paths = {path for path, name in self.agents if name == key[1]}
-
-        def bears(gap: dict[str, Any]) -> bool:
-            if gap["agent"] is not None:
-                return gap["agent"] == key[1]
-            source = gap["source"]
-            return (
-                source is None
-                or any(path == source or path.startswith(source + "/") for path in paths)
-                or (reach_unknown(gap["reason"]) and source in named)
-            )
-
-        return sorted(
-            {
-                gap["reason"]
-                for gap in self.coverage_gaps
-                if paths and gap["tool"] in (None, key[2]) and changes_a_list(gap["reason"]) and bears(gap)
-            }
+        return any(reason not in self.raised and reason not in self.unread_calls for reason in reasons) or any(
+            _bears_on_absence(gap, key, moves) if absent else _names_binding(gap, key) for gap in self.answered
         )
+
+    def list_changed(self, key: tuple[str, str, str], binding: dict[str, Any], *, broadly: bool) -> list[str]:
+        """Why this side's reading of the list a binding is in may not be what its agent holds.
+
+        Not ``broadly``: a write to the agent's own list, which the module
+        that builds it spells (#1249 review). ``broadly``: also every change
+        any product file may make to a list that is not certainly another
+        object's, and every one a reader recorded for the agent or for none.
+        A side that does not build an agent of this name changes nothing of it.
+        """
+
+        own = {path for path, name in self.agents if name == key[1]}
+        here = own if broadly else own & {key[0], binding["agent_source"]}
+        found = []
+        for path, changes in self.changes.items() if own else ():
+            for change in changes:
+                tied = path in here and key[1] in change.names and change.kind in {CHANGED, REPLACED}
+                another = change.kind == REPLACED or (
+                    change.own_list and key[1] not in change.names and any((path, name) in self.agents for name in change.names)
+                )
+                if change.capabilities & _lists_of(binding) and (tied or (broadly and not another)):
+                    found.append((not tied, change.kind, path, change.line, _change_reason(path, change, tied=tied)))
+        if found:
+            return [min(found)[-1]]
+        return sorted(
+            gap["reason"]
+            for gap in self.coverage_gaps
+            if own and broadly and gap["agent"] in (None, key[1]) and changes_a_list(gap["reason"])
+        )[:1]
 
     def summary(self) -> dict[str, Any]:
         return {
@@ -296,6 +311,31 @@ class Observations:
             ),
             "excluded_tests": sorted(self.excluded_tests),
         }
+
+
+def _bears_on_absence(gap: dict[str, Any], key: tuple[str, str, str], moves: dict[str, str] | None) -> bool:
+    """Whether a gap may hide a binding this side does not show."""
+
+    path = gap["source"]
+    if path is not None:
+        path = (moves or {}).get(path, path)
+    return (
+        gap["affects"] == "binding_presence"
+        and (path is None or key[0] == path or key[0].startswith(path + "/"))
+        and gap["agent"] in (None, key[1])
+        and gap["tool"] in (None, key[2])
+    )
+
+
+def _names_binding(gap: dict[str, Any], key: tuple[str, str, str]) -> bool:
+    """Whether a gap is about this one binding, which even a present binding carries."""
+
+    return (
+        gap["affects"] == "binding_presence"
+        and gap["tool"] == key[2]
+        and gap["agent"] in (None, key[1])
+        and gap["source"] in (None, key[0])
+    )
 
 
 def _source_path(root: Path, ref: str) -> str:
@@ -911,6 +951,10 @@ def _census(
             found = adk_agent_subclasses(tree)
             if found:
                 adk_subclasses[relative] = found
+    result.changes = {
+        path: [change for change in list_changes(tree, text) if not _plain_scope_class(change.built_from, censuses)]
+        for path, (tree, text) in parsed.items()
+    }
     sdk_sources = {path for kind, path in entries if kind == "openai_agents_sdk"}
     for path, census in sorted(censuses.items()):
         if path in sdk_sources:
@@ -1755,49 +1799,79 @@ def _settle_row(
     base: Observations,
     head: Observations,
     target_moves: dict[str, str] | None,
+    *,
+    only_condition: bool,
 ) -> tuple[str, dict[str, list[str]], list[dict[str, Any]]]:
     """A row's ``change``, the reasons that withhold it, and its caveats (#1147).
 
     A row that carries a difference and whose every reason is a whole-program
     doubt (``application_caveats``) states ``kind`` and carries those reasons
-    as caveats; any other reason withholds it as ``not_established``. So does
-    a change to the agent's lists after construction that a side records for
-    the agent rather than for the binding, which the row then names, whether
-    or not the row has a reason of its own (``main`` stated such a row with
-    none, #1249 review).
+    as caveats; any other reason withholds it as ``not_established``.
+
+    A list changed after construction (``agent.tools.remove(t)``) was not read
+    where it is changed, so a row that would state its change is withheld, and
+    names that one, where a side may have changed the list
+    (``Observations.list_changed``, #1249 review). A row the readers leave no
+    reason is ``main``'s to state: only a write to its own agent's list, where
+    the agent is built, withholds it, and no reason the evidence search raised
+    does. One that only #1147 states, because its reasons are caveats now or
+    the search answered them, is withheld by any change its program may make.
+    A call of the agent's builder that no reader reads (#1148) is a caveat on
+    either, and leaves each the row it is.
     """
 
+    doubted = base.doubted_as_read(
+        key, uncertainty.get("base", []), target_moves, absent=before is None or only_condition
+    ) or head.doubted_as_read(key, uncertainty.get("head", []), absent=after is None or only_condition)
+    sides = {"base": base, "head": head}
+    if not doubted:
+        uncertainty = {
+            side: calls
+            for side, observed in sides.items()
+            if (calls := [reason for reason in uncertainty.get(side, []) if reason in observed.unread_calls])
+        }
     # Only a row that carries a difference states it: two sides that read
     # the same are no change, however their doubt is classed.
     difference = before is None or after is None or _differs(before, after, target_moves)
     # Each side's reasons are classed by what that side recorded them as
     # doubting: one text can be a definition doubt at the base (a caller's
     # namespace write, #1217) and only a constructor doubt at the head.
-    sides = {"base": base, "head": head}
     stated = [(reasons, sides[side].reason_doubts(key)) for side, reasons in uncertainty.items() if reasons]
-    caveated = difference and stated and all(only_caveats(reasons, doubts) for reasons, doubts in stated)
-    if caveated or not uncertainty:
-        # A list changed after construction (``agent.tools.remove(t)``,
-        # ``agent.tools = [...]``) was not read where it is changed: a row
-        # that would state its change is withheld and names it (#1249 review).
-        changed = {
-            side: observed.list_changes(key, _named_files(uncertainty.get(side, [])))
-            for side, observed in sides.items()
-        }
-        if any(changed.values()):
-            return "not_established", _with_reasons(uncertainty, changed), []
-    if caveated:
-        # The list and the tool were read on both sides; what is not
-        # established is only what the rest of the program might do. The
-        # row states its change and carries those reasons (#1147, D1).
-        return kind, {}, _caveats(uncertainty, key, before, after, base, head)
-    return ("not_established" if uncertainty else kind), uncertainty, []
+    caveated = bool(difference and stated and all(only_caveats(reasons, doubts) for reasons, doubts in stated))
+    if uncertainty and not caveated:
+        return "not_established", uncertainty, []
+    bound = {"base": before or after, "head": after or before}
+    changed = {side: observed.list_changed(key, bound[side], broadly=doubted) for side, observed in sides.items()}
+    if any(changed.values()):
+        return "not_established", _with_reasons(uncertainty, changed), []
+    # The list and the tool were read on both sides; what is not established
+    # is only what the rest of the program might do. The row states its change
+    # and carries those reasons (#1147, D1).
+    return kind, {}, _caveats(uncertainty, key, before, after, base, head)
 
 
-def _named_files(reasons: list[str]) -> frozenset[str]:
-    """Every file a side's reasons name (``main.py`` of ``an import at main.py:1 retains …``)."""
+_LIST_NAMES = {"tools": "tools", "handoffs": "handoffs", "mcp_servers": "MCP servers", "sub_agents": "sub-agents"}
 
-    return frozenset(place.rsplit(":", 1)[0] for reason in reasons for place in _REASON_PLACE.findall(reason))
+
+def _change_reason(path: str, change: ListChange, *, tied: bool) -> str:
+    """What withholds a row whose agent's list ``change`` changes, or may."""
+
+    names = [name for attribute, name in _LIST_NAMES.items() if attribute in change.capabilities]
+    lists = f"{', '.join(names[:-1])} or {names[-1]}" if len(names) > 1 else names[0]
+    if tied:
+        return f"Its {lists} are changed after construction at {path}:{change.line}, which the comparison does not follow."
+    if change.kind == HANDED_ON:
+        return f"An object's {lists} are handed on at {path}:{change.line}, where they may be changed; it may be this agent."
+    return f"An object's {lists} are changed at {path}:{change.line}; it may be this agent."
+
+
+def _lists_of(binding: dict[str, Any]) -> frozenset[str]:
+    """The agent's attributes a binding may be in: the list its change would change."""
+
+    if "target_source" in binding:
+        return frozenset({"handoffs", "sub_agents"})
+    # An MCP server is in the SDK's own list, or in an ADK agent's tools.
+    return frozenset({"tools", "mcp_servers"} if "object" in binding else {"tools"})
 
 
 def _with_reasons(uncertainty: dict[str, list[str]], more: dict[str, list[str]]) -> dict[str, list[str]]:
@@ -1950,7 +2024,9 @@ def compare(
                 if kept:
                     doubts = sorted(kept)
         candidate_change = kind
-        kind, uncertainty, caveats = _settle_row(kind, uncertainty, key, before, after, base, head, target_moves)
+        kind, uncertainty, caveats = _settle_row(
+            kind, uncertainty, key, before, after, base, head, target_moves, only_condition=only_condition
+        )
         rows.append(
             {
                 "agent": key[1],
@@ -2723,6 +2799,17 @@ def _answer_stops(
     return answered, touched
 
 
+def _weigh_evidence(*sides: tuple[Observations, Path, Callable[[], EvidenceIndex]]) -> int:
+    """Answer each side's stops, and ask about the agents they stood for; how many were answered with no evidence."""
+
+    answers = [_answer_stops(side, side.scope, root, index) for side, root, index in sides]
+    # A doubt answered on either side stood in for the write question on both.
+    touched = set().union(*(touched for _, touched in answers))
+    for side, root, index in sides:
+        _raise_writes(side, side.scope, root, index, touched)
+    return sum(answered for answered, _ in answers)
+
+
 def _stops(side: Observations) -> dict[int, Stop]:
     """The position of every gap that only names where a proof stopped, and its stop.
 
@@ -2828,6 +2915,7 @@ def _settle_answered(
 ) -> None:
     """Keep the gaps no stop answered, add the replaced ones, and drop what restated an answered cause."""
 
+    read = side.coverage_gaps
     side.coverage_gaps = kept + [gap for gap in replaced if gap not in kept]
     # The binding graph's derived statements restate a cause, and through an
     # incomplete handoff they can restate another agent's. They go only when
@@ -2839,6 +2927,7 @@ def _settle_answered(
             for gap in side.coverage_gaps
             if not (gap["reason"] in _DERIVED_INCOMPLETENESS and (gap["source"], gap["agent"]) in touched)
         ]
+    side.answered = [gap for gap in read if gap not in side.coverage_gaps]
     reasons = {gap["reason"] for gap in side.coverage_gaps}
     dropped = stop_reasons | _DERIVED_INCOMPLETENESS
     # What a removed gap doubted is no longer said of anything.
@@ -2902,19 +2991,20 @@ def _raise_writes(
         others = [(path, settled) for key, (path, _, settled) in known.items() if key != (source, agent)]
         withheld, caveats = _writes_about(evidence, names, module, others)
         bindings = [key[2] for key in side.bindings if key[:2] == (source, agent)]
+        messages = []
         if withheld:
-            message = (
+            messages.append(
                 f"Agent {agent!r}: its tools, handoffs, MCP servers or sub-agents are changed or handed on outside "
                 f"the construction the comparison read: {_places(withheld, scope)}; the list it holds may be "
                 "changed in place."
             )
-            for tool in [None, *bindings]:
-                side.gap(message, source=source, agent=agent, tool=tool, doubts=(DOUBT_CONSTRUCTION,))
         if caveats:
-            message = (
+            messages.append(
                 f"Other code may change what {agent!r} holds at run time: {_places(caveats, scope)}; "
                 f"{WRITE_ELSEWHERE_MARKER}."
             )
+        side.raised.update(messages)
+        for message in messages:
             for tool in [None, *bindings]:
                 side.gap(message, source=source, agent=agent, tool=tool, doubts=(DOUBT_CONSTRUCTION,))
 
@@ -3010,9 +3100,9 @@ def _outside_callers(side: Observations, scope: str, index: Callable[[], Evidenc
         )
         message = (
             f"{lead}: its constructor caller census is not established: a call of its "
-            f"builder{'s' if len(builders) > 1 else ''} {spelled} in a file the comparison does not read "
-            f"may build another agent named {agent!r}: {'; '.join(detail)}."
+            f"builder{'s' if len(builders) > 1 else ''} {spelled} {UNREAD_CALL_MARKER} {agent!r}: {'; '.join(detail)}."
         )
+        side.unread_calls.add(message)
         bindings = [key[2] for key in side.bindings if key[:2] == (source, agent)]
         for tool in [None, *bindings]:
             side.gap(message, source=source, agent=agent, tool=tool, doubts=(DOUBT_CONSTRUCTION,))
@@ -3032,13 +3122,14 @@ def _comparison_status(
     """``compared``, ``partial`` or ``not_established`` for one comparison.
 
     A binding that reads the same but is not established is not a no-change
-    result for its agent (#1146), and a row stated with caveats is not a
-    complete answer (#1147): every caveat comes from a gap that already made
-    its side ``partial``, and this holds the rule should one ever not.
+    result for its agent (#1146), and neither a row stated with caveats nor one
+    withheld is a complete answer (#1147). A caveat comes from a gap that
+    already made its side ``partial``; what withholds a row need not, where a
+    list may be changed after the evidence search answered every gap.
     """
 
-    caveated = any(row["caveats"] for row in rows)
-    status = "partial" if "partial" in {old.status, new.status} or read_same or caveated else "compared"
+    incomplete = read_same or any(row["caveats"] or row.get("uncertainty") for row in rows)
+    status = "partial" if "partial" in {old.status, new.status} or incomplete else "compared"
     if not old.agents and not new.agents and status == "compared":
         status = "not_established"
     return status
@@ -3520,12 +3611,7 @@ def _compare_scopes(
         base_index = functools.partial(_evidence, workspace, base_commit, evidence)
         head_index = functools.partial(_evidence, workspace, head_commit, evidence)
         old_root, new_root = scratch / "base" / old_scope, scratch / "head" / scope
-        answered_base, touched_base = _answer_stops(old, old_scope, old_root, base_index)
-        answered_head, touched_head = _answer_stops(new, scope, new_root, head_index)
-        answered = answered_base + answered_head
-        # A doubt answered on either side stood in for the write question on both.
-        _raise_writes(old, old_scope, old_root, base_index, touched_base | touched_head)
-        _raise_writes(new, scope, new_root, head_index, touched_base | touched_head)
+        answered = _weigh_evidence((old, old_root, base_index), (new, new_root, head_index))
         # A call of a builder in a file the comparison does not read builds
         # another agent under the name its construction gives (#1148).
         searched = _outside_callers(old, old_scope, base_index) | _outside_callers(new, scope, head_index)
