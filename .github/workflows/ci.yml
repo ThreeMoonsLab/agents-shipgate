@@ -489,6 +489,78 @@ jobs:
       - name: The installed command answers over stdio with five read-only tools
         run: python scripts/mcp_extra_requirement.py --stdio-smoke
 
+  owner-approval:
+    # `integrations/owner-approval` is a separately installed service with its
+    # own hashed lock, so no other job installs its dependencies and none ran
+    # its suite. It decides whether a pull request is merged; a change to it
+    # that only its own README asked someone to test is an untested change.
+    #
+    # Two environments, as in a deployment. The runner's Python holds the
+    # engine from this checkout. A separate virtual environment holds the
+    # service's locked closure, because the two pin different releases of
+    # shared dependencies. The test runner is not part of the service: it is
+    # installed there from the entries `constraints/dev.txt` already locks,
+    # with their hashes, so nothing in this job resolves against the index.
+    #
+    # The engine test runs the real engine over one fixed pair of `main`
+    # commits and validates the receipt graph. The pair is pinned because the
+    # route accepts only a narrow class of changes: following the tip of
+    # `main` would turn this job red on every open pull request the day a
+    # commit outside that class landed, and this job's own commit is one.
+    # `SHIPGATE_REQUIRE_ENGINE_TEST` makes that test fail where it would skip.
+    name: owner approval
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      SHIPGATE_TEST_HEAD: 664422bdd80f82d7175aa93378ed9e7274732d84
+      SHIPGATE_REQUIRE_ENGINE_TEST: "1"
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: |
+            constraints/dev.txt
+            constraints/build-backend.txt
+            integrations/owner-approval/requirements.lock
+
+      - name: Install the engine from this checkout
+        run: |
+          python -m pip install --require-hashes --requirement constraints/dev.txt
+          python -m pip install --require-hashes --requirement constraints/build-backend.txt
+          python -m pip install -e . --no-deps --no-build-isolation
+
+      - name: Install the service's locked closure and the locked test runner
+        run: |
+          set -euo pipefail
+          python -m venv "$RUNNER_TEMP/owner-approval"
+          service="$RUNNER_TEMP/owner-approval/bin/python"
+          "$service" -m pip install --require-hashes \
+            --requirement integrations/owner-approval/requirements.lock
+          python integrations/owner-approval/tests/locked_subset.py constraints/dev.txt \
+            pytest pluggy iniconfig packaging pygments > "$RUNNER_TEMP/test-runner.txt"
+          "$service" -m pip install --require-hashes --no-deps \
+            --requirement "$RUNNER_TEMP/test-runner.txt"
+
+      - name: Lint
+        run: python -m ruff check integrations/owner-approval
+
+      - name: Service suite with the real engine
+        run: |
+          set -euo pipefail
+          git cat-file -e "${SHIPGATE_TEST_HEAD}~1^{commit}"
+          SHIPGATE_TEST_ENGINE="$(python -c 'import sys; print(sys.executable)')" \
+            "$RUNNER_TEMP/owner-approval/bin/python" -m pytest \
+            integrations/owner-approval/tests \
+            -c integrations/owner-approval/pyproject.toml -rs
+
   dependency-floors:
     # #1028: the runtime floors in pyproject.toml are a contract with every
     # environment Agents Shipgate is installed into. While they tracked the

@@ -573,9 +573,25 @@ def _unresolved_script_facts(
     return facts
 
 
+def _shows_a_change_no_row_shows(item: dict[str, Any]) -> bool:
+    """Whether an item names a change no row describes, so it ranks with those (#812).
+
+    A changed file with no row, and a script no row can show (#702). A file
+    whose rows sit beside keys no reader compares that changed is one too
+    (#1153): its rows show only what they compare, and those keys show
+    nowhere else, so the cap must not count them away behind files the
+    entries already name.
+    """
+
+    return item["status"] in {
+        "changed_without_grant_change", "changed_without_rows", "script_not_resolved"
+    } or bool(item["rows"] and item.get("detail"))
+
+
 #: Coverage order (#812): what refused the comparison, then a changed input no
-#: reader of this entry read (#821), then changes no row
-#: describes, then sources only one side published, then sources not proven
+#: reader of this entry read (#821), then changes no row describes (a file's
+#: rows beside changed keys no reader compares among them, #1153), then
+#: sources only one side published, then sources not proven
 #: unchanged, then sources both sides read that gave rows, then sources compared
 #: with no change. What the entries above the block cannot show comes before
 #: what they already show, a file's rows, so the cap never counts an `env` edit
@@ -600,10 +616,7 @@ def _coverage_rank(item: dict[str, Any]) -> tuple[int, int, str, str, str, str, 
         # this entry compared. A refused comparison publishes only its limits
         # beside it, which stay first.
         rank = 1
-    elif item["status"] in {
-        "changed_without_grant_change", "changed_without_rows", "script_not_resolved"
-    }:
-        # A script no row can show (#702) is read with the changes no row shows.
+    elif _shows_a_change_no_row_shows(item):
         rank = 2
     elif item["side"] != "both":
         rank = 3
@@ -1004,7 +1017,9 @@ def _compared_facts(
     source inside it. The side is which inventories published the file, as
     an artifact or as the file of a grant. A changed file that gives no row is
     ``changed_without_grant_change`` only where :func:`_no_grant_change_shown`
-    shows it, and otherwise ``changed_without_rows``. A source named as an
+    shows it, and otherwise ``changed_without_rows``. Either, and a file with
+    rows, carries in ``detail`` the keys no reader compares that changed
+    (:func:`_unmodelled_changes`, #1027, #1153). A source named as an
     unchanged limit is already published there and is not repeated.
 
     ``hooks_withheld`` is a partial comparison's (#808): its inventories leave
@@ -1149,9 +1164,11 @@ def _compared_facts(
         )
         item["hosts"].add(host)
         item["rows"] += count
-        if not count and status in {"changed_without_grant_change", "changed_without_rows"}:
+        if count or status in {"changed_without_grant_change", "changed_without_rows"}:
             # A change in keys no reader compares is named, never read as no
-            # change (#1027).
+            # change (#1027), and beside the file's rows as well: a row shows
+            # only the grants it compares, so pairing such a key with any
+            # modelled edit would otherwise hide it (#1153).
             detail = _unmodelled_changes([by_key.get(key, []) for by_key in published])
             if detail:
                 item["detail"] = detail
