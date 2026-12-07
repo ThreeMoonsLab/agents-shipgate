@@ -424,6 +424,46 @@ each of its refusals. No schema, error kind or control state changes, and
 
 ---
 
+<a id="unmodelled-keys-beside-rows-1153"></a>
+
+## Migration Note: Unreleased — a changed settings key no reader compares is named beside the file's rows (#1153)
+
+No schema, member, status, check ID or `minimum_control_contract_version`
+moves: verifier stays `0.21`, `diff --json` stays `0.4`, host-grants inventory
+and baseline stay `0.10` and drift `0.9`. What changes is what one coverage
+item may carry, and where it sorts.
+
+**What was wrong.** Since 1.3.0 (#1027) a Claude Code settings file whose keys
+no reader compares changed was named, `Changed, not compared: <file> (keys this
+entry does not compare: …)`, only when the file gave no row. Adding such a key
+beside a modelled edit, such as `defaultMode: bypassPermissions`, printed the
+row and `<file> (claude-code): compared; 1 row`, and the key appeared nowhere in
+`diff`'s text or `--json`, `verify`'s host comparison or the PR comment.
+`check` on the same change named it (`unknown_host_config_key`).
+
+**What changes.**
+
+- **Coverage.** A `compared` item with `rows` may carry the same `detail` the
+  no-row statuses carry, `keys this entry does not compare: …`, whenever those
+  keys changed. A `compared` item with no row never carries it. A key the same
+  on both sides is not named.
+- **Order.** Such an item sorts with the changes no row describes, ahead of a
+  source only one side published, one not proven unchanged and the other
+  sources with rows, so the cap of ten never counts it away behind sources the
+  rows already name. Items without it keep their order.
+- **Text.** Its line reads `<file> (claude-code): compared; 1 row; changed, not
+  compared (keys this entry does not compare: …)`, or `read in head only; 1 row;
+  not compared (…)` for a file only one side has, in `diff`, `verify` and the
+  PR comment. The rows and every headline are unchanged.
+
+**Compatibility.** The published verifier `0.21` schema already allows
+`detail` on every item. A reader that applies an earlier build's cross-field
+rule, which refused `detail` on any `compared` item, refuses such an item, as
+it did #1027's on the no-row statuses. A consumer that reads `detail` only on the no-row statuses should read
+it on a `compared` item with rows too.
+
+---
+
 <a id="unchanged-directory-links-1004"></a>
 
 ## Migration Note: Unreleased — an unchanged in-tree directory link is named, not a refusal (#1004)
@@ -2247,6 +2287,42 @@ behave as before.
 passes `--base` (in the Action, `diff_base: target` with `fetch-depth: 0`, or
 `base_ref`), or `--no-base` to verify without a base. A manifest removal now
 needs a human to approve it.
+
+---
+
+<a id="legacy-verifier-shape-1069"></a>
+
+## Migration Note: Unreleased — a legacy verifier label is honoured only on that version's shape (#1069)
+
+**What changes.** `requires_verification_receipt`, the one predicate `attest`,
+`org bundle` and the Action's output step share, owes no receipt for a verifier
+labelled `0.1`–`0.4` only when the payload has the legacy shape for its labelled
+version, read from that version's published schema
+(`docs/verifier-schema.v0.1.json` to `v0.4.json`): every object the schema
+closes holds only keys the schema names, and every value has a JSON type the
+schema allows where it sits. Any other payload with one of those labels is
+read as receipt-era: it owes a receipt whenever it states an outcome, as every
+newer version does. This narrows the legacy rule of the
+[1.3.0 receipt predicate note](#receipt-predicate-1022). The wheel does not
+carry `docs/`, so the shapes are frozen in
+`agents_shipgate.schemas.legacy_verifier_shapes`; a test derives each one
+again from its published, sha256-pinned schema and requires the frozen shape
+to equal it.
+
+**What does not change.** `verifier.json` as the `0.1`–`0.4` builds wrote it
+still owes no receipt. Verifier `0.1` was written by releases `0.11.0` through
+`0.15.0`; `0.2`–`0.4` only by unreleased `main` between 2026-07-10 and
+2026-07-14. Output from every commit that changed one of those four published
+schemas, and from each of those releases, has its version's shape, and
+`tests/fixtures/legacy_verifier/` keeps one such `verifier.json` per version.
+A run that states no outcome still owes none. No schema version, check ID, exit
+code or runtime contract version changes.
+
+**Who must act.** Nobody using `verifier.json` as `verify` wrote it. A pipeline
+that edits a `0.1`–`0.4` `verifier.json` after `verify`, or builds one by hand,
+so that it no longer has that version's published shape, now gets exit `3`
+from `attest` and `org bundle` and a failed Action output step when no receipt
+sits beside it: keep the verify output as written.
 
 ---
 

@@ -372,6 +372,18 @@ def _echo_next_action_hint(actions: list, *, limit: int = 1) -> None:
             typer.echo(f"  why: {action.why}", err=True)
 
 
+def _echo_internal_error(exc: BaseException) -> str:
+    """Print ``Internal error: <text>`` for an internal-error boundary and
+    return the text, so the agent-mode line carries the same message.
+
+    A ``ValidationError`` is described under ``INTERNAL_VALIDATION_LABEL``,
+    never dumped raw (#1040).
+    """
+    detail = format_exception_text(exc, validation_label=INTERNAL_VALIDATION_LABEL)
+    typer.echo(f"Internal error: {detail}", err=True)
+    return detail
+
+
 def _maybe_diagnose_unknown_adapter(
     *,
     config: str,

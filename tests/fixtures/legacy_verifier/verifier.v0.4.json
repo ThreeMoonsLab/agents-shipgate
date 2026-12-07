@@ -1,0 +1,199 @@
+{
+  "verifier_schema_version": "0.4",
+  "static_analysis_only": true,
+  "runtime_behavior_verified": false,
+  "static_verdict_disclaimer": "This verdict covers deterministic static evidence only. Agents Shipgate did not execute the agent or prove runtime behavior, tool routing, credential enforcement, or safety.",
+  "workspace": "/workspace",
+  "config": "shipgate.yaml",
+  "base_ref": null,
+  "head_ref": "HEAD",
+  "changed_files": [],
+  "diff_text_available": false,
+  "trigger": {
+    "schema_version": "0.2",
+    "should_run": true,
+    "run_shipgate": true,
+    "skip": false,
+    "force_run": true,
+    "dry_run_recommended": false,
+    "skip_reason": null,
+    "stop_conditions_fired": false,
+    "stop_conditions_evaluated": false,
+    "rationale": "force_run rule(s) overrode any skip: TRIGGER-EXISTING-MANIFEST-PRESENT.",
+    "matched_rules": [
+      {
+        "id": "TRIGGER-EXISTING-MANIFEST-PRESENT",
+        "action": "force_run",
+        "surface_class": "adoption",
+        "rationale": "Repo already opted in; run on every PR \u2014 including docs-only \u2014 because the manifest's existence is the operational opt-in. `force_run` overrides any `skip_shipgate` rule that would otherwise fire (e.g. a docs-only PR in an opted-in repo).",
+        "command": null
+      }
+    ],
+    "changed_files": [],
+    "diff_tokens": [],
+    "next_action": {
+      "kind": "command",
+      "command": "agents-shipgate verify --base origin/main --head HEAD --json",
+      "why": "This change affects an agent tool or release-policy surface; verify whether the PR can merge."
+    }
+  },
+  "base_status": "not_requested",
+  "base_tree_sha": null,
+  "head_tree_sha": null,
+  "base_report_json": null,
+  "base_notes": [
+    "Capability lock diff unavailable: no --base ref was provided."
+  ],
+  "execution": "succeeded",
+  "head_status": "succeeded",
+  "head_report_json": "/workspace/agents-shipgate-reports/report.json",
+  "head_exit_code": 0,
+  "release_decision": {
+    "decision": "passed",
+    "reason": "All in-scope actions have complete, conflict-free explicit or structural static effect and authority evidence; no active blockers. Runtime behavior was not verified.",
+    "blockers": [],
+    "review_items": [],
+    "evidence_coverage": {
+      "level": "static",
+      "human_review_recommended": false,
+      "source_warning_count": 0,
+      "low_confidence_tool_count": 0,
+      "evidence_gaps": [],
+      "semantic_coverage": {
+        "total_actions": 1,
+        "pass_eligible_actions": 1,
+        "gap_count": 0,
+        "review_concern_count": 0,
+        "reason_counts": {}
+      },
+      "identity_coverage": {
+        "total_observations": 1,
+        "canonical_tools": 1,
+        "bound_tools": 0,
+        "pass_eligible_tools": 1,
+        "ambiguous_name_count": 0,
+        "gap_count": 0,
+        "reason_counts": {}
+      },
+      "binding_coverage": {
+        "total_catalog_tools": 1,
+        "reachable_tools": 1,
+        "possible_tools": 0,
+        "unbound_tools": 0,
+        "pass_eligible": true,
+        "gap_count": 0,
+        "reason_counts": {}
+      },
+      "policy_gap_count": 0
+    },
+    "baseline_delta": {
+      "enabled": false,
+      "path": null,
+      "matched_count": 0,
+      "new_count": 0,
+      "resolved_count": 0
+    },
+    "fail_policy": {
+      "ci_mode": "advisory",
+      "fail_on": [],
+      "new_findings_only": false,
+      "would_fail_ci": false,
+      "exit_code": 0
+    },
+    "static_analysis_only": true,
+    "runtime_behavior_verified": false,
+    "static_verdict_disclaimer": "This verdict covers deterministic static evidence only. Agents Shipgate did not execute the agent or prove runtime behavior, tool routing, credential enforcement, or safety.",
+    "contribution_rules": []
+  },
+  "agent_summary": {
+    "verdict": "passed",
+    "headline": "Release ready. All in-scope actions have complete, conflict-free explicit or structural static effect and authority evidence; no active blockers. Runtime behavior was not verified.",
+    "blocker_count": 0,
+    "review_item_count": 0,
+    "auto_appliable_patches": 0,
+    "needs_human_review": 0,
+    "first_recommended_action": null
+  },
+  "reviewer_summary": {
+    "verdict": "passed",
+    "headline": "Release ready: no reviewer signals (lenses + audits all clean).",
+    "tool_surface_changes": 0,
+    "capability_misalignments": 0,
+    "action_surface_changes": 0,
+    "evidence_matrix_gaps": 0,
+    "severity_overrides_applied": 0,
+    "severity_overrides_tier_crossed": 0,
+    "privacy_redactions": 0,
+    "baseline_integrity_issues": 0,
+    "first_recommended_surface": null
+  },
+  "capability_review": {
+    "added": 0,
+    "modified": 0,
+    "removed": 0,
+    "trust_root_touched": false,
+    "policy_weakened": false,
+    "top_changes": [],
+    "notes": [
+      "No action-surface comparison source was provided.",
+      "No --diff-from report or v0.3 baseline snapshot was provided."
+    ]
+  },
+  "mode": "advisory",
+  "decision": "passed",
+  "merge_verdict": "mergeable",
+  "applicability": "verified",
+  "can_merge_without_human": true,
+  "control": {
+    "state": "complete",
+    "reason": "Release ready. All in-scope actions have complete, conflict-free explicit or structural static effect and authority evidence; no active blockers. Runtime behavior was not verified.",
+    "completion_allowed": true,
+    "must_stop": false,
+    "verify_required": false,
+    "next_action": null,
+    "allowed_next_commands": [],
+    "human_review": {
+      "required": false,
+      "why": null,
+      "required_reviewers": []
+    },
+    "stop_reason": null
+  },
+  "headline": "Release ready. All in-scope actions have complete, conflict-free explicit or structural static effect and authority evidence; no active blockers. Runtime behavior was not verified.",
+  "fix_task": null,
+  "forbidden_file_edits": [
+    "**/policies/**",
+    "**/.github/workflows/agents-shipgate.yml",
+    "**/.github/workflows/agents-shipgate.yaml",
+    "**/AGENTS.md",
+    "**/CLAUDE.md",
+    "**/.claude/**",
+    "**/.cursor/rules/**",
+    "**/.agents/skills/**",
+    "**/.codex/**",
+    ".cursor/cli.json",
+    "AGENTS.override.md",
+    ".shipgate/agent-contract.json",
+    ".github/workflows/*.yml",
+    ".github/workflows/*.yaml",
+    "**/.github/workflows/*.yml",
+    "**/.github/workflows/*.yaml"
+  ],
+  "forbidden_actions": [
+    "Do not suppress the finding (checks.ignore in shipgate.yaml).",
+    "Do not lower severity or add a waiver just to pass the gate.",
+    "Do not invent or assume approval, idempotency, or audit evidence you cannot prove from the code.",
+    "Do not weaken the release policy, CI gate, or agent instructions that evaluate this change."
+  ],
+  "artifacts": {
+    "report_markdown": "/workspace/agents-shipgate-reports/report.md",
+    "report_json": "/workspace/agents-shipgate-reports/report.json",
+    "report_sarif": "/workspace/agents-shipgate-reports/report.sarif",
+    "packet_json": "/workspace/agents-shipgate-reports/packet.json",
+    "capability_lock_json": "/workspace/agents-shipgate-reports/capabilities.lock.json",
+    "verifier_json": "/workspace/agents-shipgate-reports/verifier.json",
+    "verify_run_json": "/workspace/agents-shipgate-reports/verify-run.json",
+    "agent_handoff_json": "/workspace/agents-shipgate-reports/agent-handoff.json",
+    "pr_comment": "/workspace/agents-shipgate-reports/pr-comment.md"
+  }
+}

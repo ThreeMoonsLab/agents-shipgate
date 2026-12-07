@@ -12,6 +12,7 @@ from agents_shipgate.cli._helpers import (
     _config_error_details,
     _config_error_message,
     _config_error_next_actions,
+    _echo_internal_error,
     _echo_next_action_hint,
     _parse_fail_on,
 )
@@ -47,12 +48,10 @@ from agents_shipgate.core.disclaimers import (
     STATIC_VERDICT_DISCLAIMER,
 )
 from agents_shipgate.core.errors import (
-    INTERNAL_VALIDATION_LABEL,
     AgentsShipgateError,
     ConfigError,
     InputParseError,
     format_error_message,
-    format_exception_text,
 )
 from agents_shipgate.core.logging import configure_logging
 from agents_shipgate.report.summary_text import primary_evidence_remediation_text
@@ -507,8 +506,7 @@ def verify(
     except Exception as exc:  # noqa: BLE001 - CLI boundary.
         if verbose:
             logger.exception("unhandled exception")
-        detail = format_exception_text(exc, validation_label=INTERNAL_VALIDATION_LABEL)
-        typer.echo(f"Internal error: {detail}", err=True)
+        detail = _echo_internal_error(exc)
         emit_agent_mode_error(
             "internal_error",
             message=detail,
@@ -538,8 +536,7 @@ def verify(
     except Exception as exc:  # noqa: BLE001 - CLI boundary.
         if verbose:
             logger.exception("control projection failed")
-        detail = format_exception_text(exc, validation_label=INTERNAL_VALIDATION_LABEL)
-        typer.echo(f"Internal error: {detail}", err=True)
+        detail = _echo_internal_error(exc)
         guidance = (
             "Re-run with --verbose for a stack trace, then file an issue. Until "
             "this run reports a control state, treat it as authorizing nothing."
