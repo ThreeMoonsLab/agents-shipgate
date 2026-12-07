@@ -45,10 +45,15 @@ runs:
         # trust root, because this action is itself part of the tagged
         # candidate. See the Deployment prerequisites in
         # docs/release-runbook.md.
+        #
+        # `pypi-attestations` signs the PEP 740 publish attestation in
+        # `publish` (#573); `packaging` and `rfc3986` are its only
+        # dependencies the rest of the closure did not already have.
         allowed="annotated-types certifi cffi charset-normalizer cryptography"
         allowed="${allowed} dnspython email-validator id idna markdown-it-py mdurl"
-        allowed="${allowed} platformdirs pyasn1 pycparser pydantic pydantic-core"
-        allowed="${allowed} pygments pyjwt pyopenssl requests rfc3161-client rfc8785"
+        allowed="${allowed} packaging platformdirs pyasn1 pycparser pydantic pydantic-core"
+        allowed="${allowed} pygments pyjwt pyopenssl pypi-attestations requests"
+        allowed="${allowed} rfc3161-client rfc3986 rfc8785"
         allowed="${allowed} rich securesystemslib sigstore sigstore-models"
         allowed="${allowed} sigstore-rekor-types tuf typing-extensions"
         allowed="${allowed} typing-inspection urllib3 uv"

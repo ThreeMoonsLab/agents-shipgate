@@ -373,6 +373,46 @@ the Action tag) for reproducible CI.
 
 ---
 
+<a id="unmodelled-keys-beside-rows-1153"></a>
+
+## Migration Note: Unreleased — a changed settings key no reader compares is named beside the file's rows (#1153)
+
+No schema, member, status, check ID or `minimum_control_contract_version`
+moves: verifier stays `0.21`, `diff --json` stays `0.4`, host-grants inventory
+and baseline stay `0.10` and drift `0.9`. What changes is what one coverage
+item may carry, and where it sorts.
+
+**What was wrong.** Since 1.3.0 (#1027) a Claude Code settings file whose keys
+no reader compares changed was named, `Changed, not compared: <file> (keys this
+entry does not compare: …)`, only when the file gave no row. Adding such a key
+beside a modelled edit, such as `defaultMode: bypassPermissions`, printed the
+row and `<file> (claude-code): compared; 1 row`, and the key appeared nowhere in
+`diff`'s text or `--json`, `verify`'s host comparison or the PR comment.
+`check` on the same change named it (`unknown_host_config_key`).
+
+**What changes.**
+
+- **Coverage.** A `compared` item with `rows` may carry the same `detail` the
+  no-row statuses carry, `keys this entry does not compare: …`, whenever those
+  keys changed. A `compared` item with no row never carries it. A key the same
+  on both sides is not named.
+- **Order.** Such an item sorts with the changes no row describes, ahead of a
+  source only one side published, one not proven unchanged and the other
+  sources with rows, so the cap of ten never counts it away behind sources the
+  rows already name. Items without it keep their order.
+- **Text.** Its line reads `<file> (claude-code): compared; 1 row; changed, not
+  compared (keys this entry does not compare: …)`, or `read in head only; 1 row;
+  not compared (…)` for a file only one side has, in `diff`, `verify` and the
+  PR comment. The rows and every headline are unchanged.
+
+**Compatibility.** The published verifier `0.21` schema already allows
+`detail` on every item. A reader that applies an earlier build's cross-field
+rule, which refused `detail` on any `compared` item, refuses such an item, as
+it did #1027's on the no-row statuses. A consumer that reads `detail` only on the no-row statuses should read
+it on a `compared` item with rows too.
+
+---
+
 <a id="unchanged-directory-links-1004"></a>
 
 ## Migration Note: Unreleased — an unchanged in-tree directory link is named, not a refusal (#1004)
