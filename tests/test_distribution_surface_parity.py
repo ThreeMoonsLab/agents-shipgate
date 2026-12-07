@@ -141,6 +141,7 @@ class Surface:
 #: file* happens to contain. `test_every_claim_names_a_test_that_exists` resolves
 #: names in either module.
 _ADOPTER_PINS = "tests/test_adopter_pins_resolve.py"
+_OWNER_APPROVAL_TESTS = "integrations/owner-approval/tests/test_verifier.py"
 
 _PIN = (
     "test_executable_pin_resolves_in_a_published_channel",
@@ -159,6 +160,13 @@ _REPORT_SCHEMA = ("test_surface_names_the_current_report_schema",)
 _AGENT_SCHEMA = ("test_surface_names_the_current_agent_schemas",)
 
 SURFACES: tuple[Surface, ...] = (
+    Surface(
+        "owner_approval",
+        ("integrations/owner-approval",),
+        {"contract_floor": (
+            f"{_OWNER_APPROVAL_TESTS}::test_real_engine_and_receipt_validation_on_clean_checkout",
+        )},
+    ),
     Surface(
         "human_review_decision",
         ("docs/human-review-decision.md",),
@@ -775,7 +783,8 @@ def _defined_test_names() -> set[str]:
     """
 
     names = set(_test_names_in(Path(__file__)))
-    for relpath in {_ADOPTER_PINS, "tests/test_release_source.py", "tests/test_packaging.py"}:
+    for relpath in {_ADOPTER_PINS, _OWNER_APPROVAL_TESTS,
+                    "tests/test_release_source.py", "tests/test_packaging.py"}:
         module = REPO_ROOT / relpath
         assert module.is_file(), f"registry names tests in {relpath}, which is gone"
         names |= {f"{relpath}::{name}" for name in _test_names_in(module)}
