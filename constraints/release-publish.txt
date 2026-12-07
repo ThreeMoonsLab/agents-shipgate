@@ -9,16 +9,18 @@
 #
 # Regenerate with:
 #
-#     python scripts/update_locks.py constraints/release-publish.txt constraints/build-backend.txt
+#     python scripts/update_locks.py constraints/release-publish.txt constraints/build-backend.txt constraints/dev.txt
 #     python scripts/verify_dependency_lock.py
 #
 # (that runs `uv pip compile --universal --generate-hashes` and restores this
 # header, which the compiler would otherwise overwrite.)
 #
-# Refresh this lock together with constraints/build-backend.txt. CI's
-# `dependency-floors` job installs both into one environment and both pin
-# `packaging`, so scripts/verify_dependency_lock.py refuses them at different
-# versions; recompiling one alone moves `packaging` past the other.
+# Refresh this lock together with constraints/build-backend.txt, and that one
+# together with constraints/dev.txt. CI's `dependency-floors` job installs this
+# lock and build-backend.txt into one environment, build-backend.txt is
+# installed beside dev.txt everywhere else, and all three pin `packaging`, so
+# scripts/verify_dependency_lock.py refuses them at different versions;
+# recompiling fewer than the three moves `packaging` past the ones left out.
 #
 # Adding pypi-attestations (#573) was compiled with
 # `UV_EXCLUDE_NEWER=2026-11-06T00:00:00Z`, the day after the previous refresh

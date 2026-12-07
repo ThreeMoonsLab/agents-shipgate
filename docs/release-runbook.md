@@ -367,7 +367,7 @@ present. That is why the backend has a lock of its own.
 | [`constraints/dev.txt`](../constraints/dev.txt) | CI and `verify` → `suite`, `tests` | The development closure: runtime dependencies plus the `dev` extra |
 | [`constraints/build-backend.txt`](../constraints/build-backend.txt) | CI, `verify` → `suite`, `tests`, qualification promotion | The build backend's closure, so builds need no isolation |
 | [`constraints/release-seal.txt`](../constraints/release-seal.txt) | `verify` → `artifact` | `build`, `hatchling`, `sigstore` |
-| [`constraints/release-publish.txt`](../constraints/release-publish.txt) | `stage`, `publish`, `finalize` | `uv`, `sigstore` |
+| [`constraints/release-publish.txt`](../constraints/release-publish.txt) | `stage`, `publish`, `finalize` | `uv`, `sigstore`, `pypi-attestations` |
 | [`constraints/release-build.txt`](../constraints/release-build.txt) | — | Not a lock: the one hand-maintained backend pin the closure above resolves |
 
 Locks installed into the same environment must pin every shared distribution to

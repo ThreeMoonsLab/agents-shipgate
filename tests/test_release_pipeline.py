@@ -1782,6 +1782,44 @@ def test_the_publication_lock_carries_the_signer() -> None:
         "constraints/build-backend.txt"
     ) in header
     assert "UV_EXCLUDE_NEWER=2026-11-06T00:00:00Z" in header
+    # The pairs chain: build-backend.txt is also installed beside dev.txt, so
+    # a refresh that leaves out any lock of the chain moves `packaging` past
+    # it. Followed literally, a command naming two of the three fails
+    # scripts/verify_dependency_lock.py as soon as `packaging` has a newer
+    # release than the third pins. Both headers this change wrote name all.
+    chain = _co_installed_chain("constraints/release-publish.txt", CO_INSTALLED)
+    assert chain == {
+        "constraints/release-publish.txt",
+        "constraints/build-backend.txt",
+        "constraints/dev.txt",
+    }
+    for lock in ("constraints/release-publish.txt", "constraints/build-backend.txt"):
+        lock_header = (REPO_ROOT / lock).read_text(encoding="utf-8").split(DECLARATION_SENTINEL)[0]
+        [command] = [line for line in lock_header.splitlines() if "scripts/update_locks.py" in line]
+        assert set(re.findall(r"constraints/\S+\.txt", command)) == chain, lock
+    # The runbook's lock table says what this closure puts next to the token.
+    runbook = (REPO_ROOT / "docs/release-runbook.md").read_text(encoding="utf-8")
+    [row] = [
+        line
+        for line in runbook.splitlines()
+        if line.startswith("| [`constraints/release-publish.txt`]")
+    ]
+    contains = row.split("|")[-2]
+    declared = [line for line in source.splitlines() if line.strip() and not line.startswith("#")]
+    for requirement in declared:
+        assert f"`{requirement.split('==')[0]}`" in contains, requirement
+
+
+def _co_installed_chain(lock: str, groups: tuple[tuple[str, ...], ...]) -> set[str]:
+    """Every lock that must move with `lock`: its co-installed groups, closed
+    over shared members."""
+
+    chain = {lock}
+    while True:
+        grown = chain.union(*(group for group in groups if chain.intersection(group)))
+        if grown == chain:
+            return chain
+        chain = grown
 
 
 def test_pull_request_ci_loads_the_attestation_signer_from_the_lock() -> None:
