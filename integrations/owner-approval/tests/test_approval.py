@@ -11,9 +11,9 @@ from cryptography.hazmat.primitives.asymmetric import ec, ed25519
 from fastapi.testclient import TestClient
 
 from shipgate_owner_approval.evidence import classify
-from shipgate_owner_approval.models import Policy, Refused, Settled, Unmerged, canonical
+from shipgate_owner_approval.models import Policy, Refused, Settled, canonical
 from shipgate_owner_approval.service import (
-    UNMERGED_SETTLE_SECONDS,
+    SETTLE_SECONDS,
     UNOBSERVED_MERGE_SECONDS,
     Service,
     decode,
@@ -90,7 +90,7 @@ class FakeGitHub:
 
     def result(self, scope):
         if self.settled:
-            raise (Unmerged if "without_merge" in self.settled else Settled)(self.settled)
+            raise Settled(self.settled)
         return {"merge_sha": "f" * 40, "tree_sha": scope.head_tree} if self.merged else None
 
 
@@ -492,11 +492,10 @@ def test_settled_remote_outcome_ends_the_dispatch_and_unblocks_others(service, r
     service.github.lose_response = service.github.unknown_result = True
     assert service.execute(first)["state"] == "dispatched"
     service.github.settled = reason
-    if "without_merge" in reason:
-        # A call still in flight could see the PR reopened or the head restored.
-        service.clock = lambda: 1000 + UNMERGED_SETTLE_SECONDS
-        assert service.execute(first)["state"] == "dispatched"
-        service.clock = lambda: 1001 + UNMERGED_SETTLE_SECONDS
+    # A read made while the dispatched call may still be in flight is not final.
+    service.clock = lambda: 1000 + SETTLE_SECONDS
+    assert service.execute(first)["state"] == "dispatched"
+    service.clock = lambda: 1001 + SETTLE_SECONDS
     with pytest.raises(Refused, match=reason):
         service.execute(first)
     row = service.store.get(first)
@@ -517,6 +516,8 @@ def test_next_execution_settles_an_earlier_dispatch_by_itself(service):
     service.github.lose_response = service.github.unknown_result = True
     assert service.execute(first)["state"] == "dispatched"
     service.github.lose_response = service.github.unknown_result = False
+    service.clock = lambda: 1001 + SETTLE_SECONDS
+    approve(service, auth, second)
     real, seen = service.github.result, []
     def result(scope):
         seen.append(scope)
@@ -681,6 +682,10 @@ def test_own_merge_that_reads_back_differently_gets_no_receipt(service):
     identifier = prepared(service)
     approve(service, auth, identifier)
     service.github.settled = "merged_result_differs_from_approved_tree"
+    # GitHub fills in the merge commit a moment after it reports the merge, so
+    # the first read is not final.
+    assert service.execute(identifier)["state"] == "dispatched"
+    service.clock = lambda: 1001 + SETTLE_SECONDS
     with pytest.raises(Refused, match="merged_result_differs"):
         service.execute(identifier)
     row = service.store.get(identifier)
@@ -732,3 +737,94 @@ def test_unknown_challenge_spends_no_github_request(service):
         with pytest.raises(Refused, match="challenge_expired_or_consumed"):
             service.decide(unknown, {})
     assert calls == []
+
+
+@pytest.mark.parametrize("action", ["approve", "revoke"])
+def test_bad_credential_on_a_valid_challenge_spends_no_github_request(service, action):
+    auth = enrolled(service)
+    identifier = prepared(service)
+    options = service.options(identifier, action)
+    calls = []
+    service.github.owner = lambda: calls.append(1)
+    forged = auth.answer(options["options"])
+    forged["response"]["signature"] = encode(b"wrong")
+    for credential, reason in (({"id": "x"}, "unknown_credential"), ({"id": {}}, "unknown_credential"),
+                               ({}, "unknown_credential"), (forged, "passkey_authentication_failed")):
+        with pytest.raises(Refused, match=reason):
+            service.decide(options["challenge_id"], credential)
+    assert calls == [] and service.store.get(identifier)["state"] == "pending"
+
+
+def test_revocation_does_not_depend_on_github(service):
+    auth = enrolled(service)
+    identifier = prepared(service)
+    approve(service, auth, identifier)
+    service.github.eligible = False             # every GitHub read is refused
+    options = service.options(identifier, "revoke")
+    assert service.decide(options["challenge_id"], auth.answer(options["options"]))["state"] == "revoked"
+    refused = service.options(prepared_unchecked(service), "approve")
+    with pytest.raises(Refused, match="owner_no_longer_eligible"):
+        service.decide(refused["challenge_id"], auth.answer(refused["options"]))
+
+
+def prepared_unchecked(service):
+    eligible, service.github.eligible = service.github.eligible, True
+    try:
+        return prepared(service)
+    finally:
+        service.github.eligible = eligible
+
+
+def test_registration_reads_github_only_after_a_valid_passkey_response(service):
+    options = service.options("", "register", "test-only-bootstrap")
+    calls = []
+    service.github.owner = lambda: calls.append(1)
+    with pytest.raises(Refused, match="passkey_registration_failed"):
+        service.decide(options["challenge_id"], {"id": "x"})
+    assert calls == []
+    answer = Authenticator().answer(options["options"], register=True)
+    assert service.decide(options["challenge_id"], answer)["state"] == "registered"
+    assert calls == [1]
+
+
+def test_non_ascii_enrollment_secret_is_a_refusal(service):
+    with pytest.raises(Refused, match="enrollment_disabled_or_invalid"):
+        service.options("", "register", "s\u00e9cret")
+
+
+def test_invalidation_is_recorded_only_when_it_happened(service):
+    auth = enrolled(service)
+    identifier = prepared(service)
+    approve(service, auth, identifier)
+    options = service.options(identifier, "revoke")
+    answer = auth.answer(options["options"])
+    service.github.observed["title"] = "Another title"
+    service.verifier.hook = lambda: service.decide(options["challenge_id"], answer)
+    with pytest.raises(Refused, match="scope_changed"):
+        service.execute(identifier)
+    with service.store.transaction() as db:
+        events = [r["event"] for r in db.execute(
+            "SELECT event FROM events WHERE request_id=? ORDER BY sequence", (identifier,))]
+    assert events == ["prepared", "approved", "revoked"]
+    assert service.store.get(identifier)["state"] == "revoked"
+
+
+def test_execution_after_approval_waits_for_work_in_progress(service):
+    auth = enrolled(service)
+    identifier = prepared(service)
+    client = TestClient(create_app(service, "agent-token"), base_url=service.policy.origin)
+    human = {"Origin": service.policy.origin}
+    options = client.post("/human/options", headers=human,
+                          json={"action": "approve", "request_id": identifier}).json()
+    waits = []
+    real = service.execute
+    def execute(request_id, wait=False):
+        waits.append(wait)
+        return real(request_id, wait)
+    service.execute = execute
+    client.post("/human/decision", headers=human,
+                json={"challenge_id": options["challenge_id"], "credential": auth.answer(options["options"])})
+    assert waits == [True] and service.store.get(identifier)["state"] == "merged"
+    client.post(f"/agent/requests/{identifier}/execute", headers={"Authorization": "Bearer agent-token"},
+                json={})
+    assert waits == [True, False]

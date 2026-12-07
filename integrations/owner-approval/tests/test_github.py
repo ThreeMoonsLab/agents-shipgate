@@ -8,7 +8,7 @@ from test_approval import policy
 
 from shipgate_owner_approval.github import GitHub
 from shipgate_owner_approval.mcp import Adapter
-from shipgate_owner_approval.models import Refused, Scope, Settled, Unmerged
+from shipgate_owner_approval.models import Refused, Scope, Settled
 
 
 @pytest.fixture
@@ -24,6 +24,7 @@ def github():
                                           "user": {"id": 20}, "changed_files": 1,
                                           "title": "Fix the thing"},
         f"/repos/example/project/compare/{base}...{head}": {"status": "ahead", "behind_by": 0},
+        "/repos/example/project/git/ref/heads/main": {"ref": "refs/heads/main", "object": {"sha": base}},
         "/repos/example/project/rules/branches/main": [
             {"type": "pull_request", "parameters": {}, "ruleset_id": 1, "ruleset_source_type": "Repository"},
             {"type": "required_status_checks", "ruleset_id": 1, "ruleset_source_type": "Repository", "parameters": {
@@ -182,7 +183,7 @@ def test_result_separates_undecided_from_settled_without_merge(github, case):
         pr["state"] = "closed"
     else:
         pr["head"]["sha"] = "e" * 40
-    with pytest.raises(Unmerged, match="without_merge"):
+    with pytest.raises(Settled, match="without_merge"):
         gh.result(scope())
 
 
@@ -271,7 +272,7 @@ def test_last_read_before_dispatch_refuses_an_edited_pr(github, change):
     if change == "base_ref":
         pr["base"]["ref"] = "release"
     elif change == "base_sha":
-        pr["base"]["sha"] = "e" * 40
+        data["/repos/example/project/git/ref/heads/main"]["object"]["sha"] = "e" * 40
     elif change == "head":
         pr["head"]["sha"] = "e" * 40
     elif change == "title":
@@ -366,3 +367,69 @@ def test_mcp_adapter_has_no_approval_tool():
     assert json.loads(seen[0].content) == {"pr": 123}
     with pytest.raises(ValueError):
         adapter.dispatch({"method": "tools/call", "params": {"name": "merge_execute", "arguments": {"request_id": "../../human/decision"}}})
+
+
+def test_base_is_the_branch_tip_not_the_pull_requests_recorded_base(github):
+    gh, data, _ = github
+    pr = data["/repos/example/project/pulls/123"]
+    # GitHub leaves a PR's base.sha where it was when main moves on.
+    pr["base"]["sha"] = "9" * 40
+    assert gh.observe(123)["base_sha"] == "c" * 40
+    assert gh.ready(scope()) == "test-only-token"
+    moved = "e" * 40
+    data["/repos/example/project/git/ref/heads/main"]["object"]["sha"] = moved
+    data[f"/repos/example/project/compare/{moved}...{'a'*40}"] = {"status": "diverged", "behind_by": 1}
+    with pytest.raises(Refused, match="update_branch_before_approval"):
+        gh.observe(123)
+    with pytest.raises(Refused, match="pr_changed_before_dispatch"):
+        gh.ready(scope())
+
+
+def test_branch_moving_during_observation_is_refused(github):
+    gh, data, requests = github
+    tips = iter(["c" * 40, "e" * 40])
+    path = "/repos/example/project/git/ref/heads/main"
+    class Moving(dict):
+        def __getitem__(self, key):
+            return {"sha": next(tips)} if key == "object" else super().__getitem__(key)
+    real = gh.api
+    def api(path_, *args, **kwargs):
+        return Moving() if path_ == path else real(path_, *args, **kwargs)
+    gh.api = api
+    with pytest.raises(Refused, match="pr_changed_during_observation"):
+        gh.observe(123)
+
+
+@pytest.mark.parametrize("case", ["queue", "no_squash", "squash_listed"])
+def test_merge_route_must_be_a_synchronous_squash(github, case):
+    gh, data, _ = github
+    rules = data["/repos/example/project/rules/branches/main"]
+    if case == "queue":
+        rules.append({"type": "merge_queue", "parameters": {}, "ruleset_id": 1,
+                      "ruleset_source_type": "Repository"})
+    else:
+        rules[0]["parameters"]["allowed_merge_methods"] = (
+            ["rebase"] if case == "no_squash" else ["squash", "rebase"])
+    if case == "squash_listed":
+        assert gh.observe(123)["rules_id"]
+        return
+    with pytest.raises(Refused, match="merge_queue_not_supported|squash_merge_not_allowed"):
+        gh.observe(123)
+
+
+def test_rule_on_a_later_page_is_honoured(github):
+    gh, data, _ = github
+    path = "/repos/example/project/rules/branches/main"
+    first = data[path]
+    filler = {"type": "deletion", "parameters": None, "ruleset_id": 1, "ruleset_source_type": "Repository"}
+    pages = {"1": first + [filler] * (100 - len(first)),
+             "2": [{"type": "merge_queue", "parameters": {}, "ruleset_id": 1,
+                    "ruleset_source_type": "Repository"}]}
+    real = gh.api
+    def api(path_, *args, **kwargs):
+        if path_.startswith(path + "?"):
+            return pages[path_.rsplit("page=", 1)[1]]
+        return real(path_, *args, **kwargs)
+    gh.api = api
+    with pytest.raises(Refused, match="merge_queue_not_supported"):
+        gh.observe(123)

@@ -15,6 +15,8 @@ from shipgate_owner_approval.verifier import Verifier
 
 def test_real_engine_and_receipt_validation_on_clean_checkout(tmp_path):
     engine = os.environ.get("SHIPGATE_TEST_ENGINE")
+    if not engine and os.environ.get("SHIPGATE_REQUIRE_ENGINE_TEST"):
+        pytest.fail("SHIPGATE_REQUIRE_ENGINE_TEST is set and SHIPGATE_TEST_ENGINE is empty")
     if not engine:
         pytest.skip("set SHIPGATE_TEST_ENGINE to an independently installed engine's Python")
     contract = json.loads(subprocess.check_output(

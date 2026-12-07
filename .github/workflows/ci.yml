@@ -462,12 +462,13 @@ jobs:
     # route accepts only a narrow class of changes: following the tip of
     # `main` would turn this job red on every open pull request the day a
     # commit outside that class landed, and this job's own commit is one.
-    # `SHIPGATE_TEST_ENGINE` is always set here, so that test cannot skip.
+    # `SHIPGATE_REQUIRE_ENGINE_TEST` makes that test fail where it would skip.
     name: owner approval
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
       SHIPGATE_TEST_HEAD: 664422bdd80f82d7175aa93378ed9e7274732d84
+      SHIPGATE_REQUIRE_ENGINE_TEST: "1"
 
     steps:
       - name: Checkout

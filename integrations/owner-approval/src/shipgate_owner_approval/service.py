@@ -32,7 +32,7 @@ from webauthn.helpers.structs import (
 )
 
 from .evidence import classify
-from .models import Decision, Policy, Refused, Scope, Settled, Unmerged, canonical, digest
+from .models import Decision, Policy, Refused, Scope, Settled, canonical, digest
 from .store import Store
 
 DOMAIN = b"agents-shipgate:owner-merge-decision:v1\x00"
@@ -40,9 +40,10 @@ DOMAIN = b"agents-shipgate:owner-merge-decision:v1\x00"
 # synchronous. A PR still open and unmerged this long after dispatch was not merged
 # by that call.
 UNOBSERVED_MERGE_SECONDS = 900
-# A closed PR can be reopened and a moved head pushed back while a call is still
-# in flight. After this long no call from the dispatch can be.
-UNMERGED_SETTLE_SECONDS = 120
+# A read made while the dispatched call is still in flight is not final: a closed
+# PR can be reopened, a moved head pushed back, and GitHub fills in the merge
+# commit a moment after it reports the merge. After this long no call can be.
+SETTLE_SECONDS = 120
 CHALLENGE_DOMAIN = b"agents-shipgate:owner-challenge:v1\x00"
 # Remote refusals that are sent before GitHub performs any merge.
 NOT_MERGED = frozenset("github_request_refused_" + str(status)
@@ -121,7 +122,8 @@ class Service:
             credentials = db.execute("SELECT * FROM credentials").fetchall()
             if action == "register":
                 if (credentials or not self.enrollment_secret
-                        or not hmac.compare_digest(enrollment_secret, self.enrollment_secret)):
+                        or not hmac.compare_digest(enrollment_secret.encode(),
+                                                   self.enrollment_secret.encode())):
                     raise Refused("enrollment_disabled_or_invalid")
                 request_id = "registration"
                 options = generate_registration_options(
@@ -180,60 +182,81 @@ class Service:
         # Recorded only with a decision, so only the owner's passkey adds a row.
         db.execute("INSERT INTO consumed VALUES(?,?)", (challenge["nonce"], challenge["expires"]))
 
+    def _registration(self, db, challenge: dict, credential: dict):
+        if db.execute("SELECT 1 FROM credentials").fetchone():
+            raise Refused("enrollment_already_completed")
+        try:
+            return verify_registration_response(
+                credential=credential, expected_challenge=challenge["challenge"],
+                expected_rp_id=self.policy.rp_id, expected_origin=self.policy.origin,
+                require_user_verification=True)
+        except Exception:
+            raise Refused("passkey_registration_failed") from None
+
+    def _assertion(self, db, challenge: dict, credential: dict):
+        """The request row, the stored passkey and its verified assertion."""
+        row = db.execute("SELECT * FROM requests WHERE id=?", (challenge["request_id"],)).fetchone()
+        if not row or row["state"] not in {"pending", "approved"}:
+            raise Refused("request_no_longer_actionable")
+        identifier = credential.get("id")
+        stored = isinstance(identifier, str) and db.execute(
+            "SELECT * FROM credentials WHERE id=?", (identifier,)).fetchone()
+        if not stored:
+            raise Refused("unknown_credential")
+        try:
+            verified = verify_authentication_response(
+                credential=credential, expected_challenge=challenge["challenge"],
+                expected_rp_id=self.policy.rp_id, expected_origin=self.policy.origin,
+                credential_public_key=stored["public_key"],
+                credential_current_sign_count=stored["counter"], require_user_verification=True)
+        except Exception:
+            raise Refused("passkey_authentication_failed") from None
+        return row, stored, verified
+
+    def _authenticated(self, db, challenge: dict, credential: dict, now: int):
+        self._unused(db, challenge, now)
+        if challenge["action"] == "register":
+            return self._registration(db, challenge, credential)
+        return self._assertion(db, challenge, credential)
+
     def decide(self, challenge_id: str, credential: dict):
         now = self.now()
-        # Anyone can post here. Spend a GitHub request only on a challenge this
-        # service issued and that has not expired.
         challenge = self._challenge(challenge_id, now)
-        self.github.owner()
+        # A revocation only removes authority, so it needs no GitHub read and
+        # cannot be stopped by one that fails. For the other two, anyone can post
+        # here: the passkey is checked first, and only its holder reaches GitHub.
+        if challenge["action"] != "revoke":
+            with self.store.transaction() as db:
+                self._authenticated(db, challenge, credential, now)
+            self.github.owner()
         with self.store.transaction() as db:
-            self._unused(db, challenge, now)
+            proof = self._authenticated(db, challenge, credential, now)
+            self._consume(db, challenge)
             if challenge["action"] == "register":
-                if db.execute("SELECT 1 FROM credentials").fetchone():
-                    raise Refused("enrollment_already_completed")
-                try:
-                    checked = verify_registration_response(
-                        credential=credential, expected_challenge=challenge["challenge"],
-                        expected_rp_id=self.policy.rp_id, expected_origin=self.policy.origin,
-                        require_user_verification=True)
-                except Exception:
-                    raise Refused("passkey_registration_failed") from None
                 db.execute("INSERT INTO credentials VALUES(?,?,?)",
-                           (encode(checked.credential_id), checked.credential_public_key, checked.sign_count))
-                self._consume(db, challenge)
+                           (encode(proof.credential_id), proof.credential_public_key, proof.sign_count))
                 self.store.event(db, "registration", now, "owner_registered", {"owner_id": self.policy.owner_id})
                 return {"state": "registered"}
-            request_id = challenge["request_id"]
-            row = db.execute("SELECT * FROM requests WHERE id=?", (request_id,)).fetchone()
-            if not row or row["state"] not in {"pending", "approved"}:
-                raise Refused("request_no_longer_actionable")
-            stored = db.execute("SELECT * FROM credentials WHERE id=?", (credential.get("id"),)).fetchone()
-            if not stored:
-                raise Refused("unknown_credential")
-            try:
-                verified = verify_authentication_response(
-                    credential=credential, expected_challenge=challenge["challenge"],
-                    expected_rp_id=self.policy.rp_id, expected_origin=self.policy.origin,
-                    credential_public_key=stored["public_key"],
-                    credential_current_sign_count=stored["counter"], require_user_verification=True)
-            except Exception:
-                raise Refused("passkey_authentication_failed") from None
-            scope = Scope.model_validate_json(row["scope"])
-            if scope.policy_id != digest(self.policy):
-                raise Refused("policy_changed")
-            action = "approved" if challenge["action"] == "approve" else "revoked"
-            statement = Decision(issuer=self.issuer, subject=self.policy.owner_id,
-                                 request_id=request_id, scope=scope, outcome=action,
-                                 credential_id_sha256=hashlib.sha256(verified.credential_id).hexdigest(),
-                                 credential_key_sha256=hashlib.sha256(stored["public_key"]).hexdigest(),
-                                 issued_at=now, expires_at=now + self.policy.approval_ttl_seconds)
-            signature = encode(self.key.sign(DOMAIN + canonical(statement)))
-            db.execute("UPDATE credentials SET counter=? WHERE id=?", (verified.new_sign_count, stored["id"]))
-            self._consume(db, challenge)
-            db.execute("UPDATE requests SET state=?,decision=?,signature=?,expires=? WHERE id=?",
-                       (action, statement.model_dump_json(), signature, statement.expires_at, request_id))
-            self.store.event(db, request_id, now, action,
-                             {"decision": statement.model_dump(mode="json"), "signature": signature})
+            return self._record(db, challenge, proof, now)
+
+    def _record(self, db, challenge: dict, proof, now: int):
+        row, stored, verified = proof
+        request_id = row["id"]
+        scope = Scope.model_validate_json(row["scope"])
+        if scope.policy_id != digest(self.policy):
+            raise Refused("policy_changed")
+        action = "approved" if challenge["action"] == "approve" else "revoked"
+        statement = Decision(issuer=self.issuer, subject=self.policy.owner_id,
+                             request_id=request_id, scope=scope, outcome=action,
+                             credential_id_sha256=hashlib.sha256(verified.credential_id).hexdigest(),
+                             credential_key_sha256=hashlib.sha256(stored["public_key"]).hexdigest(),
+                             issued_at=now, expires_at=now + self.policy.approval_ttl_seconds)
+        signature = encode(self.key.sign(DOMAIN + canonical(statement)))
+        db.execute("UPDATE credentials SET counter=? WHERE id=?", (verified.new_sign_count, stored["id"]))
+        db.execute("UPDATE requests SET state=?,decision=?,signature=?,expires=? WHERE id=?",
+                   (action, statement.model_dump_json(), signature, statement.expires_at, request_id))
+        self.store.event(db, request_id, now, action,
+                         {"decision": statement.model_dump(mode="json"), "signature": signature})
         return {"request_id": request_id, "state": action}
 
     def _decision(self, row: dict):
@@ -277,9 +300,11 @@ class Service:
             current, _, _ = self.inspect(decision.scope.pr)
             if current != decision.scope:
                 with self.store.transaction() as db:
-                    db.execute("UPDATE requests SET state='invalidated' WHERE id=? AND state='approved'",
-                               (request_id,))
-                    self.store.event(db, request_id, self.now(), "invalidated", {"reason": "scope_changed"})
+                    done = db.execute("UPDATE requests SET state='invalidated' "
+                                      "WHERE id=? AND state='approved'", (request_id,))
+                    if done.rowcount == 1:
+                        self.store.event(db, request_id, self.now(), "invalidated",
+                                         {"reason": "scope_changed"})
                 raise Refused("scope_changed")
             # Re-read authentication and expiry after potentially lengthy verification.
             latest = self._decision(self.store.get(request_id))
@@ -330,12 +355,9 @@ class Service:
         scope = Scope.model_validate(row["scope"])
         try:
             result = self.github.result(scope)
-        except Unmerged as exc:
-            if self._since_dispatch(request_id) <= UNMERGED_SETTLE_SECONDS:
-                return {"state": "dispatched", "reason": "remote_outcome_unknown_no_retry"}
-            self.store.finish(request_id, self.now(), "failed", {"reason": str(exc)})
-            raise
         except Settled as exc:
+            if self._since_dispatch(request_id) <= SETTLE_SECONDS:
+                return {"state": "dispatched", "reason": "remote_outcome_unknown_no_retry"}
             # GitHub's own final state. No receipt, and nothing left to wait for.
             self.store.finish(request_id, self.now(), "failed", {"reason": str(exc)})
             raise

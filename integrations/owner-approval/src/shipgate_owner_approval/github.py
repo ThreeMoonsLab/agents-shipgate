@@ -12,7 +12,7 @@ import httpx
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding
 
-from .models import Policy, Refused, Scope, Settled, Unmerged, canonical, digest
+from .models import Policy, Refused, Scope, Settled, canonical, digest
 
 
 def b64(data: bytes) -> str:
@@ -92,8 +92,9 @@ class GitHub:
         """
         token = self.access_token()
         pr = self._request("GET", self.root + f"/pulls/{scope.pr}", token)
+        tip = self._request("GET", self.root + "/git/ref/heads/" + scope.base_ref, token)
         if (pr["state"] != "open" or pr["base"]["ref"] != scope.base_ref
-                or pr["base"]["sha"] != scope.base_sha or pr["head"]["sha"] != scope.head_sha
+                or tip["object"]["sha"] != scope.base_sha or pr["head"]["sha"] != scope.head_sha
                 or f"{pr['title']} (#{scope.pr})" != scope.commit_title):
             raise Refused("pr_changed_before_dispatch")
         return token
@@ -168,6 +169,14 @@ class GitHub:
         if (not any(r.get("strict_required_status_checks_policy") is True for r in required)
                 or not any(r["type"] == "pull_request" for r in rules)):
             raise Refused("strict_pr_rules_required")
+        # A queue merges later and writes its own commit, which the synchronous
+        # call and its readback do not cover.
+        if any(r["type"] == "merge_queue" for r in rules):
+            raise Refused("merge_queue_not_supported")
+        for r in rules:
+            allowed = (r.get("parameters") or {}).get("allowed_merge_methods")
+            if r["type"] == "pull_request" and allowed is not None and "squash" not in allowed:
+                raise Refused("squash_merge_not_allowed")
         configured = {r.name: r.app_id for r in self.policy.required_checks}
         live_checks = [c for r in required for c in r["required_status_checks"]]
         if not live_checks or {c["context"] for c in live_checks} != set(configured):
@@ -190,6 +199,9 @@ class GitHub:
         rule_sets = self._ruleset_configurations(rules)
         self._checks(head, self._check_policy(rules))
         return digest({"rules": rules, "configurations": rule_sets})
+
+    def _tip(self) -> str:
+        return self.api(self.root + "/git/ref/heads/" + self.policy.base_ref)["object"]["sha"]
 
     @staticmethod
     def _title(info):
@@ -214,7 +226,9 @@ class GitHub:
                 or info["base"]["repo"].get("private") is not False
                 or info["head"]["repo"]["id"] != self.policy.repository_id):
             raise Refused("pr_not_eligible")
-        head, base, title = info["head"]["sha"], info["base"]["sha"], self._title(info)
+        # A PR's own `base.sha` is the base as of its last update and stays there
+        # when the branch moves. The branch itself is read.
+        head, base, title = info["head"]["sha"], self._tip(), self._title(info)
         if not all(isinstance(s, str) and re.fullmatch(r"[0-9a-f]{40}", s) for s in (head, base)):
             raise Refused("github_commit_identity_invalid")
         compare = self.api(self.root + f"/compare/{base}...{head}")
@@ -231,8 +245,8 @@ class GitHub:
         diff = self.api(self.root + f"/pulls/{pr}", diff=True)
         commit = self.api(self.root + f"/git/commits/{head}")
         after = self.api(self.root + f"/pulls/{pr}")
-        if (after["head"]["sha"] != head or after["base"]["sha"] != base
-                or after.get("title") != title):
+        if (after["head"]["sha"] != head or after["base"]["ref"] != self.policy.base_ref
+                or after.get("title") != title or self._tip() != base):
             raise Refused("pr_changed_during_observation")
         return {"head_sha": head, "head_tree": commit["tree"]["sha"], "base_sha": base,
                 "author_id": info["user"]["id"], "rules_id": rules_id,
@@ -259,9 +273,9 @@ class GitHub:
         if pr.get("merged") is not True:
             # The merge call pins the approved head and needs an open PR.
             if pr["state"] != "open":
-                raise Unmerged("pr_closed_without_merge")
+                raise Settled("pr_closed_without_merge")
             if pr["head"]["sha"] != scope.head_sha:
-                raise Unmerged("pr_head_changed_without_merge")
+                raise Settled("pr_head_changed_without_merge")
             return None
         sha = pr["merge_commit_sha"]
         commit = self.api(self.root + f"/git/commits/{sha}")

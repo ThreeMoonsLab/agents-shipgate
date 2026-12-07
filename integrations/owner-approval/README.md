@@ -16,6 +16,9 @@ evaluator and its author exclusion remain unchanged.
   `main`, one registered owner with current GitHub `admin` permission.
 - The operator explicitly enables `allow_author_owner`. The author identity stays
   in the signed scope even when it equals the owner identity.
+- The base is the current tip of `main`, read from the branch. A PR's own
+  recorded base stays where it was when `main` moves and is not used. A ruleset
+  with a merge queue, or a PR rule that does not allow squash, is refused.
 - Head and base must be ready before preparation, with every configured check
   successful from its configured GitHub App. The active ruleset must require
   those checks pinned to their exact App IDs, strict up-to-date checks, and PRs.
@@ -124,8 +127,10 @@ endpoints are reachable by anyone who can reach the proxy. Such a caller can
 obtain challenges but cannot answer one. Challenges are authenticated values
 that the service does not store, so no number of them displaces the one the
 owner is answering. Only a completed decision records its nonce, until it
-expires. A restart ends outstanding challenges. The owner's GitHub role is read
-only for an unexpired challenge this service issued.
+expires. A restart ends outstanding challenges. The passkey response is verified
+before the owner's GitHub role is read, so only the passkey's holder causes a
+GitHub request. A revocation reads nothing from GitHub: it only removes
+authority, and a GitHub failure or an exhausted rate limit cannot stop it.
 
 Rate-limit `/agent/*` as well. One verification or dispatch runs at a time. A
 second agent call is refused with `service_busy` instead of waiting, so agent
@@ -170,15 +175,16 @@ underscores, the set every tool-calling client accepts.
    the exact committed range in its own checkout.
 2. The owner opens the returned URL, inspects the full diff, hashes and all
    review items, and selects **Approve and merge automatically**. The passkey
-   response proves user verification for a one-time challenge bound in the
-   protected ledger to that exact request and action.
+   response proves user verification for a one-time challenge that the service
+   authenticated for that exact request and action. The ledger records the
+   challenge once a decision has used it.
 3. The service signs the decision and schedules execution. Codex can also call
    `merge_execute` for an approved request, including after a service restart.
 4. Execution verifies the signature, expiry, current owner role, policy, diff,
    rules, checks, engine and committed evidence again. Any changed scope causes
    refusal. The service never runs commands supplied by a request.
-5. The executor obtains its GitHub token and reads the PR once more: still open,
-   same base branch, base, head and title. It then atomically reserves the
+5. The executor obtains its GitHub token and reads the PR and the tip of `main`
+   once more: still open, same base branch, same tip, head and title. It then atomically reserves the
    request, calls the synchronous GitHub merge API with that token, the exact
    approved head, squash method and commit text, and checks the observed merge
    commit, its complete message and its tree before producing a signed receipt.
@@ -233,10 +239,10 @@ one of these ways, each recorded in the ledger. None of them replays a grant.
   before any merge is performed, and the request becomes `failed` at once.
 - A read more than two minutes after dispatch shows the PR closed without a
   merge, or at a different head. The dispatched call pinned the approved head
-  and needs an open PR. The two minutes cover a PR reopened, or a head pushed
-  back, while that call was still in flight. The request becomes `failed`.
+  and needs an open PR. The request becomes `failed`.
 - A read shows a merge that is not the approved one: another head, tree, commit
-  message, merge method, base branch or base history. The request becomes `failed` with
+  message, merge method, base branch or base history. Such a read also counts
+  only more than two minutes after dispatch. The request becomes `failed` with
   that reason and no receipt. Treat it as an incident. Something other than this
   executor's approved operation reached `main`.
 - A later read, more than 15 minutes after dispatch, still shows the PR open,

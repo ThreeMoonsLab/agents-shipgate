@@ -75,6 +75,14 @@ are unchanged. A later revision added one CI job that runs this suite.
 - A response of an unexpected shape raised an internal error. It is a refusal.
   The ledger records a terminal event only when the transition happened. Old
   checkouts are removed. MCP tool names no longer contain dots.
+- The up-to-date check used the PR's recorded base, which GitHub leaves in
+  place when `main` moves. The branch tip is read, at preparation and again
+  before the reservation. Merge queues and rules that disallow squash are refused.
+- A revocation needed a GitHub read that any caller could exhaust, and that read
+  ran before the passkey was checked. The passkey is verified first, and a
+  revocation reads nothing from GitHub.
+- A mismatching readback is recorded only two minutes after dispatch, because
+  GitHub completes a merged PR's fields a moment after reporting the merge.
 - The suite did not run in repository CI. The `owner approval` job runs it,
   with every install hashed, over a pinned pair of `main` commits.
 

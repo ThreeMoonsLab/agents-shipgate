@@ -116,11 +116,3 @@ class Settled(Refused):
     Raised only from a successful read of the PR. A transport or payload failure
     stays a plain refusal, because it says nothing about the remote outcome.
     """
-
-
-class Unmerged(Settled):
-    """The PR is closed or at another head, and it is not merged.
-
-    A call still in flight when this was read could yet see the PR reopened or
-    the head restored, so the service lets a short period pass before it records it.
-    """
