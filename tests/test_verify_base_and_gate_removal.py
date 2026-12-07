@@ -898,3 +898,56 @@ def test_engine_consumers_read_the_typed_stop_not_the_detail(tmp_path: Path) -> 
     read = VerifierArtifact.model_validate(published)
     codes = {item.code for item in build_agent_result(verifier=read, report=None).diagnostics}
     assert "verify_base_base_unresolved" in codes
+
+
+@pytest.mark.parametrize(
+    ("base_status", "base_ref", "expects"),
+    [
+        ("ref_missing", "origin/develop", "origin/develop"),
+        ("ref_missing", None, "the requested base and head refs"),
+        ("archive_failed", "origin/develop", "origin/develop"),
+    ],
+)
+def test_a_named_unavailable_base_keeps_its_fetch_route(
+    base_status: str, base_ref: str | None, expects: str
+) -> None:
+    """Only the typed no-base stop names ``--base``/``--no-base`` (#1071).
+
+    A named ref that is not available, or a base that could not be archived,
+    still routes to fetching what was asked for, on the same control route.
+    """
+
+    from agents_shipgate.cli.verify import orchestrator
+    from agents_shipgate.schemas.verifier import VerifierDiffStatus
+
+    def control(status: str, ref: str | None):
+        return orchestrator._derive_verifier_control(
+            execution="failed",
+            merge_verdict="unknown",
+            release_decision=None,
+            fix_task=None,
+            capability_review=None,
+            headline="Verification stopped before a scan.",
+            first_next_action_override=None,
+            base_status=status,
+            base_ref=ref,
+            diff_status=VerifierDiffStatus(
+                completeness="unavailable", reason="refs_missing", fetch_repairable=True
+            ),
+        )
+
+    named = control(base_status, base_ref)
+    assert named.next_action is not None
+    assert named.next_action.kind == "fetch_base"
+    assert named.next_action.expects == expects
+    assert named.next_action.why == (
+        "Make the requested diff refs available locally, then rerun verify."
+    )
+    assert named.permissions.merge is False
+
+    unresolved = control("base_unresolved", base_ref)
+    assert unresolved.next_action is not None
+    assert unresolved.next_action.kind == "fetch_base"
+    assert "--base <ref>" in unresolved.next_action.expects
+    assert "--no-base" in unresolved.next_action.expects
+    assert unresolved.permissions.merge is False

@@ -550,6 +550,24 @@ def _refuse_typed_stop_claims(payload: dict[str, Any]) -> None:
         raise ValueError("Legacy verifier cannot claim diff_status reason manifest_removed")
 
 
+def _read_typed_stops_forward(payload: dict[str, Any]) -> dict[str, Any]:
+    """Refuse a typed stop under a frozen version, and read `0.21` as `0.22` (#1071).
+
+    `0.22` adds only the two typed stop values. A `0.21` artifact reads as it
+    was published: its no-base stop keeps `ref_missing`, which every consumer
+    already routes as an unavailable base, and its manifest-removal stop keeps
+    `not_attempted`. Neither is upgraded by reading `detail`. Relabelled, it
+    passes through the rest of the legacy reader as a current artifact does.
+    """
+
+    version = payload.get("verifier_schema_version")
+    if version in _PRE_TYPED_STOP_VERSIONS:
+        _refuse_typed_stop_claims(payload)
+    if version == "0.21":
+        return {**payload, "verifier_schema_version": "0.22"}
+    return payload
+
+
 class VerifierArtifact(BaseModel):
     """Machine-readable artifact emitted by ``agents-shipgate verify``.
 
@@ -825,17 +843,8 @@ class VerifierArtifact(BaseModel):
 
         if not isinstance(data, dict):
             return data
-        normalized = dict(data)
+        normalized = _read_typed_stops_forward(dict(data))
         legacy_version = normalized.get("verifier_schema_version")
-        if legacy_version in _PRE_TYPED_STOP_VERSIONS:
-            _refuse_typed_stop_claims(normalized)
-        if legacy_version == "0.21":
-            # `0.22` adds only the two typed stop values (#1071). A `0.21`
-            # artifact reads as it was published: its no-base stop keeps
-            # `ref_missing`, which every consumer already routes as an
-            # unavailable base, and its manifest-removal stop keeps
-            # `not_attempted`. Neither is upgraded by reading `detail`.
-            return {**normalized, "verifier_schema_version": "0.22"}
         if legacy_version == "0.20":
             comparison = normalized.get("host_comparison")
             review = comparison.get("review") if isinstance(comparison, dict) else None

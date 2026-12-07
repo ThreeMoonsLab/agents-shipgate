@@ -313,9 +313,17 @@ MAX_WORKTREE_CHANGED_FILE_BYTES = 64 * 1024 * 1024
 _BASE_COMPARISON_FAILURES = UNAVAILABLE_BASE_STATUSES | {"scan_failed"}
 
 
-def _base_unresolved_route() -> tuple[
-    VerifierBaseStatus, VerifierDiffStatus, str, CodingAgentFetchBaseAction
-]:
+@dataclasses.dataclass(frozen=True)
+class _BaseUnresolvedStop:
+    """What the no-base stop publishes, built once by :func:`_base_unresolved_route`."""
+
+    base_status: VerifierBaseStatus
+    diff_status: VerifierDiffStatus
+    headline: str
+    action: CodingAgentFetchBaseAction
+
+
+def _base_unresolved_route() -> _BaseUnresolvedStop:
     """The stop for a base that was asked for and does not exist (#1023).
 
     Without ``--base`` and without ``--no-base``, a run whose detection found
@@ -362,7 +370,30 @@ def _base_unresolved_route() -> tuple[
         ),
         why=headline,
     )
-    return "base_unresolved", status, headline, action
+    return _BaseUnresolvedStop(
+        base_status="base_unresolved",
+        diff_status=status,
+        headline=headline,
+        action=action,
+    )
+
+
+def _unavailable_base_action(
+    base_status: str, base_ref: str | None
+) -> CodingAgentFetchBaseAction:
+    """The ``fetch_base`` action for a base asked for and not available.
+
+    The typed no-base stop names its own repair, a base or an explicit opt-out,
+    read from ``base_status`` alone and never from ``detail`` (#1071).
+    """
+
+    if base_status == "base_unresolved":
+        return _base_unresolved_route().action
+    return CodingAgentFetchBaseAction(
+        kind="fetch_base",
+        expects=base_ref or "the requested base and head refs",
+        why="Make the requested diff refs available locally, then rerun verify.",
+    )
 
 
 @dataclasses.dataclass(frozen=True)
@@ -755,14 +786,17 @@ def run_verify(
             auto_base=auto_base,
         )
         if removal.state == "unresolved":
-            unresolved, status, headline, action = _base_unresolved_route()
+            unresolved = _base_unresolved_route()
             return publish_unscanned(
                 base_ref=None,
-                base_status=unresolved,
-                diff_status=status,
-                headline=headline,
-                action=action,
-                notes=[*removal.notes, status.detail or headline],
+                base_status=unresolved.base_status,
+                diff_status=unresolved.diff_status,
+                headline=unresolved.headline,
+                action=unresolved.action,
+                notes=[
+                    *removal.notes,
+                    unresolved.diff_status.detail or unresolved.headline,
+                ],
             )
         if removal.state == "unknown":
             assert removal.failure is not None
@@ -1048,14 +1082,14 @@ def run_verify(
             # Nothing to compare against is not an empty comparison: the
             # committed change was never read, so no diff can be published as
             # complete and no merge granted on it (#1023).
-            unresolved, status, headline, action = _base_unresolved_route()
+            unresolved = _base_unresolved_route()
             return publish_unscanned(
                 base_ref=None,
-                base_status=unresolved,
-                diff_status=status,
-                headline=headline,
-                action=action,
-                notes=[*base_notes, status.detail or headline],
+                base_status=unresolved.base_status,
+                diff_status=unresolved.diff_status,
+                headline=unresolved.headline,
+                action=unresolved.action,
+                notes=[*base_notes, unresolved.diff_status.detail or unresolved.headline],
             )
 
     base_exists = False
@@ -4698,23 +4732,10 @@ def _derive_verifier_control(
             allowed_next_commands=commands,
         )
 
-    if execution == "failed" and base_status == "base_unresolved":
-        # The typed stop names its own repair, a base or an explicit opt-out,
-        # read from ``base_status`` alone and never from ``detail`` (#1071).
-        return derive_agent_control(
-            reason=reason,
-            next_action=_base_unresolved_route()[3],
-            verify_required=True,
-        )
     if execution == "failed" and base_status in UNAVAILABLE_BASE_STATUSES:
-        expects = base_ref or "the requested base and head refs"
         return derive_agent_control(
             reason=reason,
-            next_action=CodingAgentFetchBaseAction(
-                kind="fetch_base",
-                expects=expects,
-                why="Make the requested diff refs available locally, then rerun verify.",
-            ),
+            next_action=_unavailable_base_action(base_status, base_ref),
             verify_required=True,
         )
 
@@ -7541,9 +7562,7 @@ def run_preview(
     diff_text = ""
     notes: list[str] = []
     diff_input: DiffContext | None = None
-    preview_base_status: VerifierBaseStatus = "not_requested"
-    base_failure_status: VerifierDiffStatus | None = None
-    base_failure_action: CodingAgentFetchBaseAction | None = None
+    base_unresolved: _BaseUnresolvedStop | None = None
     compared_base = _host_comparison.base_commit if _host_comparison is not None else None
     compared_head = head or "HEAD"
     if _host_comparison is not None and compared_base is not None:
@@ -7574,18 +7593,13 @@ def run_preview(
                         "pass --base to override or --no-base to disable."
                     )
                 elif not detection.resolved:
-                    (
-                        preview_base_status,
-                        base_failure_status,
-                        headline,
-                        base_failure_action,
-                    ) = _base_unresolved_route()
+                    base_unresolved = _base_unresolved_route()
                     diff_input = DiffContext(
                         completeness="unavailable",
-                        reason=base_failure_status.reason,
-                        detail=base_failure_status.detail or "",
+                        reason=base_unresolved.diff_status.reason,
+                        detail=base_unresolved.diff_status.detail or "",
                     )
-                    notes.append(headline)
+                    notes.append(base_unresolved.headline)
     comparison_base = compared_base or base
     if comparison_base:
         try:
@@ -7750,13 +7764,17 @@ def run_preview(
         next_action = _host_review.next_action
         headline = _host_only_comparison_headline(host_comparison)
     elif diff_input is not None:
-        next_action = base_failure_action or _diff_failure_action(
-            diff_input,
-            expects=(
-                f"{base}...{head or 'HEAD'}"
-                if base
-                else (head or "the requested base and head refs")
-            ),
+        next_action = (
+            base_unresolved.action
+            if base_unresolved is not None
+            else _diff_failure_action(
+                diff_input,
+                expects=(
+                    f"{base}...{head or 'HEAD'}"
+                    if base
+                    else (head or "the requested base and head refs")
+                ),
+            )
         )
         read = (
             "could only partly read"
@@ -7963,9 +7981,15 @@ def run_preview(
         head_ref=head or "HEAD",
         changed_files=changed_files,
         diff_text_available=bool(diff_text),
-        diff_status=base_failure_status or _diff_status_artifact(diff_input),
+        diff_status=(
+            base_unresolved.diff_status
+            if base_unresolved is not None
+            else _diff_status_artifact(diff_input)
+        ),
         trigger=_embedded_trigger(trigger),
-        base_status=preview_base_status,
+        base_status=(
+            base_unresolved.base_status if base_unresolved is not None else "not_requested"
+        ),
         base_notes=notes,
         execution="not_run",
         head_status="not_run",
