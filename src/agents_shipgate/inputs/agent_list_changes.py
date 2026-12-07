@@ -127,7 +127,19 @@ class _Module:
         names = _SdkNames(tree)
         self.values = _AgentValues(tree, self.scopes, self.bindings, names, _agent_subclasses(tree, names))
         self.found: list[ListChange] = []
-        self._names: dict[int, dict[str, list[ast.Name]]] = {}
+        self._names: dict[int, tuple[dict[str, list[ast.Name]], set[str]]] = {}
+        self._handles: dict[tuple[int, str], str | None] = {}
+
+    @cached_property
+    def imported(self) -> dict[str, tuple[str, str]]:
+        """Each name the module imports from another, and the ``(module tail, name)`` it first is."""
+
+        found: dict[str, tuple[str, str]] = {}
+        for name, bindings in self.bindings.items():
+            for item in bindings:
+                if isinstance(item.statement, ast.ImportFrom) and isinstance(item.node, ast.alias):
+                    found.setdefault(name, ((item.statement.module or "").rsplit(".", 1)[-1], item.node.name))
+        return found
 
     @cached_property
     def rebound(self) -> frozenset[str]:
@@ -300,18 +312,24 @@ class _Module:
         target, scope = _target(statement), self._scope(statement)
         if not isinstance(target, ast.Name):
             return HANDED_ON
+        # However often the name is given a list, what is done with it is read once.
+        held = id(scope), target.id
+        if held not in self._handles:
+            self._handles[held] = self._held(scope, target.id)
+        return self._handles[held]
+
+    def _held(self, scope: ast.AST, name: str) -> str | None:
+        named, declared = self._named(scope)
         uses = {
             self._write(node) if isinstance(self.parents[node], ast.AugAssign) else self._use(node, named=False)
-            for node in self._named(scope).get(target.id, [])
+            for node in named.get(name, [])
             # Given another value, or deleted, the name changes no list.
             if isinstance(node.ctx, ast.Load) or isinstance(self.parents[node], ast.AugAssign)
         }
         for use in (CHANGED, KEPT):
             if use in uses:
                 return use
-        private = isinstance(scope, ast.FunctionDef | ast.AsyncFunctionDef) and not any(
-            isinstance(node, ast.Global | ast.Nonlocal) and target.id in node.names for node in ast.walk(scope)
-        )
+        private = isinstance(scope, ast.FunctionDef | ast.AsyncFunctionDef) and name not in declared
         return None if private and uses <= {None} else HANDED_ON
 
     def _write(self, target: ast.Attribute | ast.Name) -> str:
@@ -328,14 +346,18 @@ class _Module:
             current = self.parents.get(current)
         return self.tree if current is None or isinstance(current, ast.ClassDef) else current
 
-    def _named(self, scope: ast.AST) -> dict[str, list[ast.Name]]:
-        names = self._names.get(id(scope))
-        if names is None:
-            names = self._names[id(scope)] = {}
+    def _named(self, scope: ast.AST) -> tuple[dict[str, list[ast.Name]], set[str]]:
+        """Each name in ``scope``, by where it is; and those it declares ``global`` or ``nonlocal``."""
+
+        found = self._names.get(id(scope))
+        if found is None:
+            found = self._names[id(scope)] = {}, set()
             for node in ast.walk(scope):
                 if isinstance(node, ast.Name):
-                    names.setdefault(node.id, []).append(node)
-        return names
+                    found[0].setdefault(node.id, []).append(node)
+                elif isinstance(node, ast.Global | ast.Nonlocal):
+                    found[1].update(node.names)
+        return found
 
     def _call_reads(self, call: ast.Call) -> bool:
         receiver = call.func.value if isinstance(call.func, ast.Attribute) else None
@@ -421,11 +443,7 @@ class _Module:
         )
 
     def _import_of(self, call: ast.Call) -> tuple[str, str] | None:
-        if isinstance(call.func, ast.Name):
-            for item in self.bindings.get(call.func.id, []):
-                if isinstance(item.statement, ast.ImportFrom) and isinstance(item.node, ast.alias):
-                    return (item.statement.module or "").rsplit(".", 1)[-1], item.node.name
-        return None
+        return self.imported.get(call.func.id) if isinstance(call.func, ast.Name) else None
 
     def _annotation(self, node: ast.Attribute) -> bool:
         """``self.tools: list[Tool]``: declared, not assigned."""

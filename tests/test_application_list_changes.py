@@ -14,6 +14,7 @@ row over those edits.
 from __future__ import annotations
 
 import ast
+import sys
 import textwrap
 
 import pytest
@@ -550,6 +551,10 @@ FOUND = {
     "class A:\n    held = x.tools": (HANDED_ON, TOOLS),
     "def f():\n    class A:\n        held = x.tools\n    return A": (HANDED_ON, TOOLS),
     "def f():\n    global held\n    held = x.tools": (HANDED_ON, TOOLS),
+    "def f():\n    held = None\n\n    def g():\n        nonlocal held\n        held = x.tools": (HANDED_ON, TOOLS),
+    # A name of each function's own, and each name in it.
+    "def f():\n    held = x.tools\n    len(held)\n\n\ndef g():\n    held = y.tools\n    held.pop()": (CHANGED, TOOLS),
+    "def f():\n    held = x.tools\n    kept = y.tools\n    len(held)\n    kept.pop()": (CHANGED, TOOLS),
     "def f():\n    held = x.tools\n    return held": (HANDED_ON, TOOLS),
     "def f():\n    held = x.tools\n    other = held\n    print(other)": (HANDED_ON, TOOLS),
     "y.z = x.tools": (HANDED_ON, TOOLS),
@@ -730,6 +735,46 @@ def test_a_name_replaced_again_and_again_is_one_change_each_time():
     assert len(list_changes(ast.parse(code), code)) == 100
 
 
+def _work(code: str) -> int:
+    """What reading ``code`` takes: the calls it makes, and the steps of its generators."""
+
+    tree, steps, before = ast.parse(code), 0, sys.getprofile()
+
+    def count(frame, event, arg):
+        nonlocal steps
+        steps += event in {"call", "c_call"}
+
+    sys.setprofile(count)
+    try:
+        list_changes(tree, code)
+    finally:
+        sys.setprofile(before)
+    return steps
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        lambda n: "def f(agent):\n" + "    t = agent.tools\n    len(t)\n" * n,
+        lambda n: "def f(agent):\n" + "    t = agent.tools\n    t.pop()\n" * n,
+        lambda n: "def f(agent):\n" + "    t = vars(agent)['tools']\n    len(t)\n" * n,
+        lambda n: "def f(agent):\n" + "    t = getattr(agent, k)\n    len(t)\n" * n,
+        lambda n: "t = agent.tools\nlen(t)\n" * n,
+        lambda n: "def f(agent):\n" + "".join(f"    t{i} = agent.tools\n    len(t{i})\n" for i in range(n)),
+        lambda n: "".join(f"def f{i}(agent):\n    t = agent.tools\n    len(t)\n" for i in range(n)),
+        lambda n: "".join(f"t{i} = agent.tools\n" for i in range(n)),
+        lambda n: "from agents import Agent\n" + "a = Agent(name='a')\na.tools.clear()\n" * n,
+        lambda n: "from agents import Agent\na = Agent(name='a')\n" + "a = a.clone(tools=[])\n" * n,
+        lambda n: "from agents import Agent\nx.a = Agent(name='a')\n" + "x.a = x.a.clone(tools=[])\n" * n,
+        lambda n: "from agents import Agent\nb = Agent(name='a')\n" + "x.a = b\n" * n + "x.a = x.a.clone(tools=[])\n" * n,
+        lambda n: "from agents import Agent\n" + "make = other\n" * n + "".join(f"a{i} = make()\na{i}.tools.clear()\n" for i in range(n)),
+    ],
+)
+def test_twice_the_code_takes_twice_the_work(code):
+    # Not each change, or each assignment, times every use of a name.
+    assert _work(code(80)) < 2.05 * _work(code(40))
+
+
 # -- which rows it withholds ------------------------------------------------------
 
 _DOUBT = "the constructor identity is not established: a framework constructor or namespace is retained or used opaquely in app.py:40"
@@ -838,6 +883,7 @@ def test_an_agent_of_the_same_name_in_another_file_is_another():
 
 def test_the_row_names_the_change_that_is_surest():
     base, head = _side("a" * 64, doubt=True), _side("b" * 64, doubt=True)
+    base.unread = ["cc.py"]
     base.changes = {
         "aa.py": [_change(HANDED_ON, EVERY, names=())],
         "app.py": [_change()],
@@ -858,7 +904,6 @@ def test_the_row_names_the_change_that_is_surest():
     # None seen: the one a reader recorded, and what was not read.
     recorded = "An object's tools, handoffs, MCP servers or sub-agents are changed at aa.py:7."
     base.gap(recorded, source="aa.py")
-    base.unread = ["cc.py"]
     [row], _ = compare(base, head)
     assert sorted(row["uncertainty"]["base"]) == [
         recorded, "Not read, so what it changes of this agent's lists is not seen: cc.py.", _DOUBT
