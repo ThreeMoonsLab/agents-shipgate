@@ -1523,6 +1523,290 @@ change are the rest of #1055.
 
 ---
 
+<a id="action-hardening-1032"></a>
+
+## Migration Note: Unreleased — the Action refuses unknown check-run policies and engines before 1.0.0, installs into a hash-locked environment of its own, and updates only its own comment (#1032)
+
+**What was wrong.** The GitHub Action failed open on its inputs and installed
+an unlocked closure:
+
+- `check_run_policy` mapped any value it did not know to `advisory`. The
+  underscore typo `require_mergeable` turned a `human_review_required` verdict
+  into a passing `neutral` check, and under `blocked-fails` a run that wrote no
+  `verifier.json` was `neutral` too.
+- The PR comment step, and the application-mode one, updated the first comment
+  that started with its marker, whoever posted it.
+- The engine and its dependencies were installed with plain pip, unconstrained
+  and with build isolation on, into the runner's Python, and `setup-python`
+  exported that Python to the caller's later steps.
+- `shipgate_version` accepted any version. The outputs step imports what
+  `1.0.0` introduced, so `0.15.0` ran the scan and then failed that step with
+  an `ImportError` and empty outputs.
+
+**What changes.**
+
+- `check_run_policy` accepts `advisory`, `blocked-fails` and
+  `require-mergeable`, ignoring letter case and surrounding space; empty is
+  `advisory`. With `check_run: true`, any other value fails the
+  `Validate Agents Shipgate check-run policy` step before the scan, naming the
+  hyphenated spelling when the value was an underscore typo of one.
+- Under `blocked-fails` and `require-mergeable`, a run with no readable
+  `verifier.json`, or with no `merge_verdict`, concludes `failure`, and the
+  check's summary says which of the two it was. `advisory` still concludes
+  `neutral` for it.
+- **`verify_mode: scan` with `blocked-fails` or `require-mergeable` is refused
+  in that same validation step.** Both policies are defined on the merge
+  verdict and `can_merge_without_human` that `verify` writes to
+  `verifier.json`; `scan` writes only `report.json`. Before this change the
+  pair concluded `neutral` on every run, which is the fail-open above; with
+  only the missing-verdict rule it would conclude `failure` on every run, a
+  passed scan included. Mapping `report.json`'s release decision onto a merge
+  verdict in the Action would be a second derivation of what `verify` decides,
+  so the combination is refused instead, naming `verify_mode: verify` and
+  `check_run_policy: advisory` as the two ways out. `scan` with `advisory` is
+  unchanged.
+- The comment steps update a prior comment only when its author is the `Bot`
+  `github-actions[bot]`. Any other comment carrying a marker is left alone and
+  the step posts its own.
+- Every install route creates a virtual environment at the fixed path
+  `$RUNNER_TEMP/.agents-shipgate-action/venv` from the `setup-python`
+  interpreter, installs `constraints/action-runtime.txt`
+  into it with `--require-hashes`, then the engine with `--no-deps`. The
+  source route also installs `constraints/build-backend.txt` and builds with
+  `--no-build-isolation`. The lock is the runtime half of `constraints/dev.txt`,
+  at the same versions and hashes. Nothing is installed into the runner's
+  Python, so a package the caller's earlier steps installed there is never
+  upgraded or downgraded by the lock's exact pins. An empty or relative
+  `RUNNER_TEMP` is refused rather than letting the environment land in the
+  checkout.
+- The installer owns `$RUNNER_TEMP/.agents-shipgate-action` and marks it with a
+  `CREATED-BY-AGENTS-SHIPGATE-ACTION` file. A directory carrying that marker,
+  from an earlier run, is removed and created again, so a stale environment is
+  never reused. Anything else at that path (a directory without the marker, a
+  file or a link) is refused with an error and left as it is, never deleted.
+- The path is fixed because it is part of the engine's identity: a
+  dependency's console script names the environment's interpreter on its first
+  line, its hash is in that dependency's `RECORD`, and `dependency_set_sha256`
+  hashes `RECORD`. A path that changed per run would change
+  `engine_requirement_id`, and with it `request_id`, `decision_id` and the
+  receipt identities, on every run, breaking same-inputs-same-identities,
+  base-cache reuse and the authorized-execution engine check. On one runner
+  image the identity is the same from run to run. It differs from the identity
+  the same engine reports when installed into the runner's own Python, as it
+  did before for any two different interpreters. Release Engine Smoke installs
+  its local half at the same path, so its two halves still compare equal.
+- `setup-python` runs with `update-environment: false`. The Action's steps call
+  the environment's interpreter and console scripts by path. Only a directory
+  holding the `agents-shipgate` and `shipgate` commands is added to `PATH` for
+  the job's later steps, and the new `cli_path` output names the command; the
+  environment's `python` and `pip` are not on `PATH`, and the job's
+  `pythonLocation` and the other variables `setup-python` exports stay the
+  caller's own.
+- `shipgate_version` must name one exact release, `1.0.0` or later (a leading
+  `v` is accepted). A range or wildcard fails the install step with
+  `shipgate_version must name one exact release such as 1.0.0, not '…'`; an
+  older release fails it with `version skew: shipgate_version … is older than
+  this Action supports`. Both happen before an environment is created or pip
+  runs. An engine whose declared requirements the lock does not meet, as
+  `pip check` reports, fails the install step as a version skew too. A
+  `shipgate_wheel` below `1.0.0` is refused.
+
+**What does not change.** No input is added, renamed or removed, and no
+output is renamed or removed; `cli_path` is the one output added. No schema,
+contract version, check ID, exit code or merge verdict moves. The `advisory`
+policy, the default, maps verdicts as before, and the Check Run's conclusion
+still mirrors the verdict rather than replacing the release gate. A later
+`run: agents-shipgate …` step, as `docs/integrations.md` shows, still finds
+the command.
+
+**Who must act.**
+
+- A workflow whose `check_run_policy` is misspelled now fails: use one of the
+  three documented values.
+- A workflow that sets `verify_mode: scan` with `check_run_policy:
+  blocked-fails` or `require-mergeable` now fails before the scan: use
+  `verify_mode: verify` (the default) to keep the policy, or
+  `check_run_policy: advisory` to keep the scan.
+- A workflow that pins `shipgate_version` below `1.0.0` now fails at install
+  with a version-skew message: move it to `1.0.0` or later, or pin the Action
+  itself to the tag of the release that engine came from.
+- A `shipgate_version` that is not one exact release, such as `1.*`, `1.3.*`
+  or `1.3.0,<2`, used to install whatever pip picked and now fails at install
+  with "must name one exact release": name the release, for example `1.3.0`.
+- A later step that ran `python` or `pip` and relied on the Action having set
+  up 3.12 needs its own `actions/setup-python`. A later step that runs
+  `agents-shipgate` or `shipgate` needs nothing.
+- A later step in a job that set up Python 3.12 itself, and then ran
+  `python -m agents_shipgate …` (the form `AGENTS.md` documents) or imported
+  `agents_shipgate`, found the engine the Action had installed into that same
+  Python. It now fails with `ModuleNotFoundError`, because the engine is in the
+  Action's own environment. Run the `agents-shipgate` command the Action put on
+  `PATH` (or the `cli_path` output) instead, or install the engine into that
+  Python yourself.
+- A record that compared an Action run's `engine_requirement_id` (and the
+  identities derived from it) with one from an earlier Action release, or with
+  `verify` run in the runner's own Python, sees a new value once: the engine
+  now runs in its own environment.
+- A workflow that installed packages into the runner's Python before the
+  Action and expected the Action's engine to see them, such as check plugins
+  enabled with `AGENTS_SHIPGATE_ENABLE_PLUGINS=1`, no longer has them loaded:
+  the engine runs in its own environment, which holds only the locked closure.
+- Two `uses:` of the Action in one job share `$RUNNER_TEMP/.agents-shipgate-action`:
+  the second recreates the environment, so after it the first invocation's
+  `cli_path`, and the `PATH` entry both added, run the second invocation's
+  engine. A step that needs the first engine must run before the second
+  invocation.
+- A job that keeps its own files at `$RUNNER_TEMP/.agents-shipgate-action`
+  now fails the install step, with those files untouched: move them elsewhere.
+- A workflow that passes a `github_token` for a user or another app gets a new
+  PR comment on every run, since only `github-actions[bot]`'s comment is
+  updated in place.
+
+---
+
+<a id="check-run-evidence-1165"></a>
+
+## Migration Note: Unreleased — only a result this run validated is published (#1165)
+
+**What was wrong.** With `check_run: true`, the payload step read
+`verifier.json`, `report.json`, `report.sarif` and `pr-comment.md` from the
+output directory as plain JSON and text, and both it and the step that creates
+the check ran under `always()` with nothing tying them to the outputs step,
+which validates the verification receipt (#1022). A run whose CLI stopped
+before it published a verification result, or whose directory the outputs step
+refused (a receipt missing or altered, an artifact set from an earlier run),
+could still post a `success` check, `require-mergeable` included, while the job
+and the verifier's own result said otherwise. The PR comment, annotations,
+attestation and org bundle steps read the same directory with no tie to this
+run either. The check step now posts only the payload this run built.
+
+**What changes.**
+
+- **One validation.** Every step that publishes from the output directory
+  reads it through the outputs step's own validation, `validate_evidence` in
+  `scripts/github_action_outputs.py`: the receipt over every artifact it
+  binds, this run's report, verifier and verify-run identities against it, and
+  the control projection. No second version list or validator is added.
+- **Bound to this run.** A run completed when its CLI exited `0` or `20`
+  (`STABILITY.md` § Exit codes); `20` is the configured gate failing on a
+  decision the run reached. Every other code, and none, is a run that did not
+  complete. After a run that completed, a receipt counts only when the
+  verification plan it binds names the evaluated workspace's repository and
+  the commit the run step's `--head` resolves to, read with the engine's own
+  Git helpers. After a `verify_mode: scan` run, a `verifier.json` in the
+  directory is an earlier run's, since `scan` writes none, and the directory
+  is refused: a scan of several manifests writes each report beneath it and
+  leaves its top level as it found it.
+- **A run that completed:** the outputs step publishes as before when the
+  directory validates, and fails with empty outputs when it does not. Its
+  internal `evidence` output is `validated`.
+- **A run that did not complete publishes nothing read from the directory.**
+  - The outputs step fails with empty outputs when the directory holds a
+    receipt or `report.json`, or a `verifier.json` with a merge verdict other
+    than `unknown`, a decision or release decision, or merge authority,
+    whatever version it names, or one that does not validate.
+  - Otherwise it publishes fixed values, the same for every such run: an
+    empty `status`, `decision` and identities, zero counts, every artifact
+    path empty, `merge_verdict` `unknown`, `can_merge_without_human` `false`,
+    `agent_control_state` `human_review_required` with
+    `agent_controller_must_stop` `true`,
+    `agent_controller_completion_allowed` `false` and a fixed reason, and
+    `evidence` `no_result`. Its step summary is a fixed line saying the run
+    has no validated result. The engine's own reason and next step for its
+    failure are in the run step's log.
+- **The Check Run** for a run without `evidence=validated` states no merge
+  verdict: `failure` under `blocked-fails` and `require-mergeable` and
+  `neutral` under `advisory`, titled `merge_verdict: unknown (no validated
+  result)`, with the reason and nothing from the output directory. For a run
+  that did not complete the reason is a fixed sentence naming the CLI's exit
+  code. `success` also needs the terminal receipt the outputs step validated and
+  published as `receipt_id` in this job, whose own outcome passes the policy
+  too, so a verdict no receipt binds no longer passes a check.
+- **The payload** is written as a new file at its path, and its SHA-256 goes
+  to the payload step's internal `payload_sha256` output. The step that
+  creates the check runs only when that output is set and posts only a file
+  with that digest; otherwise it creates no check and fails.
+- **Annotations** are emitted only for `evidence=validated`.
+- **The PR comment** posts `pr-comment.md` only for `evidence=validated`. For
+  any other run it posts, in the same place, a short note that the run has no
+  validated verification result, so an earlier run's review does not stay up
+  as this one's. The application comment is unchanged.
+- **The files the Action's own steps write** (`attestation.json`,
+  `org-evidence-bundle.json`, `host-grants.json`, `org-status.json`,
+  `check-annotations.json` and `check-run-payload.json`) are removed from the
+  output directory by the run step before the CLI runs, as the CLI clears the
+  files it writes. Any of them there afterwards is this use's, so a second use
+  of the Action, or a reused workspace, never names, uploads or posts an
+  earlier use's.
+- **The attestation and org bundle** steps, which run before the outputs step,
+  ask the same validation (`github_action_outputs.py --check-evidence`) and
+  are skipped, with a message, unless the run completed and validated.
+- **The uploaded report artifact** is still the output directory. For a run
+  without a validated result it is kept for diagnosis only: nothing in it is
+  validated as that run's result.
+- **The output directory is checked before anything touches it.** Before the
+  run step removes the Action's own files or runs the CLI, it applies the
+  verifier's own output-directory checks (`github_action_outputs.py
+  --check-output-directory`), in `scan` mode too. An `output_dir` that is the
+  workspace root or an ancestor of it, is not a directory, is reached through
+  a link inside the checkout, overlaps the manifest, `baseline`, `diff_from`,
+  `registry_path` or a policy pack, lies inside `.git`, or holds repository
+  content by the rule `verify` refuses an output directory by (files
+  committed there, staged or untracked files that are not Shipgate artifacts,
+  a trust root; with engine `1.0.0`, which predates that rule, tracked files
+  and a trust root) is refused. The run step records `exit_code` `2` and runs no CLI, and no
+  later step reads, writes or uploads the directory: the outputs step is
+  skipped, so its outputs are empty, and no Check Run is created for that
+  run. The PR comment, when enabled, is the no-result note, and the job fails.
+
+**What does not change.** No input or Action output is added, renamed or
+removed; `evidence`, `payload_sha256` and the environment the steps read are
+internal to the composite. No schema, contract version, check ID, exit code or
+merge verdict moves, except the `exit_code` of a run whose `output_dir` is
+refused, above. A run that completes keeps its outputs, annotations,
+comment, attestation, org bundle and check conclusion under every policy:
+`mergeable` passes, `blocked` fails, and `human_review_required` is `neutral`
+under `advisory` and `blocked-fails` and `failure` under `require-mergeable`.
+The check still mirrors the verdict and never replaces the release gate.
+
+**Who must act.**
+
+- Nobody whose runs complete.
+- For a run whose CLI exited with any code other than `0` or `20`, a missing
+  manifest or a head scan that could not parse its input included:
+  - the outputs step either fails with empty outputs or publishes the fixed
+    no-result values above. It no longer publishes the verifier's own
+    `agent_control_*`, `run_id`, trigger or artifact path values for such a
+    run; read the run step's log for the failure and its fix;
+  - the check states no verdict, annotations, attestation and org bundle are
+    not produced, and the PR comment is the no-result note instead of that
+    run's `pr-comment.md`. A first run that fails on setup therefore shows
+    the note in the pull request, with the guidance in the job log;
+  - re-run once the error the run step reports is fixed.
+- A job that uses the Action twice with one `output_dir` gets, for the second
+  use, only that use's own result: if its CLI stops early, nothing the first
+  use wrote is published again, and if it completes, the first use's
+  attestation, org bundle, host grants, org status, annotations and payload
+  are gone before it runs. A later step that read one of those files after the
+  second use, expecting the first use's, must copy it elsewhere in between. A
+  `scan` use that finds an earlier use's `verifier.json` still there, as a
+  scan of several manifests does, fails its outputs step and states no
+  verdict; give each use an `output_dir` of its own.
+- If the payload step itself fails, no check is created for that run. A branch
+  protection rule that requires the check then waits, rather than reading an
+  earlier payload. The same holds for a run whose `output_dir` is refused.
+- A workflow whose `output_dir` holds repository content (anything committed
+  there, or staged or untracked files that are not Shipgate artifacts) must
+  point it at a directory that holds nothing but Shipgate's own uncommitted
+  artifacts. `verify` already refused such a directory, but the Action's later
+  steps went on to read and upload it. `scan` does not refuse it, so a
+  `verify_mode: scan` workflow whose `output_dir` holds, say, a committed
+  `.gitkeep` or files of its own used to run and now fails with exit code `2`.
+- A workflow that reads files from the uploaded artifact of a failed run must
+  treat them as unvalidated.
+
+---
+
 <a id="capability-definitions"></a>
 
 ## Migration Note: 1.3.0 — the capability lock records tool definitions (capability standard `0.6`, lock `0.9`, lock diff `0.10`, #1117)

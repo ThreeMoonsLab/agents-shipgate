@@ -6,6 +6,12 @@ on:
 permissions:
   contents: read
 
+# A new push to a pull request cancels the run for its previous head. The same
+# block as ci.yml, which says why the group has this shape (#1050).
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   verify-self:
     runs-on: ubuntu-latest

@@ -105,6 +105,14 @@ When `shipgate_version` is empty the action installs the CLI from the action sou
 
 `shipgate_version` pins the `agents-shipgate` package only; pip resolves its dependencies when the job runs. A tag such as `v1.3.0` can be moved, so the hardened form replaces it with the commit it names and keeps the tag as a comment — see *What runs* under [Host-only advisory PR review](#host-only-advisory-pr-review).
 
+Unreleased (#1032), on `main` until the next release tag:
+
+- On every route the Action recreates a virtual environment of its own at `$RUNNER_TEMP/.agents-shipgate-action/venv` (a fixed path, so the engine identity a run records is the same from run to run), installs its hash-locked `constraints/action-runtime.txt` there with `--require-hashes`, then the engine with `--no-deps`. Its dependencies no longer resolve when the job runs, and nothing the job installed into its own Python is upgraded or downgraded.
+- Later steps can still run `agents-shipgate` and `shipgate`: only a directory holding those two commands is added to `PATH`, and the new `cli_path` output names the command. The Action's Python 3.12 is no longer on `PATH`, so a later step that ran `python` relying on it needs its own `actions/setup-python`.
+- `shipgate_version` must name one exact release, `1.0.0` or later. A range or wildcard such as `1.*`, `1.3.*` or `1.3.0,<2` fails the install step ("must name one exact release"), and an older release fails it as a version skew instead of failing the outputs step after the scan.
+- `check_run_policy` accepts only `advisory`, `blocked-fails` and `require-mergeable`, and the last two require `verify_mode: verify`.
+- The PR comment is updated in place only when `github-actions[bot]` posted it.
+
 ## Action outputs
 
 **Prefer for new release gates (v0.8+):**
@@ -163,7 +171,12 @@ mergeable/success, blocked/failure, human-routed/neutral behavior.
 `blocked` and `unknown` so setup failures do not look successful. For direct
 branch protection, use `check_run_policy: require-mergeable`; only
 `can_merge_without_human == true` succeeds. `check_run_policy` first shipped in
-v1.0.0; the Check Run policy example pins v1.3.0, which carries it.
+v1.0.0; the Check Run policy example pins v1.3.0, which carries it. From the
+next release the Check Run, PR comment, annotations, attestation and org
+bundle publish only a result the outputs step validated for the same run: for
+a run whose CLI did not complete, or whose directory the outputs step refuses,
+the check states no verdict and is never `success`, and the PR comment says
+the run has no validated result (#1165).
 
 `verify` writes static capability artifacts to the workflow artifact when
 available: `capabilities.lock.json`, `base.capabilities.lock.json`, and

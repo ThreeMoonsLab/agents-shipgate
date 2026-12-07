@@ -9,6 +9,18 @@ on:
 permissions:
   contents: read
 
+# A new push to a pull request cancels the run still testing its previous head
+# (#1050). Only `pull_request` runs share a group, one per pull request number;
+# `github.head_ref` would put two forks' branches of the same name together.
+# Every other run is alone in a group named by its run id, so nothing cancels a
+# push to `main`. A group per `github.ref` would not do: GitHub keeps one
+# pending run per group and cancels the one already waiting, so a third merge
+# in quick succession would cancel the second merge's run, and
+# `release-preview.yml` publishes only a commit with a successful CI run.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   suite:
     # The aggregate test run, split across parallel jobs.
@@ -137,8 +149,17 @@ jobs:
     # alone would skip this job, and a skipped required check counts as passing:
     # the ruleset requires `suite (1)` to `suite (3)` and not the shards after
     # them, so a failure in shard 4, 5 or 6 would leave the pull request
-    # mergeable. Cancellation still skips it.
-    if: ${{ !cancelled() }}
+    # mergeable.
+    #
+    # `always()`, not `!cancelled()`, for the same reason: a cancelled run must
+    # fail this check, not skip it. The run for a pull request's newest head can
+    # be cancelled without anyone pressing Cancel, by a run joining its
+    # concurrency group (#1050): a re-run of an older run of the same pull
+    # request, or one started by closing and reopening it. Under `!cancelled()`
+    # a cancellation after the first three shards passed left the head
+    # mergeable with shards 4 to 6 and mcp-extra unfinished. The first two steps
+    # fail this job unless every job it needs succeeded.
+    if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
 
@@ -400,8 +421,34 @@ jobs:
           assert environment["mismatches"] == [], environment["mismatches"]
           PY
 
-      - name: Dependency audit
-        run: python -m pip_audit .
+      - name: Dependency audit (test and build locks)
+        # The exact pins `Install` put into this environment, read from
+        # constraints/dev.txt and constraints/build-backend.txt and queried with
+        # resolution disabled. `--check-installed` makes the step fail if what
+        # this job ran differs from those pins. The `pip_audit .` this replaces
+        # resolved the runtime ranges afresh in a temporary environment, so it
+        # covered neither the packages this job used nor the build backend
+        # (#1167). Exit 1 means advisories were found, and exit 2 means coverage
+        # was incomplete (for example, the advisory service did not answer).
+        # Both fail the step.
+        run: python scripts/audit_dependency_locks.py --subject test-build --check-installed --out "${RUNNER_TEMP}/dependency-audit/test-build"
+
+      - name: Dependency audit (publishing lock)
+        # constraints/release-publish.txt, the toolchain release.yml's `stage`,
+        # `publish` and `finalize` jobs install. This job does not install it,
+        # so its pins are audited without `--check-installed`.
+        run: python scripts/audit_dependency_locks.py --subject release-publishing --out "${RUNNER_TEMP}/dependency-audit/release-publishing"
+
+      - name: Upload the dependency audit evidence
+        # Each subject's directory holds its lock snapshots, the audited pins,
+        # pip-audit's report and `evidence.json` (digests, auditor version,
+        # advisory source and times). Uploaded when an audit fails as well,
+        # because that is when the evidence is read.
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: dependency-audit
+          path: ${{ runner.temp }}/dependency-audit/
 
       - name: Generate SBOM
         run: cyclonedx-py environment --pyproject pyproject.toml -o sbom.json

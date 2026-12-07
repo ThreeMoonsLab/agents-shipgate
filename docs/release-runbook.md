@@ -19,7 +19,7 @@ A release runs as six stages with an explicit, content-addressed handoff.
 
 | Job | Permissions | What it does |
 |---|---|---|
-| `verify` → `suite`, then `tests` | `contents: read` | `suite` runs the correctness suite in six parallel shards, `not perf` and including the `slow` tests, each installing the locked closure and checking the locks against the declarations. `tests` waits for every shard, requires each to have reported and to have tested this commit, enforces the 85% coverage floor over the combined shards, then lints, compiles, checks the schemas, runs the dependency audit and re-derives the qualification policy |
+| `verify` → `suite`, then `tests` | `contents: read` | `suite` runs the correctness suite in six parallel shards, `not perf` and including the `slow` tests, each installing the locked closure and checking the locks against the declarations. `tests` waits for every shard, requires each to have reported and to have tested this commit, enforces the 85% coverage floor over the combined shards, then lints, compiles, checks the schemas, audits the exact pins of the test-and-build locks and of the publishing lock, and re-derives the qualification policy |
 | `verify` → `artifact` | `contents: read` | Requires a changelog section for the tag, builds from the tagged source, validates the signed qualification, binds wheel to source, produces the wheel-scoped SBOM, seals and uploads the candidate bundle |
 | `stage` | `contents: write`, `actions: read` | Re-peels the tag, requires a matching rehearsal, re-derives every digest, extracts the release notes, classifies the index, creates or repairs the **draft** release |
 | `publish` | `id-token: write`, `environment: pypi` | Signs the release assets, signs the wheel's PEP 740 publish attestation, and uploads the wheel with it to PyPI once |
@@ -320,8 +320,14 @@ history onto the current HEAD, which is why it refuses to run at all without
 `--disposable-checkout`. The evidence artifact names the wheel hash,
 source/Action SHA, installed version/contract, generated workflow and both
 capability results and engine identities. The two halves must agree and show
-the blocked result. This is synthetic distribution evidence; it grants no
-qualification or release authority.
+the blocked result. The local half installs the wheel with
+`scripts/install_action_engine.py --venv-parent "$RUNNER_TEMP"`, into the same
+`$RUNNER_TEMP/.agents-shipgate-action/venv` the Action recreates, and runs under that
+environment's interpreter: the environment's path is part of
+`dependency_set_sha256`, so a local half anywhere else reports a different
+engine identity (#1032). A manual repetition must do the same. This is
+synthetic distribution evidence; it grants no qualification or release
+authority.
 
 After publication the release owner must download the actual wheel from the
 published channel, compare its hash with the qualified wheel, and repeat the
@@ -368,12 +374,16 @@ present. That is why the backend has a lock of its own.
 | [`constraints/build-backend.txt`](../constraints/build-backend.txt) | CI, `verify` → `suite`, `tests`, qualification promotion | The build backend's closure, so builds need no isolation |
 | [`constraints/release-seal.txt`](../constraints/release-seal.txt) | `verify` → `artifact` | `build`, `hatchling`, `sigstore` |
 | [`constraints/release-publish.txt`](../constraints/release-publish.txt) | `stage`, `publish`, `finalize` | `uv`, `sigstore`, `pypi-attestations` |
+| [`constraints/action-runtime.txt`](../constraints/action-runtime.txt) | The GitHub Action, into a virtual environment of its own on every install route, before the engine goes in with `--no-deps`; Release Engine Smoke's local half, through the same installer and into the same environment | The runtime dependencies alone, compiled with `constraints/dev.txt` as a constraint so the Action runs what the suite ran (#1032). Its header names the runner platforms it has wheels for |
 | [`constraints/release-build.txt`](../constraints/release-build.txt) | — | Not a lock: the one hand-maintained backend pin the closure above resolves |
 | [`constraints/harness.txt`](../constraints/harness.txt) | `adoption-harness.yml` → `run`, `smoke` | The adoption harness's own dependencies, compiled against `dev.txt` and `build-backend.txt`; not part of a release |
 
 Locks installed into the same environment must pin every shared distribution to
 the same version, or the second `pip install` moves part of the first one's
-closure; that is checked too.
+closure; that is checked too. The Action's runtime lock is held to
+`constraints/dev.txt` and `constraints/build-backend.txt` the same way, so a
+recompiled `dev.txt` that moves a runtime pin needs
+`python scripts/update_locks.py constraints/action-runtime.txt` too.
 
 Updating a dependency is two commands, and the second one is the gate:
 
@@ -474,7 +484,15 @@ Check the run's readiness summary before tagging:
 - every control row reads `pass`;
 - **Wheel bound to tagged source** reads `identical_bytes` (`identical_payload`
   means the backend pin drifted);
-- the wheel SHA-256 matches the wheel you expect to ship.
+- the wheel SHA-256 matches the wheel you expect to ship;
+- the two **Dependency audit** rows name the locks they cover. The evidence
+  behind them is the `tests` job's `release-dependency-audit` artifact: one
+  directory per subject, holding the lock snapshots, the audited pins,
+  pip-audit's report and `evidence.json`, which records the lock and inventory
+  digests, the pip-audit version, the advisory source and the run times. Both
+  audit the pins the runner's markers select, Linux and CPython 3.12. A pin
+  only another platform installs, such as `colorama` from `dev.txt` on
+  Windows, is not audited.
 
 ### The failure path is rehearsed automatically
 
@@ -693,8 +711,11 @@ The shape that holds:
    fails once per file until each does, so the suite enumerates them for you.
    That includes the `rev: v<version>` of every pre-commit example
    (`.pre-commit-hooks.yaml`'s header, `docs/integrations.md`,
-   `examples/pre-commit/README.md`): `tests/test_distribution_surface_parity.py`
-   sweeps the whole repository for them, so a new one is enumerated the same way.
+   `examples/pre-commit/README.md`) and the tag in every zero-install detector
+   URL (the README, the quickstart, `llms.txt`, `.cursorrules`, `.well-known`,
+   `docs/zero-install.md`, `docs/ai-search-summary.md` and the detector's own
+   docstring, #1032): `tests/test_distribution_surface_parity.py` sweeps the
+   whole repository for both, so a new one is enumerated the same way.
    Two surfaces are measurements rather than pins, and are re-taken on the
    published build installed from PyPI into a clean virtualenv outside any
    checkout. The first is the README and quickstart `diff` answers: run that
@@ -1015,6 +1036,20 @@ mistaken for the shipped ones.
 Verification does not publish a release or upload a distribution. Inspect any
 earlier attempt before assuming that nothing was published. A transient failure
 with an unchanged candidate can be retried against the same tag and commit.
+
+A `Dependency audit` step that exits `2` could not establish complete coverage,
+most often because PyPI's advisory service did not answer. The step fails
+closed. The cause of an outage is in the step's log, where pip-audit prints it.
+`evidence.json` in the `release-dependency-audit` artifact records pip-audit's
+exit code and, when pip-audit wrote no report, only that the report is
+missing. Otherwise it lists the pins that were skipped, unsupported or not
+installed as locked. With an unchanged candidate a service outage is a
+transient failure. Exit `1` means a pinned package has a known advisory, and
+updating the lock changes the source.
+
+The artifact contains the evidence produced by the audits that ran. If the
+test-and-build audit fails, the publishing audit is skipped and the artifact
+has no evidence for that subject.
 
 If fixing the cause changes the source, fix it on the branch, cut a new version
 and use a new tag. Rebuild and refresh the qualification, signing and rehearsal
