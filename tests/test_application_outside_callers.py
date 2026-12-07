@@ -198,6 +198,18 @@ def test_the_repository_root_reads_every_call_and_an_explicit_scope_names_the_on
     assert _caveat_places(_removed(explicit)) == {"main.py:3"}
 
 
+@pytest.mark.parametrize("side", ["base", "head"])
+def test_a_caller_on_one_side_is_that_sides_caveat(repo, side):
+    here = {"main.py": MAIN}
+    base = commit(repo, _base("sdk", **(here if side == "base" else {})))
+    head = commit(repo, {"svc/default_agent.py": AFTER, **(here if side == "head" else {"main.py": None})})
+    result = run(repo, base, head, "--scope", "svc")
+    assert result["comparison_status"] == "partial"
+    row = _removed(result)
+    assert row["change"] == "removed"
+    assert [(caveat["side"], caveat["at"]) for caveat in row["caveats"]] == [(side, "main.py:3")]
+
+
 def test_a_test_that_calls_the_builder_is_not_a_caller(repo):
     # Test code is not the application (#876): it neither establishes nor
     # doubts an agent.
@@ -228,6 +240,37 @@ def test_an_unread_call_does_not_withhold_the_row_main_states(repo, framework):
     assert "Caveats: 1 row states its change as read; the rest of the program was not proven to leave it so (1 cause).\n" in (
         _text(repo, base, head)
     )
+
+
+#: An agent whose doubt, the run beside it, the evidence search answers.
+SUPPORT = '''from agents import Agent, Runner, function_tool
+
+@function_tool
+def lookup_order(order_id: str) -> str:
+    """Look up an order."""
+    return order_id
+
+@function_tool
+def issue_refund(order_id: str) -> str:
+    """Refund an order."""
+    return order_id
+
+support_agent = Agent(name="support_agent", instructions="Help.", tools=[lookup_order])
+
+
+async def main(question):
+    return await Runner.run(support_agent, question)
+'''
+
+
+@pytest.mark.parametrize("caller", [{}, {"main.py": MAIN}], ids=["no_caller", "a_caller"])
+def test_an_unread_call_leaves_another_agents_doubt_answered(repo, caller):
+    base = commit(repo, _base("sdk", **{"svc/support.py": SUPPORT}, **caller))
+    head = commit(
+        repo, {"svc/default_agent.py": AFTER, "svc/support.py": SUPPORT.replace("[lookup_order]", "[lookup_order, issue_refund]")}
+    )
+    rows = {row["tool"]: (row["change"], bool(row["caveats"])) for row in run(repo, base, head)["rows"]}
+    assert rows == {"delete_record": ("removed", bool(caller)), "issue_refund": ("added", False)}
 
 
 _CALLED = (
