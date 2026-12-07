@@ -393,6 +393,99 @@ def test_a_change_with_no_compared_grant_change_is_not_described_as_no_change(
     assert "fields this entry does not read" not in text + comment
 
 
+#: The #1153 report's settings: rules on both sides, no key no reader compares.
+ISSUE_1153_BASE = {
+    "permissions": {
+        "allow": ["Bash(npm test:*)", "Read(./src/**)"],
+        "deny": ["Bash(curl:*)", "Read(./.env)"],
+        "ask": ["Bash(git push:*)"],
+    }
+}
+#: A key no reader compares, as the #1153 report adds it.
+UNMODELLED_KEY = {"autoApproveEverything": {"enabled": True}}
+#: A modelled setting that gives a row, as the #1153 report adds it.
+BYPASS = {"permissions": {**ISSUE_1153_BASE["permissions"], "defaultMode": "bypassPermissions"}}
+AUTO_APPROVE = "keys this entry does not compare: autoApproveEverything"
+
+
+@pytest.mark.parametrize(
+    ("base_settings", "head_settings", "rows", "detail"),
+    [
+        # Head A: the unmodelled key is the file's only change. Unchanged by #1153.
+        (ISSUE_1153_BASE, {**ISSUE_1153_BASE, **UNMODELLED_KEY}, 0, AUTO_APPROVE),
+        # Head B: the same key beside a row. It was dropped from the text and
+        # from the JSON, and the line read `compared; 1 row` (#1153).
+        (ISSUE_1153_BASE, {**BYPASS, **UNMODELLED_KEY}, 1, AUTO_APPROVE),
+        # The key on both sides, unchanged, beside the same row: not named.
+        ({**ISSUE_1153_BASE, **UNMODELLED_KEY}, {**BYPASS, **UNMODELLED_KEY}, 1, None),
+    ],
+    ids=["head-a-key-only", "head-b-key-beside-a-row", "unchanged-key-beside-a-row"],
+)
+def test_a_changed_key_no_reader_compares_is_named_whatever_the_row_count(
+    tmp_path: Path, base_settings: dict, head_settings: dict, rows: int, detail: str | None
+) -> None:
+    """#1153: a key no reader compares is named beside the file's rows, as it is without them (#1027).
+
+    Through `diff` text and `--json`, `verify`'s host comparison and the PR
+    comment `verify` writes, which is the file the Action posts.
+    """
+
+    repo = _repository(tmp_path, {SETTINGS: base_settings})
+    _write(repo, SETTINGS, head_settings)
+    _commit(repo, "settings")
+
+    text, payload, _comparison, comment = _all_routes(repo, tmp_path)
+
+    assert payload["comparison_status"] == "comparable"
+    assert len(payload["rows"]) == rows
+    status = "compared" if rows else "changed_without_grant_change"
+    assert _items(payload["coverage"]) == [(SETTINGS, status, "both", rows, None, ["claude-code"])]
+    assert payload["coverage"]["items"][0]["detail"] == detail
+    if not rows:
+        # Head A, as `main` printed it before #1153.
+        finding = f"changed, not compared ({detail}), so no row {REDACTED_VALUES}"
+        comment_finding = f"changed, not compared (` {detail} `), so no row {REDACTED_VALUES}"
+        assert _not_compared(SETTINGS, detail) in text.splitlines()
+        assert f"{_not_compared(SETTINGS, detail, markdown=True)}\n" in comment
+    elif detail:
+        finding = f"1 row; changed, not compared ({detail})"
+        comment_finding = f"1 row; changed, not compared (` {detail} `)"
+    else:
+        finding = comment_finding = "1 row"
+    assert _block(text) == [HEADING, f"  {SETTINGS} (claude-code): compared; {finding}"]
+    assert f"- ` {SETTINGS} ` (claude-code): compared; {comment_finding}\n" in comment
+    if rows:
+        # The row itself is unchanged, and no headline claims the change went undescribed.
+        assert "defaultMode: bypassPermissions" in text
+        assert "Changed, not compared:" not in text + comment
+    if detail is None:
+        assert "autoApproveEverything" not in text + comment
+
+
+@pytest.mark.parametrize("side", ["head", "base"])
+def test_a_key_no_reader_compares_is_named_beside_the_rows_of_a_file_one_side_has(
+    tmp_path: Path, side: str
+) -> None:
+    """#1153: an added or deleted settings file's rows do not hide its keys no reader compares."""
+
+    held = {"permissions": {"allow": ["Bash(*)"]}, **UNMODELLED_KEY}
+    repo = _repository(tmp_path, {LOCAL: held} if side == "base" else None)
+    if side == "base":
+        (repo / LOCAL).unlink()
+    else:
+        _write(repo, LOCAL, held)
+    _commit(repo, f"{side} only")
+
+    text, payload, _comparison, comment = _all_routes(repo, tmp_path)
+
+    assert (LOCAL, "compared", side, 1, None, ["claude-code"]) in _items(payload["coverage"])
+    item = next(item for item in payload["coverage"]["items"] if item["source"] == LOCAL)
+    assert item["detail"] == AUTO_APPROVE
+    line = f"{LOCAL} (claude-code): read in {side} only; 1 row; not compared"
+    assert f"  {line} ({AUTO_APPROVE})" in _block(text)
+    assert f"- ` {LOCAL} ` (claude-code): read in {side} only; 1 row; not compared (` {AUTO_APPROVE} `)\n" in comment
+
+
 def test_a_value_only_mcp_server_env_edit_is_not_described_as_no_change(tmp_path: Path) -> None:
     """Review cycle 2: an MCP server's env value is redacted from its grant and artifact."""
 
@@ -1784,6 +1877,12 @@ def test_the_comparison_refuses_coverage_it_did_not_establish(status: str, items
         _item(limit="unreadable"),
         _item(detail="why"),
         _item(status="changed_without_grant_change", rows=1),
+        # Keys no reader compares are named on a changed file only (#1153): a
+        # compared file with no row was proven unchanged or did not change.
+        _item(detail="keys this entry does not compare: x"),
+        _item(detail="keys this entry does not compare: x", side="head"),
+        _item(status="changed_without_grant_change", rows=1, detail="keys this entry does not compare: x"),
+        _item(rows=1, detail="keys this entry does not compare: x", limit="unreadable"),
         _item(status="unchanged_not_proven", rows=1),
         _item(status="unchanged_not_proven", side="head"),
         _item(hosts=[]),
@@ -1793,6 +1892,50 @@ def test_the_comparison_refuses_coverage_it_did_not_establish(status: str, items
 def test_an_item_keeps_its_shape(item: dict) -> None:
     with pytest.raises(ValueError):
         HostComparisonCoverageItem.model_validate(item)
+
+
+@pytest.mark.parametrize("side", ["both", "head", "base"])
+def test_a_file_with_rows_may_name_its_keys_no_reader_compares(side: str) -> None:
+    """#1153: the #1027 detail on a file's rows item; the published v0.21 schema admits it as is."""
+
+    item = _item(rows=1, side=side, detail="keys this entry does not compare: autoApproveEverything")
+
+    assert HostComparisonCoverageItem.model_validate(item).detail == item["detail"]
+    schema = json.loads((ROOT / "docs/verifier-schema.v0.21.json").read_text(encoding="utf-8"))
+    validator = Draft202012Validator(
+        {"$defs": schema["$defs"], "$ref": "#/$defs/HostComparisonCoverageItem"}
+    )
+    assert list(validator.iter_errors({**item, "limit": None, "candidate": None, "scope": None})) == []
+
+
+def test_a_files_rows_beside_its_unmodelled_keys_are_not_capped_away() -> None:
+    """#1153: such an item ranks with the changes no row describes, ahead of the other sources.
+
+    Its rows show, and the keys it names show nowhere else, so it is never
+    counted away behind sources the entries already name (review cycle 5).
+    """
+
+    from agents_shipgate.core.host_comparison import _group_coverage
+
+    named = {
+        "source": "z.json", "hosts": {"claude-code"}, "side": "both", "status": "compared",
+        "rows": 1, "detail": "keys this entry does not compare: autoApproveEverything",
+    }
+    facts = {
+        (f"a{index}.json", "rows", "head", None): {
+            "source": f"a{index}.json", "hosts": {"claude-code"}, "side": "head",
+            "status": "compared", "rows": 1,
+        }
+        for index in range(MAX_COVERAGE_ITEMS)
+    }
+    facts[("z.json", "rows", "both", None)] = named
+
+    coverage = _group_coverage(facts)
+
+    assert coverage.omitted_items == 1
+    assert coverage.items[0].source == "z.json"
+    assert coverage.items[0].detail == named["detail"]
+    assert "z.json" not in [item.source for item in coverage.items[1:]]
 
 
 def test_the_list_cannot_exceed_its_cap() -> None:
@@ -1945,6 +2088,12 @@ def test_the_coverage_order_is_total_and_does_not_depend_on_input_order() -> Non
         # above: only the status tells the two apart.
         {"source": "c.json", "side": "both", "status": "changed_without_rows", "rows": 0},
         {"source": "d.json", "side": "both", "status": "changed_without_rows", "rows": 0},
+        # A file's rows beside keys no reader compares that changed rank with
+        # the changes no row describes (#1153), whatever its name.
+        {
+            "source": "z.json", "side": "both", "status": "compared", "rows": 1,
+            "detail": "keys this entry does not compare: autoApproveEverything",
+        },
         {"source": "e.json", "side": "head", "status": "compared", "rows": 1},
         {"source": "f.json", "side": "both", "status": "unchanged_not_proven", "rows": 0},
         {"source": "g.json", "side": "both", "status": "compared", "rows": 2},
