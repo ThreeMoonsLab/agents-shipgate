@@ -13,8 +13,10 @@ catches other exceptions too.
 The source walk below enforces that with an empty allowlist. A handler is
 checked when it names ``ValidationError`` (alone or in a tuple), or catches one
 by subclass (``ValueError``, ``Exception``) around code that can raise one: a
-``model_validate*`` call, a ``Model(**payload)`` construction, or a call to a
-function in this package that does either without catching it, followed
+``model_validate*`` call, a ``Model(**payload)`` construction, a call with
+arguments to a class this package derives from a Pydantic model
+(``ToolParameter(description=…)`` validates what it is given), or a call to a
+function in this package that does any of these without catching it, followed
 through any depth of such functions. In a checked handler the exception, or a
 plain alias of it, must not reach an f-string, ``%``, ``str``/``repr``/
 ``format``, ``.json()``, or any call; nor may an unfiltered ``.errors()``, one
@@ -94,6 +96,8 @@ class _Index:
     modules: dict[str, _Module]
     functions: dict[tuple[str, str], ast.FunctionDef | ast.AsyncFunctionDef]
     raising: set[tuple[str, str]]
+    #: Class names derived from a Pydantic model, by base-class name.
+    models: frozenset[str] = frozenset()
 
 
 def _statements(statements: list[ast.stmt]):
@@ -153,12 +157,33 @@ def _callee_name(call: ast.Call) -> str:
     return func.id if isinstance(func, ast.Name) else ""
 
 
-def _is_validation(call: ast.Call) -> bool:
+def _is_validation(call: ast.Call, models: frozenset[str]) -> bool:
     name = _callee_name(call)
     if name in _VALIDATION_CALLS:
         return True
+    if name in models and (call.args or call.keywords):
+        return True  # `Model(field=value)` validates the value it is given
     # `Model(**payload)` validates exactly as `Model.model_validate(payload)`.
     return name[:1].isupper() and any(keyword.arg is None for keyword in call.keywords)
+
+
+def _model_classes(modules: dict[str, _Module]) -> frozenset[str]:
+    """Every class name derived from ``BaseModel``/``RootModel``, through any
+    depth of base classes; ``RootModel[list[X]]`` is read as ``RootModel``."""
+
+    bases: dict[str, set[str]] = {}
+    for module in modules.values():
+        for node in ast.walk(module.tree):
+            if isinstance(node, ast.ClassDef):
+                bases.setdefault(node.name, set()).update(
+                    name
+                    for base in node.bases
+                    for name in _type_names(base.value if isinstance(base, ast.Subscript) else base)
+                )
+    models = {"BaseModel", "RootModel"}
+    while found := {name for name, parents in bases.items() if parents & models} - models:
+        models |= found
+    return frozenset(models)
 
 
 def _resolve(index: _Index, module: str, call: ast.Call) -> tuple[str, str] | None:
@@ -227,7 +252,7 @@ def _build_index(sources: dict[str, tuple[bool, str]]) -> _Index:
     functions = {
         key: node for module in modules.values() for key, node in _function_table(module).items()
     }
-    index = _Index(modules, functions, set())
+    index = _Index(modules, functions, set(), _model_classes(modules))
     # Read each function once: does it validate, and whom does it call,
     # outside a try that catches the error? Then spread "can raise" from
     # the validators to their callers.
@@ -235,7 +260,7 @@ def _build_index(sources: dict[str, tuple[bool, str]]) -> _Index:
     pending: list[tuple[str, str]] = []
     for key, node in functions.items():
         for call in _escaping_calls(node.body):
-            if _is_validation(call):
+            if _is_validation(call, index.models):
                 pending.append(key)
             elif (target := _resolve(index, key[0], call)) is not None:
                 callers.setdefault(target, set()).add(key)
@@ -469,7 +494,7 @@ def _reaches_validation(index: _Index, module: str, statements: list[ast.stmt]) 
     for statement in statements:
         for node in ast.walk(statement):
             if isinstance(node, ast.Call) and (
-                _is_validation(node) or _resolve(index, module, node) in index.raising
+                _is_validation(node, index.models) or _resolve(index, module, node) in index.raising
             ):
                 return True
     return False
@@ -556,6 +581,17 @@ _PRELUDE = "from pydantic import ValidationError\n"
         ("from helpers import load\ntry:\n load(d)\nexcept ValueError as e:\n raise E(f'{e}')\n", [4]),
         ("import helpers\ntry:\n helpers.load(d)\nexcept Exception as e:\n raise E(str(e))\n", [4]),
         ("from helpers import load_quietly\ntry:\n load_quietly(d)\nexcept ValueError as e:\n raise E(str(e))\n", []),
+        # Constructing a model with arguments validates them, through any
+        # depth of base classes and in a callee; a plain class does not.
+        ("class P(BaseModel):\n a: str\ntry:\n P(a=d)\nexcept Exception as e:\n raise E(f'{e}')\n", [5]),
+        (
+            "class P(BaseModel):\n a: str\nclass Q(P):\n pass\n"
+            "def build(d):\n return [Q(d)]\n"
+            "try:\n build(d)\nexcept ValueError as e:\n raise E(str(e))\n",
+            [9],
+        ),
+        ("class R(RootModel[list[str]]):\n pass\ntry:\n R(d)\nexcept ValueError as e:\n raise E(f'{e}')\n", [5]),
+        ("class D:\n a: str\ntry:\n D(a=d)\nexcept ValueError as e:\n raise E(f'{e}')\n", []),
         # A helper the exception is handed to is read the same way.
         (
             "def say(error):\n return 'bad: ' + str(error)\n"
@@ -731,6 +767,52 @@ def _control_pointer(tmp_path: Path) -> None:
     _load_pointer(tmp_path, path)
 
 
+#: A tool source whose one parameter carries a description no tool model
+#: accepts. Building the tool raises a ValidationError from inside the adapter,
+#: not from a ``model_validate`` call.
+_BAD_PARAMETER_SCHEMA = {
+    "type": "object",
+    "properties": {"amount": {"type": "number", "description": [CANARY, 2]}},
+}
+
+
+def _openapi_operation(tmp_path: Path) -> None:
+    from agents_shipgate.inputs.openapi import load_openapi_tools
+    from agents_shipgate.schemas.manifest import ToolSourceConfig
+
+    (tmp_path / "openapi.json").write_text(
+        json.dumps(
+            {
+                "openapi": "3.0.0",
+                "info": {"title": "t", "version": "1"},
+                "paths": {
+                    "/refund": {
+                        "post": {
+                            "operationId": "refund",
+                            "requestBody": {
+                                "content": {
+                                    "application/json": {"schema": _BAD_PARAMETER_SCHEMA}
+                                }
+                            },
+                            "responses": {"200": {"description": "ok"}},
+                        }
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    load_openapi_tools(ToolSourceConfig(id="api", type="openapi", path="openapi.json"), tmp_path)
+
+
+def _write_mcp_tools(directory: Path) -> str:
+    (directory / "mcp-tools.json").write_text(
+        json.dumps({"tools": [{"name": "refund", "inputSchema": _BAD_PARAMETER_SCHEMA}]}),
+        encoding="utf-8",
+    )
+    return "mcp-tools.json"
+
+
 @pytest.mark.parametrize(
     "boundary",
     [
@@ -744,6 +826,7 @@ def _control_pointer(tmp_path: Path) -> None:
         _diff_baseline,
         _next_action,
         _control_pointer,
+        _openapi_operation,
     ],
     ids=lambda boundary: boundary.__name__.lstrip("_"),
 )
@@ -800,6 +883,18 @@ def test_agent_handoff_reports_an_invalid_verifier_by_field(tmp_path: Path) -> N
     assert json.loads(line)["exit_code"] == 3
 
 
+def test_detect_describes_a_tool_source_it_excludes_by_field(tmp_path: Path) -> None:
+    """``detect`` and ``init`` say why a candidate tool source was excluded.
+    A ValidationError from building its tools is described like any other."""
+
+    _write_mcp_tools(tmp_path)
+    result = CliRunner().invoke(app, ["detect", "--workspace", str(tmp_path), "--json"])
+    assert result.exit_code == 0, result.output
+    assert "- description: Input should be a valid string" in result.stdout
+    for text in (*PYDANTIC_TEXT, CANARY):
+        assert text not in result.output, result.output
+
+
 def _mcp_handoff(tmp_path: Path) -> None:
     from agents_shipgate.mcp_server.server import shipgate_handoff
 
@@ -816,8 +911,31 @@ def _mcp_preflight(tmp_path: Path) -> None:
     shipgate_preflight(workspace=str(tmp_path), capability_request={"unexpected": CANARY})
 
 
-@pytest.mark.parametrize("tool", [_mcp_handoff, _mcp_preflight], ids=["handoff", "preflight"])
-def test_an_mcp_tool_reports_invalid_input_by_field(tmp_path: Path, tool) -> None:
+def _mcp_capabilities(tmp_path: Path) -> None:
+    from agents_shipgate.mcp_server.server import shipgate_capabilities
+
+    tools = _write_mcp_tools(tmp_path)
+    (tmp_path / "shipgate.yaml").write_text(
+        'version: "0.1"\n'
+        "project:\n  name: demo\n"
+        "agent:\n  name: demo\n  declared_purpose: [refund customers]\n"
+        "environment:\n  target: production_like\n"
+        f"tool_sources:\n  - id: tools\n    type: mcp\n    path: {tools}\n",
+        encoding="utf-8",
+    )
+    shipgate_capabilities(config=str(tmp_path / "shipgate.yaml"))
+
+
+@pytest.mark.parametrize(
+    ("tool", "field"),
+    [
+        (_mcp_handoff, "- unexpected: Extra inputs are not permitted"),
+        (_mcp_preflight, "- unexpected: Extra inputs are not permitted"),
+        (_mcp_capabilities, "- description: Input should be a valid string"),
+    ],
+    ids=["handoff", "preflight", "capabilities"],
+)
+def test_an_mcp_tool_reports_invalid_input_by_field(tmp_path: Path, tool, field: str) -> None:
     """The SDK hands a tool's exception text to the client as the error."""
 
     from pydantic import ValidationError
@@ -827,7 +945,7 @@ def test_an_mcp_tool_reports_invalid_input_by_field(tmp_path: Path, tool) -> Non
     assert not isinstance(caught.value, ValidationError)
     assert isinstance(caught.value.__cause__, ValidationError), caught.value
     message = str(caught.value)
-    assert "- unexpected: Extra inputs are not permitted" in message
+    assert field in message
     for text in (*PYDANTIC_TEXT, CANARY):
         assert text not in message, message
 

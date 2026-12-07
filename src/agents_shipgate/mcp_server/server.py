@@ -182,11 +182,17 @@ def shipgate_capabilities(
         )
         return json.loads(render_capability_lock_diff_json(diff))
 
-    lock = build_capability_lock_from_config(
-        config=Path(config),
-        no_plugins=no_plugins,
-        verbose=verbose,
-    )
+    try:
+        lock = build_capability_lock_from_config(
+            config=Path(config),
+            no_plugins=no_plugins,
+            verbose=verbose,
+        )
+    except ValidationError as exc:
+        # A tool source whose declarations a tool model rejects reaches here
+        # unformatted, and the SDK returns the exception's text to the client
+        # (#1040). The CLI's root seam describes the same error this way.
+        raise ValueError(format_validation_error(exc, label="Invalid input")) from exc
     return json.loads(render_capability_lock_json(lock))
 
 

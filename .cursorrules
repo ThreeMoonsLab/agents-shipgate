@@ -23,7 +23,7 @@ writes `shipgate.yaml` and `init --ci` writes `.github/workflows/agents-shipgate
 For a no-install relevance check, use the zero-install detector:
 
 ```bash
-curl -sSL https://raw.githubusercontent.com/ThreeMoonsLab/agents-shipgate/main/tools/shipgate-detect.py \
+curl -sSL https://raw.githubusercontent.com/ThreeMoonsLab/agents-shipgate/v1.3.0/tools/shipgate-detect.py \
   | python3 - --workspace . --json
 ```
 
@@ -94,9 +94,13 @@ scanner telemetry by default. Plugins are opt-in behind
 
 ## Exit codes
 
-- `0` pass
-- `2` config error
+- `0` success
+- `2` configuration or usage error
 - `3` input parse error
 - `4` other error
+- `5` write refused
 - `6` baseline integrity failure
-- `20` strict gate failure
+- `20` gate failure
+
+Exit `0` is not merge permission. The full rule for each code is in
+[STABILITY.md § Exit codes](STABILITY.md#exit-codes).

@@ -372,7 +372,7 @@ Not sure it applies at all? The stdlib-only detector answers in one fetch, with
 no install:
 
 ```bash
-curl -sSL https://raw.githubusercontent.com/ThreeMoonsLab/agents-shipgate/main/tools/shipgate-detect.py \
+curl -sSL https://raw.githubusercontent.com/ThreeMoonsLab/agents-shipgate/v1.3.0/tools/shipgate-detect.py \
   | python3 - --workspace . --json
 ```
 
@@ -501,8 +501,8 @@ Agents Shipgate is a static, manifest-first scanner. It is intentionally narrow:
 See [Trust model](docs/trust-model.md) and [Security policy](SECURITY.md) for
 the default local-only guarantees and the disclosure process.
 
-For support channels, the proposed 1.x maintenance policy and the release duties
-still requiring owner confirmation, see [Maintenance and support](MAINTAINERS.md).
+For support channels, the 1.x support policy and the release duties still
+requiring owner confirmation, see [Maintenance and support](MAINTAINERS.md).
 
 ## Pricing and open-source stance
 

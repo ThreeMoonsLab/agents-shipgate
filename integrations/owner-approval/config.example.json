@@ -1,0 +1,28 @@
+{
+  "policy": {
+    "schema_version": "shipgate.owner_policy/v1",
+    "repository": "example/project",
+    "repository_id": 10,
+    "owner_id": 20,
+    "owner_login": "owner",
+    "mode": "owner_authorization",
+    "allow_author_owner": true,
+    "base_ref": "main",
+    "merge_method": "squash",
+    "required_checks": [{"name": "test", "app_id": 30}],
+    "approval_ttl_seconds": 900,
+    "challenge_ttl_seconds": 180,
+    "origin": "https://approve.example.com",
+    "rp_id": "approve.example.com",
+    "engine_id": "0000000000000000000000000000000000000000000000000000000000000000"
+  },
+  "data_directory": "/var/lib/shipgate-owner",
+  "engine_python": "/opt/shipgate-engine/bin/python",
+  "git": "/usr/bin/git",
+  "github_app_id": 1,
+  "installation_id": 2,
+  "github_app_key_file": "/etc/shipgate-owner/github-app.pem",
+  "signing_key_file": "/etc/shipgate-owner/decision-signing.pem",
+  "agent_token_file": "/etc/shipgate-owner/agent-token",
+  "enrollment_secret_file": "/etc/shipgate-owner/enrollment-secret"
+}
