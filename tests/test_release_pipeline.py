@@ -35,6 +35,7 @@ from typing import Any
 import pytest
 import yaml
 
+from agents_shipgate.core.manifest_protection import manifest_protection
 from scripts import release_publication
 from scripts._release_support import ReleaseError
 from scripts.audit_dependency_locks import SUBJECTS as AUDIT_SUBJECTS
@@ -2260,6 +2261,106 @@ def test_trust_roots_are_committed_and_fail_closed_while_unset() -> None:
     # something permissive.
     assert '= "CHANGE_ME"' in commands
     assert "configure the qualification trust root before releasing" in commands
+
+
+def _with_imported_script_modules(scripts: set[str]) -> set[str]:
+    """``scripts`` and every ``scripts/`` module they import, transitively.
+
+    An owned script that imports an unowned module is owned one edit deep, so
+    the ``from scripts.<module> import`` closure is owned too. A module named
+    but absent is kept, so the caller's existence check reports it.
+    """
+
+    closure = set(scripts)
+    pending = sorted(script for script in closure if (REPO_ROOT / script).is_file())
+    while pending:
+        source = (REPO_ROOT / pending.pop()).read_text(encoding="utf-8")
+        for module in re.findall(r"^\s*from scripts\.([A-Za-z0-9_]+) import\b", source, re.MULTILINE):
+            imported = f"scripts/{module}.py"
+            if imported not in closure:
+                closure.add(imported)
+                if (REPO_ROOT / imported).is_file():
+                    pending.append(imported)
+    return closure
+
+
+def _release_trust_root_paths() -> list[str]:
+    """Every path `.github/CODEOWNERS` must own, as repository-relative paths.
+
+    The scripts and manifests are read out of the files that run them, so a
+    script a release workflow or an action starts running, a script module one
+    of those imports, or a manifest a required Shipgate check starts reading,
+    is enumerated without editing this list. Every `release*.yml` is read, not
+    only `release.yml`: the release runs `release-verify.yml` and
+    `release-advisory-verify.yml` as reusable workflows, and their scripts gate
+    the same tag.
+    """
+
+    paths = {
+        "action.yml",
+        ".pre-commit-hooks.yaml",
+        ".github/release-trust-roots.json",
+        ".github/release-channels.json",
+        ".github/dependabot.yml",
+        "pyproject.toml",
+        "hatch_build.py",
+        "SECURITY.md",
+        ".github/CODEOWNERS",
+    }
+    for directory in (".github/workflows", ".github/actions", "constraints"):
+        paths.update(
+            path.relative_to(REPO_ROOT).as_posix()
+            for path in (REPO_ROOT / directory).rglob("*")
+            if path.is_file()
+        )
+    runners = [
+        *sorted(WORKFLOWS.glob("release*.yml")),
+        REPO_ROOT / "action.yml",
+        *(REPO_ROOT / ".github/actions").rglob("action.yml"),
+    ]
+    scripts: set[str] = set()
+    for runner in runners:
+        scripts.update(re.findall(r"\bscripts/[A-Za-z0-9_]+\.py\b", runner.read_text(encoding="utf-8")))
+    paths.update(_with_imported_script_modules(scripts))
+    for workflow in ("agents-shipgate.yml", "agents-shipgate-self.yml"):
+        for job in _load_workflow(workflow)["jobs"].values():
+            for step in job.get("steps") or []:
+                if step.get("uses") == "./":
+                    paths.add(step["with"]["config"])
+    return sorted(paths)
+
+
+def test_codeowners_owns_every_release_trust_root() -> None:
+    """`.github/CODEOWNERS` names an owner for each trust root and for itself.
+
+    Read with the engine's own CODEOWNERS reader, so the last matching rule
+    decides and a rule with no valid owner removes ownership, as on GitHub.
+    The file records ownership; it gates nothing until the main ruleset
+    requires code-owner review (#573), and the runbook says so (#1156).
+    """
+
+    paths = _release_trust_root_paths()
+    # The enumeration itself must reach the scripts it exists to find: one
+    # `release.yml` runs itself, one an action runs, one the release reaches
+    # only through its reusable verification workflows, and one a release
+    # verifier only imports.
+    assert {
+        "scripts/release_publication.py",
+        "scripts/install_action_engine.py",
+        "scripts/generate_schemas.py",
+        "scripts/run_safety_qualification.py",
+    } <= set(paths)
+    assert {"shipgate.yaml", "shipgate-self.yaml"} <= set(paths)
+    # A rule for a path that no longer exists owns nothing; a renamed trust
+    # root must fail here rather than leave its new name unowned.
+    missing = [path for path in paths if not (REPO_ROOT / path).is_file()]
+    assert not missing, f"Trust-root paths that do not exist: {missing}"
+
+    unowned = [path for path in paths if not manifest_protection(REPO_ROOT / path).covered]
+    assert not unowned, f"Add a .github/CODEOWNERS rule for: {unowned}"
+
+    runbook = (REPO_ROOT / "docs/release-runbook.md").read_text(encoding="utf-8")
+    assert "### Repository security controls" in runbook
 
 
 # --------------------------------------------------------------------------

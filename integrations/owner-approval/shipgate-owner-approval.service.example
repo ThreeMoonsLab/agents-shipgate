@@ -1,0 +1,20 @@
+[Unit]
+Description=Agents Shipgate owner approval
+After=network-online.target
+
+[Service]
+User=shipgate-owner
+Group=shipgate-owner
+StateDirectory=shipgate-owner
+StateDirectoryMode=0700
+ExecStart=/opt/shipgate-owner/bin/shipgate-owner-approval --config /etc/shipgate-owner/config.json
+Restart=on-failure
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/shipgate-owner
+
+[Install]
+WantedBy=multi-user.target
