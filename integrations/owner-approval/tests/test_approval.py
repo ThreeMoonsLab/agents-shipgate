@@ -749,6 +749,7 @@ def test_bad_credential_on_a_valid_challenge_spends_no_github_request(service, a
     forged = auth.answer(options["options"])
     forged["response"]["signature"] = encode(b"wrong")
     for credential, reason in (({"id": "x"}, "unknown_credential"), ({"id": {}}, "unknown_credential"),
+                               ({"id": "\ud800"}, "unknown_credential"),
                                ({}, "unknown_credential"), (forged, "passkey_authentication_failed")):
         with pytest.raises(Refused, match=reason):
             service.decide(options["challenge_id"], credential)
@@ -828,3 +829,18 @@ def test_execution_after_approval_waits_for_work_in_progress(service):
     client.post(f"/agent/requests/{identifier}/execute", headers={"Authorization": "Bearer agent-token"},
                 json={})
     assert waits == [True, False]
+
+
+def test_revocation_survives_a_policy_change(service):
+    auth = enrolled(service)
+    identifier = prepared(service)
+    approve(service, auth, identifier)
+    original = service.policy
+    service.policy = original.model_copy(update={"approval_ttl_seconds": 600})
+    with pytest.raises(Refused, match="policy_changed"):
+        service.options(identifier, "approve")
+    options = service.options(identifier, "revoke")
+    assert service.decide(options["challenge_id"], auth.answer(options["options"]))["state"] == "revoked"
+    service.policy = original                   # restoring the policy revives nothing
+    with pytest.raises(Refused, match="approval_required"):
+        service.execute(identifier)

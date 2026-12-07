@@ -10,6 +10,7 @@ import base64
 import hashlib
 import hmac
 import json
+import re
 import secrets
 import threading
 import time
@@ -137,7 +138,10 @@ class Service:
                     raise Refused("request_or_credential_missing")
                 if row["state"] not in {"pending", "approved"}:
                     raise Refused("request_no_longer_actionable")
-                if json.loads(row["scope"])["policy_id"] != digest(self.policy):
+                # A revocation only removes authority. A changed policy must not keep
+                # alive a grant that restoring the policy would make usable again.
+                if (action != "revoke"
+                        and json.loads(row["scope"])["policy_id"] != digest(self.policy)):
                     raise Refused("policy_changed")
                 options = generate_authentication_options(
                     rp_id=self.policy.rp_id, challenge=challenge,
@@ -199,8 +203,8 @@ class Service:
         if not row or row["state"] not in {"pending", "approved"}:
             raise Refused("request_no_longer_actionable")
         identifier = credential.get("id")
-        stored = isinstance(identifier, str) and db.execute(
-            "SELECT * FROM credentials WHERE id=?", (identifier,)).fetchone()
+        stored = (isinstance(identifier, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,1024}", identifier)
+                  and db.execute("SELECT * FROM credentials WHERE id=?", (identifier,)).fetchone())
         if not stored:
             raise Refused("unknown_credential")
         try:
@@ -243,9 +247,9 @@ class Service:
         row, stored, verified = proof
         request_id = row["id"]
         scope = Scope.model_validate_json(row["scope"])
-        if scope.policy_id != digest(self.policy):
-            raise Refused("policy_changed")
         action = "approved" if challenge["action"] == "approve" else "revoked"
+        if action == "approved" and scope.policy_id != digest(self.policy):
+            raise Refused("policy_changed")
         statement = Decision(issuer=self.issuer, subject=self.policy.owner_id,
                              request_id=request_id, scope=scope, outcome=action,
                              credential_id_sha256=hashlib.sha256(verified.credential_id).hexdigest(),
