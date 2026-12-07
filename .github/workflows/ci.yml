@@ -541,6 +541,14 @@ jobs:
           "${RUNNER_TEMP}/tools/bin/python" -m pip install --require-hashes --requirement constraints/release-publish.txt
           "${RUNNER_TEMP}/tools/bin/python" -m pip install --require-hashes --requirement constraints/build-backend.txt
 
+      - name: The publication toolchain's attestation signer loads
+        # The release's `publish` job is the only other place
+        # `pypi-attestations` runs, and only after a tag is pushed. `sign --help`
+        # imports the CLI, and through it sigstore, so a lock that pairs them
+        # badly fails here, on the pull request, rather than on the tag (#573).
+        # It signs nothing and needs no token.
+        run: '"${RUNNER_TEMP}/tools/bin/pypi-attestations" sign --help'
+
       - name: pip installs this version beside the pins agent projects carry
         run: '"${RUNNER_TEMP}/tools/bin/python" scripts/dependency_floors.py coinstall'
 

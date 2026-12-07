@@ -16,10 +16,16 @@ verifiable rather than merely automated:
 
 from __future__ import annotations
 
+import base64
+import email.message
 import hashlib
+import io
 import itertools
 import json
 import re
+import urllib.error
+import urllib.request
+import urllib.response
 import zipfile
 from pathlib import Path
 from typing import Any
@@ -27,6 +33,7 @@ from typing import Any
 import pytest
 import yaml
 
+from scripts import release_publication
 from scripts._release_support import ReleaseError
 from scripts.release_cadence import (
     INTERVAL_DAYS,
@@ -44,7 +51,9 @@ from scripts.release_notes import (
 )
 from scripts.release_publication import (
     build_manifest,
+    check_provenance,
     pypi_state,
+    require_provenance,
     require_published,
     verify_manifest,
 )
@@ -496,11 +505,14 @@ def test_the_pipeline_separates_verification_staging_publication_and_finalisatio
         "stage",
         "publish",
         "finalize",
+        "provenance",
     ]
     assert release["jobs"]["verify"]["uses"] == "./.github/workflows/release-verify.yml"
     assert release["jobs"]["stage"]["needs"] == "candidate"
     assert release["jobs"]["publish"]["needs"] == ["candidate", "stage"]
     assert release["jobs"]["finalize"]["needs"] == ["candidate", "stage", "publish"]
+    # Beside finalisation, never in front of it (#573).
+    assert release["jobs"]["provenance"]["needs"] == ["candidate", "stage", "publish"]
 
 
 def test_write_and_oidc_authority_are_never_held_together() -> None:
@@ -627,8 +639,9 @@ def test_index_state_is_reclassified_inside_the_publish_attempt() -> None:
 
 def test_only_finalisation_waits_for_the_index_to_list_the_upload() -> None:
     """PyPI lists an upload only after a lag, which failed `finalize` on every
-    release from 1.0.0 to 1.3.0. `finalize` waits it out; neither job that
-    decides whether to upload waits."""
+    release from 1.0.0 to 1.3.0. `finalize` waits it out, and so does the
+    provenance read after the upload (#573); neither job that decides whether
+    to upload waits."""
 
     release = _load_workflow("release.yml")
     finalize = release["jobs"]["finalize"]
@@ -652,7 +665,9 @@ def test_only_finalisation_waits_for_the_index_to_list_the_upload() -> None:
     assert "sleep" not in publish
     assert "--retry" not in publish
     text = (WORKFLOWS / "release.yml").read_text(encoding="utf-8")
-    assert text.count("--absent-retry-seconds") == 1
+    assert text.count("--absent-retry-seconds") == 2
+    assert _job_commands(finalize).count("--absent-retry-seconds") == 1
+    assert _job_commands(release["jobs"]["provenance"]).count("--absent-retry-seconds") == 1
 
 
 def test_release_assets_are_uploaded_from_an_explicit_allowlist() -> None:
@@ -1058,6 +1073,832 @@ def test_staging_never_waits_and_the_wait_needs_a_required_publication(
         assert refused.value.code == 2, flags
     assert reads == [0]
     assert clock.sleeps == []
+
+
+# --------------------------------------------------------------------------
+# #573 — the PyPI upload carries PEP 740 provenance, and the run proves it
+# --------------------------------------------------------------------------
+
+
+PROVENANCE_DIGEST = hashlib.sha256(b"the verified wheel").hexdigest()
+PROVENANCE_REPOSITORY = "ThreeMoonsLab/agents-shipgate"
+PROVENANCE_URL = f"https://pypi.org/integrity/agents-shipgate/9.9.9/{WHEEL_FILENAME}/provenance"
+PUBLISH_V1 = "https://docs.pypi.org/attestations/publish/v1"
+
+
+def _statement(
+    *,
+    subjects: list[dict[str, Any]] | None = None,
+    predicate_type: str = PUBLISH_V1,
+) -> str:
+    """An attestation's in-toto statement, base64-encoded as PyPI serves it."""
+
+    statement = {
+        "_type": "https://in-toto.io/Statement/v1",
+        "subject": subjects
+        if subjects is not None
+        else [{"name": WHEEL_FILENAME, "digest": {"sha256": PROVENANCE_DIGEST}}],
+        "predicateType": predicate_type,
+        "predicate": None,
+    }
+    return base64.b64encode(json.dumps(statement).encode("utf-8")).decode("ascii")
+
+
+def _attestation(statement: str | None = None) -> dict[str, Any]:
+    return {
+        "version": 1,
+        "verification_material": {"certificate": "Y2VydA==", "transparency_entries": []},
+        "envelope": {"statement": statement or _statement(), "signature": "c2lnbmF0dXJl"},
+    }
+
+
+def _publisher(**overrides: Any) -> dict[str, Any]:
+    publisher: dict[str, Any] = {
+        "kind": "GitHub",
+        "repository": PROVENANCE_REPOSITORY,
+        "workflow": "release.yml",
+        "environment": "pypi",
+        "claims": None,
+    }
+    publisher.update(overrides)
+    return publisher
+
+
+def _provenance(
+    *, publisher: dict[str, Any] | None = None, attestations: list[Any] | None = None
+) -> dict[str, Any]:
+    """The Integrity API's answer for a file this workflow published."""
+
+    return {
+        "version": 1,
+        "attestation_bundles": [
+            {
+                "publisher": publisher if publisher is not None else _publisher(),
+                "attestations": attestations if attestations is not None else [_attestation()],
+            }
+        ],
+    }
+
+
+def _check(provenance: dict[str, Any], **overrides: Any) -> dict[str, Any]:
+    arguments: dict[str, Any] = {
+        "wheel_filename": WHEEL_FILENAME,
+        "wheel_sha256": PROVENANCE_DIGEST,
+        "repository": PROVENANCE_REPOSITORY,
+        "workflow": "release.yml",
+        "environment": "pypi",
+    }
+    arguments.update(overrides)
+    return check_provenance(provenance, **arguments)
+
+
+class _Served:
+    """One answer from the fake index: a status, a body, headers, and the URL
+    the response says it came from (the requested one unless given)."""
+
+    def __init__(
+        self,
+        status: int = 200,
+        body: Any = b"",
+        *,
+        location: str | None = None,
+        url: str | None = None,
+    ) -> None:
+        self.status = status
+        self.body = body if isinstance(body, bytes) else json.dumps(body).encode("utf-8")
+        self.location = location
+        self.url = url
+
+    def response(self, request: urllib.request.Request) -> urllib.response.addinfourl:
+        headers = email.message.Message()
+        if self.location is not None:
+            headers["Location"] = self.location
+        response = urllib.response.addinfourl(
+            io.BytesIO(self.body), headers, self.url or request.full_url, self.status
+        )
+        response.msg = "served"  # read by urllib's error processor
+        return response
+
+
+def _as_served(answer: Any) -> _Served:
+    if isinstance(answer, _Served):
+        return answer
+    if isinstance(answer, int):
+        return _Served(answer)
+    return _Served(200, answer)
+
+
+def _install_index(
+    monkeypatch: pytest.MonkeyPatch,
+    answer: Any,
+    *,
+    plain_http: Any = None,
+) -> tuple[list[urllib.request.Request], list[urllib.request.Request]]:
+    """Serve reads through the module's real redirect-refusing opener.
+
+    `answer(request)` gives each https answer: an `int` status, a `_Served`,
+    an exception to raise, or a body (`bytes` raw, anything else as JSON). A
+    plain-http request is answered by `plain_http` and recorded, so a test can
+    prove a redirect was never followed. Nothing reaches the network.
+    """
+
+    https_requests: list[urllib.request.Request] = []
+    http_requests: list[urllib.request.Request] = []
+
+    class _HTTPS(urllib.request.HTTPSHandler):
+        def https_open(self, req: urllib.request.Request) -> Any:
+            https_requests.append(req)
+            served = answer(req)
+            if isinstance(served, BaseException):
+                raise served
+            return _as_served(served).response(req)
+
+    class _HTTP(urllib.request.HTTPHandler):
+        def http_open(self, req: urllib.request.Request) -> Any:
+            http_requests.append(req)
+            return _as_served(plain_http if plain_http is not None else 404).response(req)
+
+    opener = urllib.request.build_opener(release_publication._RefuseRedirects, _HTTPS, _HTTP)
+    monkeypatch.setattr(release_publication, "_OPENER", opener)
+    return https_requests, http_requests
+
+
+def _serve_integrity(
+    monkeypatch: pytest.MonkeyPatch, answers: list[Any], *, plain_http: Any = None
+) -> tuple[_Clock, list[float], list[urllib.request.Request]]:
+    """Answer each Integrity API read with the next answer, repeating the last,
+    on a fake clock."""
+
+    clock = _Clock()
+    reads: list[float] = []
+
+    def _answer(_request: urllib.request.Request) -> Any:
+        reads.append(clock.now)
+        return answers[min(len(reads), len(answers)) - 1]
+
+    requests, _ = _install_index(monkeypatch, _answer, plain_http=plain_http)
+    monkeypatch.setattr(release_publication, "_monotonic", clock.monotonic)
+    monkeypatch.setattr(release_publication, "_sleep", clock.sleep)
+    return clock, reads, requests
+
+
+def _require(**overrides: Any) -> dict[str, Any]:
+    arguments: dict[str, Any] = {
+        "wheel_filename": WHEEL_FILENAME,
+        "wheel_sha256": PROVENANCE_DIGEST,
+        "repository": PROVENANCE_REPOSITORY,
+        "workflow": "release.yml",
+        "environment": "pypi",
+        "absent_retry_seconds": 300,
+    }
+    arguments.update(overrides)
+    return require_provenance(**arguments)
+
+
+def test_provenance_from_this_workflow_passes_on_its_first_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    clock, reads, requests = _serve_integrity(monkeypatch, [_provenance()])
+
+    result = _require()
+
+    assert result["publish_attestations"] == 1
+    assert result["bundles"] == 1
+    assert result["environment"] == "pypi"
+    assert result["url"] == PROVENANCE_URL
+    assert reads == [0]
+    assert clock.sleeps == []
+    # The normalized project, the version and the exact filename, asking for
+    # the Integrity API's own media type.
+    assert requests[0].full_url == PROVENANCE_URL
+    assert requests[0].get_header("Accept") == "application/vnd.pypi.integrity.v1+json"
+
+
+def test_a_404_is_waited_out_as_finalisation_waits_out_the_index(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """PyPI's JSON index lagged every upload from 1.0.0 to 1.3.0 (#1132); the
+    integrity endpoint answers 404 until it serves the provenance, so the same
+    bounded wait applies."""
+
+    clock, reads, _ = _serve_integrity(monkeypatch, [404, 404, _provenance()])
+
+    assert _require()["publish_attestations"] == 1
+    assert reads == [0, 10, 30]
+    assert clock.sleeps == [10, 20]
+
+
+def test_provenance_still_absent_after_the_bound_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    clock, reads, _ = _serve_integrity(monkeypatch, [404])
+
+    with pytest.raises(ReleaseError, match="still serves no provenance .* after 300 s"):
+        _require()
+
+    # The schedule `require_published` keeps, to the second.
+    assert reads == [0, 10, 30, 70, 130, 190, 250, 300]
+    assert clock.sleeps == [10, 20, 40, 60, 60, 60, 50]
+
+
+def test_with_no_wait_a_404_fails_on_its_one_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    clock, reads, _ = _serve_integrity(monkeypatch, [404])
+
+    with pytest.raises(ReleaseError, match="still serves no provenance"):
+        _require(absent_retry_seconds=0)
+
+    assert reads == [0]
+    assert clock.sleeps == []
+
+
+@pytest.mark.parametrize(
+    ("answer", "message"),
+    [
+        pytest.param(403, "HTTP 403", id="attestations-disabled"),
+        pytest.param(406, "HTTP 406", id="not-acceptable"),
+        pytest.param(500, "HTTP 500", id="server-error"),
+        pytest.param(503, "HTTP 503", id="unavailable"),
+        pytest.param(urllib.error.URLError("unreachable"), "Unable to query", id="unreachable"),
+        pytest.param(TimeoutError("timed out"), "Unable to query", id="timed-out"),
+        pytest.param(b"<html>", "Unable to query", id="not-json"),
+        pytest.param(b"\xff\xfe", "Unable to query", id="not-utf-8"),
+        pytest.param(b"[]", "Malformed provenance response", id="not-an-object"),
+        pytest.param(
+            _provenance(publisher=_publisher(repository="someone/agents-shipgate")),
+            "names repository",
+            id="another-publisher",
+        ),
+    ],
+)
+@pytest.mark.parametrize("absent_reads", [0, 2], ids=["on-the-first-read", "after-a-404"])
+def test_only_a_404_is_waited_out(
+    monkeypatch: pytest.MonkeyPatch, answer: Any, message: str, absent_reads: int
+) -> None:
+    """Anything but a 404 is final on the read that sees it, even though the
+    next read would serve good provenance: lag does not explain it."""
+
+    clock, reads, _ = _serve_integrity(
+        monkeypatch, [*[404] * absent_reads, answer, _provenance()]
+    )
+
+    with pytest.raises(ReleaseError, match=message):
+        _require()
+
+    assert len(reads) == absent_reads + 1
+    assert len(clock.sleeps) == absent_reads
+
+
+@pytest.mark.parametrize("status", [301, 302, 303, 307, 308])
+@pytest.mark.parametrize(
+    "location",
+    [
+        pytest.param(
+            "http://pypi.org/integrity/agents-shipgate/9.9.9/x/provenance", id="down-to-plain-http"
+        ),
+        pytest.param("https://elsewhere.example/provenance", id="to-another-https-host"),
+    ],
+)
+def test_a_provenance_redirect_is_refused_not_followed(
+    monkeypatch: pytest.MonkeyPatch, status: int, location: str
+) -> None:
+    """Review of #1245 reproduced a redirect from the https endpoint to plain
+    http that served matching provenance: the check printed OK and exited 0,
+    naming the URL it had asked. Here every target would serve matching
+    provenance, so only refusing the redirect fails the read."""
+
+    def _answer(request: urllib.request.Request) -> Any:
+        if request.full_url == PROVENANCE_URL:
+            return _Served(status, _provenance(), location=location)
+        return _provenance()
+
+    https_requests, http_requests = _install_index(
+        monkeypatch, _answer, plain_http=_provenance()
+    )
+    clock = _Clock()
+    monkeypatch.setattr(release_publication, "_monotonic", clock.monotonic)
+    monkeypatch.setattr(release_publication, "_sleep", clock.sleep)
+
+    with pytest.raises(ReleaseError, match=rf"HTTP {status} redirect to {re.escape(location)} refused"):
+        _require()
+
+    assert [request.full_url for request in https_requests] == [PROVENANCE_URL]
+    assert http_requests == []
+    assert clock.sleeps == []
+
+
+def test_an_answer_from_another_url_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Belt and braces for a handler that one day follows a redirect anyway."""
+
+    _install_index(
+        monkeypatch, lambda _request: _Served(200, _provenance(), url="http://elsewhere.example/")
+    )
+
+    with pytest.raises(ReleaseError, match="was answered from http://elsewhere.example/"):
+        _require(absent_retry_seconds=0)
+
+
+def test_the_index_read_refuses_redirects_too(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`pypi-state` decides whether to upload. A redirect answered with an empty
+    file list must not read as `absent`, and one answered with the right wheel
+    must not read as `published_identical`."""
+
+    wheel = _write_wheel(tmp_path / WHEEL_FILENAME)
+    index_url = "https://pypi.org/pypi/agents-shipgate/9.9.9/json"
+    listed = {"urls": _resolve_placeholders([_record()], _digest(wheel))}
+
+    https_requests, _ = _install_index(monkeypatch, lambda _request: listed)
+    assert pypi_state(wheel_path=wheel)["state"] == "published_identical"
+    assert [request.full_url for request in https_requests] == [index_url]
+    _install_index(monkeypatch, lambda _request: 404)
+    assert pypi_state(wheel_path=wheel)["state"] == "absent"
+
+    for target in ({"urls": []}, listed):
+        https_requests, http_requests = _install_index(
+            monkeypatch,
+            lambda _request: _Served(302, location="http://pypi.org/pypi/agents-shipgate/9.9.9/json"),
+            plain_http=target,
+        )
+        with pytest.raises(ReleaseError, match="HTTP 302 redirect to http://.* refused"):
+            pypi_state(wheel_path=wheel)
+        assert len(https_requests) == 1
+        assert http_requests == []
+
+
+def test_no_index_read_can_follow_a_redirect() -> None:
+    opener = release_publication._OPENER
+    redirect_handlers = [
+        type(handler)
+        for handler in opener.handlers
+        if isinstance(handler, urllib.request.HTTPRedirectHandler)
+    ]
+
+    assert redirect_handlers == [release_publication._RefuseRedirects]
+    source = Path(release_publication.__file__).read_text(encoding="utf-8")
+    assert "urlopen(" not in source
+    assert source.count("_open_exact(request)") == 2
+
+
+def _foreign_bundle(provenance: dict[str, Any]) -> None:
+    provenance["attestation_bundles"].append(
+        {"publisher": _publisher(repository="someone/else"), "attestations": [_attestation()]}
+    )
+
+
+def _set_statement(statement: str) -> Any:
+    def _mutate(provenance: dict[str, Any]) -> None:
+        provenance["attestation_bundles"][0]["attestations"][0]["envelope"]["statement"] = statement
+
+    return _mutate
+
+
+def _set_publisher(**overrides: Any) -> Any:
+    def _mutate(provenance: dict[str, Any]) -> None:
+        provenance["attestation_bundles"][0]["publisher"].update(overrides)
+
+    return _mutate
+
+
+@pytest.mark.parametrize(
+    ("mutate", "message"),
+    [
+        pytest.param(_set_publisher(repository="someone/agents-shipgate"), "names repository", id="another-repository"),
+        pytest.param(_set_publisher(workflow="publish.yml"), "names workflow", id="another-workflow"),
+        pytest.param(
+            _set_publisher(workflow=".github/workflows/release.yml"), "names workflow", id="a-workflow-path"
+        ),
+        pytest.param(_set_publisher(kind="GitLab"), "not GitHub", id="another-publisher-kind"),
+        pytest.param(_set_publisher(environment="staging"), "names environment", id="another-environment"),
+        # PyPI fills `environment` from its Trusted Publisher configuration.
+        # Empty means the publisher was not scoped to an environment.
+        pytest.param(
+            _set_publisher(environment=""), "names environment '', not 'pypi'", id="no-environment-empty"
+        ),
+        pytest.param(
+            _set_publisher(environment=None),
+            "names environment None, not 'pypi'",
+            id="no-environment-null",
+        ),
+        pytest.param(
+            lambda p: p["attestation_bundles"][0]["publisher"].pop("environment"),
+            "names environment None, not 'pypi'",
+            id="no-environment-key",
+        ),
+        pytest.param(
+            lambda p: p["attestation_bundles"][0].update(publisher=None),
+            "names no publisher",
+            id="no-publisher",
+        ),
+        pytest.param(_foreign_bundle, "names repository", id="a-foreign-bundle-beside-ours"),
+        pytest.param(
+            _set_statement(
+                _statement(subjects=[{"name": "other-1.0-py3-none-any.whl", "digest": {"sha256": PROVENANCE_DIGEST}}])
+            ),
+            "is about",
+            id="another-file",
+        ),
+        pytest.param(
+            _set_statement(
+                _statement(subjects=[{"name": WHEEL_FILENAME, "digest": {"sha256": "0" * 64}}])
+            ),
+            "is about",
+            id="other-bytes",
+        ),
+        pytest.param(
+            _set_statement(
+                _statement(
+                    subjects=[
+                        {"name": WHEEL_FILENAME, "digest": {"sha256": PROVENANCE_DIGEST}},
+                        {"name": "agents_shipgate-9.9.9.tar.gz", "digest": {"sha256": "0" * 64}},
+                    ]
+                )
+            ),
+            "is about",
+            id="a-second-subject",
+        ),
+        pytest.param(_set_statement(_statement(subjects=[])), "names no subject", id="no-subject"),
+        pytest.param(
+            _set_statement(_statement(predicate_type="https://slsa.dev/provenance/v1")),
+            "holds no https://docs.pypi.org/attestations/publish/v1 attestation",
+            id="no-publish-attestation",
+        ),
+        pytest.param(
+            _set_statement(base64.b64encode(b"not json").decode("ascii")),
+            "does not decode",
+            id="a-statement-that-is-not-json",
+        ),
+        pytest.param(_set_statement("A"), "does not decode", id="a-statement-that-is-not-base64"),
+        pytest.param(
+            _set_statement(base64.b64encode(b"[]").decode("ascii")),
+            "not an object",
+            id="a-statement-that-is-not-an-object",
+        ),
+        pytest.param(
+            lambda p: p["attestation_bundles"][0]["attestations"].__setitem__(0, {}),
+            "carries no statement",
+            id="no-envelope",
+        ),
+        pytest.param(
+            lambda p: p["attestation_bundles"][0].update(attestations=[]),
+            "holds no attestations",
+            id="an-empty-bundle",
+        ),
+        pytest.param(lambda p: p.update(attestation_bundles=[]), "lists no attestation bundles", id="no-bundles"),
+        pytest.param(lambda p: p.update(version=2), "only version 1", id="a-later-provenance-version"),
+        pytest.param(lambda p: p.update(version=True), "only version 1", id="a-boolean-provenance-version"),
+        pytest.param(lambda p: p.update(version=1.0), "only version 1", id="a-float-provenance-version"),
+    ],
+)
+def test_provenance_that_does_not_tie_this_wheel_to_this_workflow_is_refused(
+    mutate: Any, message: str
+) -> None:
+    """PyPI accepts attestations only from the publisher doing the upload and
+    only about the uploaded file, so each of these means the version was not
+    uploaded the way this pipeline uploads it."""
+
+    provenance = _provenance()
+    mutate(provenance)
+
+    with pytest.raises(ReleaseError, match=re.escape(message)):
+        _check(provenance)
+
+
+@pytest.mark.parametrize(
+    ("publisher", "environment", "reported"),
+    [
+        pytest.param({"repository": "threemoonslab/AGENTS-SHIPGATE"}, "pypi", "pypi", id="repository-case"),
+        pytest.param({"environment": "PyPI"}, "pypi", "PyPI", id="environment-case"),
+        pytest.param({"environment": "staging"}, None, "staging", id="no-environment-required"),
+        pytest.param({"environment": None}, None, None, id="none-named-none-required"),
+    ],
+)
+def test_spellings_github_and_pypi_treat_as_the_same_publisher_pass(
+    publisher: dict[str, Any], environment: str | None, reported: str | None
+) -> None:
+    """GitHub resolves names without regard to case. Without `--environment`
+    nothing is required of the field; the workflow always passes it."""
+
+    result = _check(_provenance(publisher=_publisher(**publisher)), environment=environment)
+
+    assert result["environment"] == reported
+
+
+def test_an_empty_required_environment_is_refused_even_against_an_empty_one() -> None:
+    """Called directly, the check refuses an empty requirement rather than
+    matching it to the publisher's empty environment."""
+
+    with pytest.raises(ReleaseError, match="must name a GitHub environment"):
+        _check(_provenance(publisher=_publisher(environment="")), environment="")
+
+
+@pytest.mark.parametrize(
+    ("overrides", "message"),
+    [
+        pytest.param({"wheel_sha256": ""}, "missing or redacted", id="redacted-digest"),
+        pytest.param({"wheel_sha256": "A" * 64}, "missing or redacted", id="uppercase-digest"),
+        pytest.param({"repository": "agents-shipgate"}, "owner/name", id="bare-repository"),
+        pytest.param(
+            {"repository": "https://github.com/ThreeMoonsLab/agents-shipgate"},
+            "owner/name",
+            id="repository-url",
+        ),
+        pytest.param({"workflow": ""}, "bare workflow filename", id="no-workflow"),
+        pytest.param(
+            {"workflow": ".github/workflows/release.yml"}, "bare workflow filename", id="workflow-path"
+        ),
+        # An empty requirement would be met by exactly the empty environment
+        # that means no environment gated the upload.
+        pytest.param({"environment": ""}, "must name a GitHub environment", id="empty-environment"),
+        pytest.param({"environment": "  "}, "must name a GitHub environment", id="blank-environment"),
+        pytest.param(
+            {"wheel_filename": "other_pkg-9.9.9-py3-none-any.whl"},
+            "not an agents-shipgate wheel",
+            id="another-distribution",
+        ),
+        pytest.param({"wheel_filename": "agents_shipgate-9.9.9.tar.gz"}, "Not a wheel", id="an-sdist"),
+        pytest.param({"absent_retry_seconds": float("inf")}, "finite", id="unbounded-wait"),
+        pytest.param({"absent_retry_seconds": -1}, "finite", id="negative-wait"),
+    ],
+)
+def test_the_inputs_are_checked_before_anything_is_read(
+    monkeypatch: pytest.MonkeyPatch, overrides: dict[str, Any], message: str
+) -> None:
+    """A job output that arrived empty must not turn into a check of nothing."""
+
+    _, reads, _ = _serve_integrity(monkeypatch, [_provenance()])
+
+    with pytest.raises(ReleaseError, match=message):
+        _require(**overrides)
+
+    assert reads == []
+
+
+def test_the_provenance_command_exits_on_what_the_wait_concludes(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The workflow step trusts the exit code alone."""
+
+    command = [
+        "pypi-provenance",
+        "--wheel-filename",
+        WHEEL_FILENAME,
+        "--wheel-sha256",
+        PROVENANCE_DIGEST,
+        "--repository",
+        PROVENANCE_REPOSITORY,
+        "--workflow",
+        "release.yml",
+        "--environment",
+        "pypi",
+        "--absent-retry-seconds",
+        "300",
+    ]
+
+    _serve_integrity(monkeypatch, [404, _provenance()])
+    assert publication_main(command) == 0
+    out = capsys.readouterr().out
+    assert f"OK: PyPI holds PEP 740 provenance for {WHEEL_FILENAME}" in out
+    assert f"{PROVENANCE_REPOSITORY}, workflow release.yml, environment pypi" in out
+
+    _, reads, _ = _serve_integrity(monkeypatch, [404])
+    assert publication_main(command) == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "still serves no provenance" in captured.err
+    assert len(reads) == 8
+
+    _, reads, _ = _serve_integrity(monkeypatch, [_provenance(publisher=_publisher(workflow="x.yml"))])
+    assert publication_main(command) == 1
+    assert "names workflow 'x.yml'" in capsys.readouterr().err
+    assert len(reads) == 1
+
+    for flags in (["--absent-retry-seconds", "-1"], ["--absent-retry-seconds", "5m"]):
+        with pytest.raises(SystemExit) as refused:
+            publication_main([*command[:-2], *flags])
+        assert refused.value.code == 2, flags
+    with pytest.raises(SystemExit) as refused:
+        publication_main([item for item in command if item not in {"--wheel-sha256", PROVENANCE_DIGEST}])
+    assert refused.value.code == 2
+
+
+def _uses_index(job: dict[str, Any], action: str) -> int:
+    for index, step in enumerate(job["steps"]):
+        if str(step.get("uses", "")) == action:
+            return index
+    raise AssertionError(f"no step uses {action!r}")
+
+
+def test_publish_signs_the_attestation_with_its_own_identity_before_uploading() -> None:
+    """PyPI accepts an attestation only when its signer is the Trusted
+    Publisher making the upload, so it is signed in `publish` itself, after
+    the digest check and before the upload, with nothing but the locked
+    toolchain and the job's one permission."""
+
+    publish = _load_workflow("release.yml")["jobs"]["publish"]
+
+    assert publish["permissions"] == {"id-token": "write"}
+    sign = _step_index(publish, "pypi-attestations sign")
+    assert 'pypi-attestations sign "dist/${WHEEL_FILENAME}"' in publish["steps"][sign]["run"]
+    # Production Sigstore, the instance PyPI verifies against.
+    assert "--staging" not in publish["steps"][sign]["run"]
+    assert (
+        _uses_index(publish, "./.github/actions/install-release-toolchain")
+        < _step_index(publish, "sha256sum --check")
+        < sign
+        < _step_index(publish, "uv publish --trusted-publishing")
+    )
+    # The signer is the console script the locked toolchain installed; no
+    # step fetches or resolves one of its own.
+    commands = _job_commands(publish)
+    for launcher in ("pip install", "pipx", "uvx", "uv tool", "uv run", "--with"):
+        assert launcher not in commands, launcher
+    assert commands.count("pypi-attestations sign") == 1
+
+
+def test_the_upload_names_the_attestation_and_never_opts_out() -> None:
+    """uv attaches an attestation only when it is among the paths it is given
+    (checked against uv 0.11.7 with a local upload sink): given the wheel
+    alone, it uploads without one and says nothing."""
+
+    release = _load_workflow("release.yml")
+    publish = release["jobs"]["publish"]
+    upload = publish["steps"][_step_index(publish, "uv publish --trusted-publishing")]["run"]
+
+    assert 'attestation="dist/${WHEEL_FILENAME}.publish.attestation"' in upload
+    assert 'uv publish --trusted-publishing always "dist/${WHEEL_FILENAME}" "${attestation}"' in upload
+    # A missing attestation is refused before the immutable upload, not
+    # discovered by the provenance job after it.
+    assert upload.index('[ ! -s "${attestation}" ]') < upload.index(
+        "uv publish --trusted-publishing always"
+    )
+    assert _job_commands(publish).count("uv publish") == 1
+    text = (WORKFLOWS / "release.yml").read_text(encoding="utf-8")
+    assert "--no-attestations" not in text
+    assert "UV_PUBLISH_NO_ATTESTATIONS" not in text
+    # The Sigstore bundles handed to finalisation are unchanged: the
+    # attestation goes to PyPI, not to the GitHub Release.
+    signatures = publish["steps"][_step_index(publish, "release-signatures-")]
+    assert signatures["with"]["path"] == "dist/*.sigstore.json"
+
+
+def test_no_rehearsal_or_preview_workflow_signs_or_uploads() -> None:
+    """Only the tag-triggered release can sign a publish attestation or reach
+    PyPI. Rehearsals exercise the same verification without either."""
+
+    for path in sorted(WORKFLOWS.glob("*.yml")):
+        if path.name == "release.yml":
+            continue
+        text = path.read_text(encoding="utf-8")
+        for needle in ("pypi-attestations sign", "uv publish", "twine upload", "--trusted-publishing"):
+            assert needle not in text, (path.name, needle)
+    for name in ("release-rehearsal.yml", "release-advisory-rehearsal.yml", "release-preview.yml"):
+        assert "id-token" not in yaml.safe_dump(_load_workflow(name)), name
+
+
+def test_the_publication_lock_carries_the_signer() -> None:
+    from scripts.verify_dependency_lock import CO_INSTALLED
+
+    source = (REPO_ROOT / "constraints/release-publish.in").read_text(encoding="utf-8")
+    lockfile = (REPO_ROOT / "constraints/release-publish.txt").read_text(encoding="utf-8")
+    action = (REPO_ROOT / ".github/actions/install-release-toolchain/action.yml").read_text(
+        encoding="utf-8"
+    )
+
+    assert "pypi-attestations==0.0.31" in source.splitlines()
+    assert "#   declares: pypi-attestations==0.0.31" in lockfile
+    assert re.search(r"^pypi-attestations==0\.0\.31 \\$", lockfile, re.MULTILINE)
+    # 0.0.31 is the newest signer that accepts the pinned sigstore; moving one
+    # moves the other.
+    assert re.search(r"^sigstore==4\.5\.1 \\$", lockfile, re.MULTILINE)
+    for name in ("pypi-attestations", "packaging", "rfc3986"):
+        assert re.search(rf"\b{name}\b", action.split("Install the locked toolchain")[0]), name
+    # `packaging` now sits in both locks `dependency-floors` installs together.
+    assert ("constraints/release-publish.txt", "constraints/build-backend.txt") in CO_INSTALLED
+    # Refreshing one of the pair alone moves `packaging` past the other, which
+    # the co-installed check refuses, so the header says how to refresh both
+    # and records the cutoff this lock was compiled at.
+    header = lockfile.split(DECLARATION_SENTINEL)[0]
+    assert (
+        "python scripts/update_locks.py constraints/release-publish.txt "
+        "constraints/build-backend.txt"
+    ) in header
+    assert "UV_EXCLUDE_NEWER=2026-11-06T00:00:00Z" in header
+    # The pairs chain: build-backend.txt is also installed beside dev.txt, so
+    # a refresh that leaves out any lock of the chain moves `packaging` past
+    # it. Followed literally, a command naming two of the three fails
+    # scripts/verify_dependency_lock.py as soon as `packaging` has a newer
+    # release than the third pins. Both headers this change wrote name all.
+    # The adoption harness's lock is compiled against dev.txt and
+    # build-backend.txt and installed beside them (#1033), so a refresh that
+    # moves dev.txt's closure has to recompile it too.
+    chain = _co_installed_chain("constraints/release-publish.txt", CO_INSTALLED)
+    assert chain == {
+        "constraints/release-publish.txt",
+        "constraints/build-backend.txt",
+        "constraints/dev.txt",
+        "constraints/harness.txt",
+    }
+    for lock in ("constraints/release-publish.txt", "constraints/build-backend.txt"):
+        lock_header = (REPO_ROOT / lock).read_text(encoding="utf-8").split(DECLARATION_SENTINEL)[0]
+        [command] = [line for line in lock_header.splitlines() if "scripts/update_locks.py" in line]
+        assert set(re.findall(r"constraints/\S+\.txt", command)) == chain, lock
+    # The runbook's lock table says what this closure puts next to the token.
+    runbook = (REPO_ROOT / "docs/release-runbook.md").read_text(encoding="utf-8")
+    [row] = [
+        line
+        for line in runbook.splitlines()
+        if line.startswith("| [`constraints/release-publish.txt`]")
+    ]
+    contains = row.split("|")[-2]
+    declared = [line for line in source.splitlines() if line.strip() and not line.startswith("#")]
+    for requirement in declared:
+        assert f"`{requirement.split('==')[0]}`" in contains, requirement
+
+
+def _co_installed_chain(lock: str, groups: tuple[tuple[str, ...], ...]) -> set[str]:
+    """Every lock that must move with `lock`: its co-installed groups, closed
+    over shared members."""
+
+    chain = {lock}
+    while True:
+        grown = chain.union(*(group for group in groups if chain.intersection(group)))
+        if grown == chain:
+            return chain
+        chain = grown
+
+
+def test_pull_request_ci_loads_the_attestation_signer_from_the_lock() -> None:
+    """The release's `publish` job runs `pypi-attestations` only once a tag is
+    pushed; pull-request CI loads it from the same lock first, so a signer that
+    cannot import beside the pinned sigstore fails before any tag exists."""
+
+    floors = _load_workflow("ci.yml")["jobs"]["dependency-floors"]
+    install = _step_index(floors, "--requirement constraints/release-publish.txt")
+    smoke = _step_index(floors, "pypi-attestations")
+
+    assert install < smoke
+    run = floors["steps"][smoke]["run"]
+    assert run == '"${RUNNER_TEMP}/tools/bin/pypi-attestations" sign --help'
+    assert "id-token" not in yaml.safe_dump(floors)
+
+
+def test_the_provenance_check_runs_after_the_upload_without_publication_authority() -> None:
+    """After the upload, beside finalisation, holding neither an OIDC token nor
+    repository write, and running only the standard-library script fetched by
+    immutable SHA."""
+
+    from scripts.release_publication import _NETWORK_TIMEOUT_SECONDS
+
+    release = _load_workflow("release.yml")
+    job = release["jobs"]["provenance"]
+
+    assert job["needs"] == ["candidate", "stage", "publish"]
+    # Finalisation never waits on it: a version that landed without
+    # provenance cannot gain it, so holding the release in draft fixes nothing.
+    assert "provenance" not in release["jobs"]["finalize"]["needs"]
+    assert job["permissions"] == {"contents": "read"}
+    assert "environment" not in job
+    for step in job["steps"]:
+        assert "actions/checkout" not in str(step.get("uses", ""))
+        assert "install-release-toolchain" not in str(step.get("uses", ""))
+    commands = _job_commands(job)
+    assert "pip install" not in commands
+    fetch = job["steps"][_step_index(job, "RAW_BASE")]
+    assert fetch["env"]["RAW_BASE"] == (
+        "https://raw.githubusercontent.com/${{ github.repository }}/"
+        "${{ needs.candidate.outputs.source_sha }}"
+    )
+    assert "--proto-redir '=https'" in fetch["run"]
+
+    check = job["steps"][_step_index(job, "pypi-provenance")]
+    run = check["run"]
+    assert "python tools/release_publication.py pypi-provenance" in run
+    for flag in (
+        '--wheel-filename "${WHEEL_FILENAME}"',
+        '--wheel-sha256 "${WHEEL_SHA256}"',
+        '--repository "${GITHUB_REPOSITORY}"',
+        "--workflow release.yml",
+        "--environment pypi",
+    ):
+        assert flag in run, flag
+    # The digest travels through the job-output channel, as everywhere else.
+    assert check["env"] == {
+        "WHEEL_FILENAME": "${{ needs.candidate.outputs.wheel_filename }}",
+        "WHEEL_SHA256": "${{ needs.candidate.outputs.wheel_sha256 }}",
+    }
+    # The exit code decides.
+    assert "|" not in run
+    assert "grep" not in run
+
+    [wait] = [int(seconds) for seconds in re.findall(r"--absent-retry-seconds (\d+)", run)]
+    assert wait == 300
+    # Unmeasured, so the job's other work is given finalisation's whole
+    # measured run; the read that starts at the bound can take its timeout.
+    slowest = FINALIZE_OBSERVED_SECONDS + wait + _NETWORK_TIMEOUT_SECONDS
+    assert job["timeout-minutes"] * 60 >= 2.5 * slowest
+
+    runbook = (REPO_ROOT / "docs/release-runbook.md").read_text(encoding="utf-8")
+    assert "### Publication succeeded, provenance check failed" in runbook
+    assert "pypi-provenance" in runbook
 
 
 # --------------------------------------------------------------------------
@@ -1501,7 +2342,7 @@ def test_a_completed_transaction_is_left_entirely_alone() -> None:
 
     release = _load_workflow("release.yml")
 
-    for job in ("publish", "finalize"):
+    for job in ("publish", "finalize", "provenance"):
         # The rest of the condition names each dependency's success (#648).
         assert release["jobs"][job]["if"].endswith(
             "&& needs.stage.outputs.release_state != 'published' }}"
