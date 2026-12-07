@@ -138,6 +138,15 @@ differs only in the launcher in printed commands, `init --json`'s contract
 version and the input id that carries it, and `contract --json`'s
 `exit_code_policy`.
 
+#1071 then extended contract 43 in place to advertise verifier `0.22`,
+which types the no-base and manifest-removed stops. The source-tree column
+was rerun on 2026-11-29 the same way, beside the #1045 tree at
+`cfef44fc2a`. The two returned identical cells, runtime contract 43 in
+both; no command on this fixture reaches either typed stop. Against that
+tree, every output is identical apart from the fixture's paths and commit
+ids, the launcher in printed commands, and the verifier version in
+`contract --json`, `verify` and `verify --preview`.
+
 The paragraphs below record the earlier runs, on 2026-10-01 and 2026-10-02,
 while `1.2.0` was the newest release.
 

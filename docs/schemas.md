@@ -45,5 +45,5 @@ release. See [historical references](INDEX.md#reference) and the
 | Verification Plan | [`v1`](verification-plan-schema.v1.json) | `verification prepare` | [Guide](verification-reproducibility.md) |
 | Verification Receipt | [`v1`](verification-receipt-schema.v1.json) | `verify` and `verification assemble` | [Guide](verification-reproducibility.md) |
 | Verification Unit Result | [`v1`](verification-unit-result-schema.v1.json) | `verification worker` | [Guide](verification-reproducibility.md) |
-| Verifier Artifact | [`v0.21`](verifier-schema.v0.21.json) | `verify --json` | [Guide](verification-reproducibility.md) |
+| Verifier Artifact | [`v0.22`](verifier-schema.v0.22.json) | `verify --json` | [Guide](verification-reproducibility.md) |
 | Verify Run | [`v5`](verify-run-schema.v5.json) | `verify` | [Guide](verification-reproducibility.md) |

@@ -229,7 +229,7 @@ def test_each_reproduction_names_its_unread_input_on_every_route(tmp_path: Path,
     assert COVERAGE_BOUNDARY not in text
 
     # verify publishes the same object, and its text and the PR comment print it.
-    assert verifier["verifier_schema_version"] == "0.21"
+    assert verifier["verifier_schema_version"] == "0.22"
     assert comparison is not None, "the setup route would say nothing about this change"
     assert comparison["rows"] == [] and comparison["coverage"] == payload["coverage"]
     assert f"- {line}" in verify_text.splitlines()
@@ -238,7 +238,7 @@ def test_each_reproduction_names_its_unread_input_on_every_route(tmp_path: Path,
     source, rest = line.split(" (", 1)
     detail = f"github example/one at {'2' * 40}"
     assert f"- ` {source} ` ({rest.replace(detail, f'` {detail} `')}" in comment.splitlines()
-    schema = json.loads((ROOT / "docs/verifier-schema.v0.21.json").read_text(encoding="utf-8"))
+    schema = json.loads((ROOT / "docs/verifier-schema.v0.22.json").read_text(encoding="utf-8"))
     Draft202012Validator(schema).validate(verifier)
 
 
@@ -1068,7 +1068,7 @@ def test_a_v0_20_verifier_reads_with_the_search_not_recorded(tmp_path: Path) -> 
     assert not list(Draft202012Validator(frozen).iter_errors(legacy))
     read = VerifierArtifact.model_validate(legacy)
 
-    assert read.verifier_schema_version == "0.21"
+    assert read.verifier_schema_version == "0.22"
     assert read.host_comparison.coverage.unread_candidates is None
     # Not recorded prints neither the unread boundary nor the not-examined line.
     lines = host_comparison_lines(read.host_comparison)
