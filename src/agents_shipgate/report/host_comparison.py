@@ -569,6 +569,20 @@ def _identity_clause(item: HostComparisonCoverageItem) -> str:
     return ""
 
 
+def _rows_text(item: HostComparisonCoverageItem, *, markdown: bool) -> str:
+    """A file's row count, and the keys no reader compares that changed beside its rows (#1153).
+
+    Those keys show in no row, so they are named on the line that counts the
+    rows, as a file with no row names them (#1027).
+    """
+
+    count = f"{item.rows} row{'s' if item.rows != 1 else ''}"
+    if not item.detail:
+        return count
+    change = "changed, not compared" if item.side == "both" else "not compared"
+    return f"{count}; {change} ({_text(item.detail, markdown=markdown)})"
+
+
 def coverage_item_text(
     item: HostComparisonCoverageItem, *, markdown: bool = False, named_by_row: bool = False
 ) -> str:
@@ -635,7 +649,7 @@ def coverage_item_text(
     elif item.status == "changed_without_rows":
         finding = "changed, but no row is attributed to this path"
     elif item.rows:
-        finding = f"{item.rows} row{'s' if item.rows != 1 else ''}"
+        finding = _rows_text(item, markdown=markdown)
     elif item.side == "both":
         # Only a file whose bytes were proven identical on both sides.
         finding = "no change in what this entry reads"
@@ -728,7 +742,8 @@ def coverage_lines(
     saying so.
     Then one line per item a reviewer must read, in the comparator's order — a
     blocking limit, most actionable kind first, a changed input this entry does
-    not read, a change no row describes, a source only one side published, a
+    not read, a change no row describes (a file's rows beside changed keys no
+    reader compares among them, #1153), a source only one side published, a
     source not proven unchanged, a source with rows — then one line naming the sources proven
     unchanged, the first three by name and the rest as a count. Coverage items
     are a prefix of that order, so when the last one listed is such a source,
