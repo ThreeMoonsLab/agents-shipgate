@@ -2098,6 +2098,8 @@ class _CallerSearch:
         for path, name in builders:
             self._hold(path, self.names.get(path, set()) | {name}, {})
         self._exports: dict[str, _Exports] = {}
+        #: The files whose place calls a builder by name.
+        self.calls: set[str] = set()
         self.incomplete: str | None = None
         #: Settled with the carriers: every attribute that may lead to a
         #: builder, and ``module name -> builder names``.
@@ -2471,7 +2473,7 @@ class _CallerSearch:
 
     def outside(self, scope: str) -> tuple[list[Interference], str | None]:
         """Each file the comparison of ``scope`` does not read that may call a builder, at its first
-        such place; and why not all were searched.
+        such place, those that call one by name first; and why not all were searched.
 
         The comparison reads the ``.py`` files inside ``scope`` that its caller
         census reads (:func:`read_by_comparison`) and no other file. So the
@@ -2482,6 +2484,10 @@ class _CallerSearch:
         it is.
         """
 
+        found, incomplete = self._unread_places(scope)
+        return sorted(found, key=lambda item: (item.path not in self.calls, item.path)), incomplete
+
+    def _unread_places(self, scope: str) -> tuple[list[Interference], str | None]:
         unsearched = next((path for path in sorted(self.names) if path not in self.paths), None)
         if unsearched is not None:
             # An import is matched to the files searched: a builder's module
@@ -2699,6 +2705,8 @@ class _CallerScan:
         self.sys_modules: set[str] = set()
         self.builtins_names: set[str] = {"__builtins__"}
         self.places: list[tuple[int, str]] = []
+        #: Those of them that call a builder by name.
+        self.calls: set[tuple[int, str]] = set()
         #: Asked of many nodes, and answered once: whether an f-string is a
         #: message, and whether a name is only read for other attributes.
         self.messages: dict[int, bool] = {}
@@ -2709,7 +2717,10 @@ class _CallerScan:
         self._bind()
         for node in ast.walk(self.tree):
             self._node(node)
-        return min(self.places) if self.places else None
+        first = min(self.places) if self.places else None
+        if first in self.calls:
+            self.search.calls.add(self.path)
+        return first
 
     def _bind(self) -> None:
         search = self.search
@@ -2772,8 +2783,14 @@ class _CallerScan:
         else:
             self.unsettled.add(bound)
 
-    def _place(self, node: ast.AST, text: str) -> None:
-        self.places.append((getattr(node, "lineno", 1), text))
+    def _place(self, node: ast.AST, text: str, *, read: ast.AST | None = None) -> None:
+        """Record a place; ``read``, the expression that reads a builder there, makes it a call when it is called."""
+
+        place = getattr(node, "lineno", 1), text
+        self.places.append(place)
+        parent = self.parents.get(id(read))
+        if isinstance(parent, ast.Call) and parent.func is read:
+            self.calls.add(place)
 
     def _node(self, node: ast.AST) -> None:
         parent = self.parents.get(id(node))
@@ -2817,7 +2834,7 @@ class _CallerScan:
         if isinstance(node.value, ast.Attribute) and node.attr in self.tails.get(node.value.attr, ()):
             # ``<anything>.builders.build``: the builder through its module,
             # however the module was reached (``locate("svc").builders.build``).
-            self._place(node, f"uses {node.value.attr}.{node.attr}")
+            self._place(node, f"uses {node.value.attr}.{node.attr}", read=node)
 
     def _name(self, node: ast.Name, parent: ast.AST | None) -> None:
         if (node.id in self.builders or node.id in self.modules) and not self._is_parameter(node):
@@ -2840,7 +2857,7 @@ class _CallerScan:
 
         if node.id in self.builders:
             called = isinstance(parent, ast.Call) and parent.func is node
-            self._place(node, f"{'calls' if called else 'uses'} {self.builders[node.id]}")
+            self._place(node, f"{'calls' if called else 'uses'} {self.builders[node.id]}", read=node)
         if node.id in self.modules:
             self._chain(node)
 
@@ -2927,7 +2944,7 @@ class _CallerScan:
             attr = parent.attr
             spelled.append(attr)
             if attr in self.search.carried(stem, relative) or attr in _NAMESPACE_DUNDERS:
-                self._place(name, f"uses {'.'.join(spelled)}")
+                self._place(name, f"uses {'.'.join(spelled)}", read=parent)
                 return
             step = self._step(stem, relative, attr)
             if step is None:
