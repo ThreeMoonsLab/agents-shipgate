@@ -159,6 +159,23 @@ def test_the_same_change_is_judged_by_who_states_the_row(tmp_path, framework):
     }
 
 
+@pytest.mark.parametrize(
+    ("helper", "status"),
+    [
+        ("def drop(agent):\n    agent.tools.pop(0)\n", "partial"),
+        ("from app import src\n\n\ndef drop():\n    strip(src.tools)\n", "partial"),
+        ("def drop(agent):\n    print(agent.tools)\n", "compared"),
+    ],
+    ids=["a write", "handed on", "a read"],
+)
+def test_an_agent_with_no_row_is_doubted_where_its_list_may_be_changed(tmp_path, helper, status):
+    """The stop was answered, and no row asks: only the search's own doubt says the list may not be what was read."""
+
+    runs = app("sdk", RUN)
+    found, said = asked(tmp_path, {"app.py": runs, "helpers.py": helper}, {"app.py": runs, "helpers.py": "def drop(agent):\n    pass\n"})
+    assert (found, said) == ({}, status)
+
+
 @pytest.mark.parametrize("side", ["base", "head"])
 @pytest.mark.parametrize("answered", [False, True])
 @pytest.mark.parametrize(

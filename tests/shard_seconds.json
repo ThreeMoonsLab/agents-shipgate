@@ -479,8 +479,8 @@
   "tests/test_validation_error_messages.py": 6.9,
   "tests/test_application_observed_rows.py": 71.3,
   "tests/test_application_list_changes.py": 338.2,
-  "tests/test_application_evidence.py": 309.7,
-  "tests/test_application_list_evidence.py": 175.0,
+  "tests/test_application_evidence.py": 302.4,
+  "tests/test_application_list_evidence.py": 165.7,
   "tests/test_application_outside_callers.py": 388.9
  },
  "measured_at": "cbff1ef0b101",
@@ -1083,23 +1083,25 @@
   },
   {
    "source": "ci_file_timing",
-   "measured_at": "0d6f7a1ab2ba, CI run 47848891270 suite (3)",
-   "report_sha256": "e292702ad7f41a9f151ddf6347106cfba548570f79f770c508e9b8eca1b6f836",
+   "measured_at": "1d5592699337, CI run 47919140666 suite (3)",
+   "report_sha256": "25aa019d978e39ea92f8e83e0c6d7782acbf402e6714a5c06025975b388a0739",
    "files": {
-    "tests/test_application_evidence.py": 309.7
+    "tests/test_application_evidence.py": 302.4
    },
-   "case_count": 228,
+   "case_count": 227,
    "command": "the SHIPGATE_TIMING line the pull-request suite prints for this file",
    "time_basis": "CI worker seconds under coverage, four workers"
   },
   {
-   "source": "estimate",
-   "measured_at": "6213d818cd, before its first CI run",
+   "source": "ci_file_timing",
+   "measured_at": "1d5592699337, CI run 47919140666 suite (1)",
+   "report_sha256": "b0de8f4f03317c0ab9c610325349ac996a0804bda5d638f2cf8d48e478200251",
    "files": {
-    "tests/test_application_list_evidence.py": 175.0
+    "tests/test_application_list_evidence.py": 165.7
    },
    "case_count": 203,
-   "time_basis": "34.8 s locally without coverage, at the CI-to-local ratio of tests/test_application_list_changes.py"
+   "command": "the SHIPGATE_TIMING line the pull-request suite prints for this file",
+   "time_basis": "CI worker seconds under coverage, four workers"
   },
   {
    "source": "ci_file_timing",
