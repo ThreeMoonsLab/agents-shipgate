@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+<title>Agents Shipgate owner approval</title></head><body>
+<main><h1>Approve one pull request</h1>
+<p id="owner"></p>
+<p>This approval authorizes one squash merge of the displayed commit into main.
+It can trigger the repository's configured post-merge workflows. New code, changed
+base or changed policy requires a new request. Failed checks and incomplete evidence remain blocking.</p>
+<p id="status" role="status"></p><pre id="scope"></pre>
+<p><a id="source" target="_blank" rel="noreferrer">Open the reviewed commit range on GitHub</a></p>
+<details><summary>Complete diff</summary><pre id="diff"></pre></details>
+<p><button id="approve" disabled>Approve and merge automatically</button>
+<button id="revoke" disabled>Revoke before dispatch</button>
+<button id="refresh">Refresh status</button></p>
+<p>Revocation is guaranteed before dispatch. A dispatched request can finish even
+after expiry. An uncertain remote result will never trigger an automatic retry.</p>
+<details id="enrollment"><summary>First-time owner enrollment</summary>
+<p>Run enrollment on the independently administered service. Enter the one-time
+bootstrap secret from its protected configuration. Keep it away from coding-agent credentials.</p>
+<label>Bootstrap secret <input id="secret" type="password" autocomplete="off"></label>
+<button id="register">Register owner's passkey</button></details>
+</main><script src="/app.js"></script></body></html>

@@ -1,0 +1,69 @@
+"""Integration test against an installed trusted engine, enabled explicitly by its path."""
+
+import json
+import os
+import subprocess
+from pathlib import Path
+
+import pytest
+from test_approval import policy
+
+from shipgate_owner_approval.evidence import classify
+from shipgate_owner_approval.models import Refused
+from shipgate_owner_approval.verifier import Verifier
+
+
+def test_real_engine_and_receipt_validation_on_clean_checkout(tmp_path):
+    engine = os.environ.get("SHIPGATE_TEST_ENGINE")
+    if not engine:
+        pytest.skip("set SHIPGATE_TEST_ENGINE to an independently installed engine's Python")
+    contract = json.loads(subprocess.check_output(
+        [engine, "-I", "-m", "agents_shipgate", "contract", "--json"], text=True))
+    assert int(contract["contract_version"]) >= 42
+    repository = Path(__file__).resolve().parents[3]
+    def git(*args, cwd=repository):
+        return subprocess.check_output(["git", *args], cwd=cwd, text=True).strip()
+    head, base, tree = (git("rev-parse", ref) for ref in ("origin/main", "origin/main~1", "origin/main^{tree}"))
+    data = tmp_path / "service"
+    checkout = data / "checkouts" / (head + "-" + base)
+    checkout.parent.mkdir(parents=True)
+    git("clone", "--quiet", "--no-hardlinks", str(repository), str(checkout))
+    git("remote", "set-url", "origin", "https://github.com/ThreeMoonsLab/agents-shipgate.git", cwd=checkout)
+    helper = repository / "integrations/owner-approval/src/shipgate_owner_approval/engine_reader.py"
+    identity = subprocess.check_output([engine, "-I", str(helper), "identity"], text=True).strip()
+    p = policy().model_copy(update={"repository": "ThreeMoonsLab/agents-shipgate", "engine_id": identity})
+
+    class OfflineVerifier(Verifier):
+        def run(self, argv, cwd, timeout=180):
+            if "fetch" in argv:
+                # The fixture clone already holds these exact objects. All analysis,
+                # subprocess isolation, receipt checks and freshness checks are real.
+                return ""
+            return super().run(argv, cwd, timeout)
+
+    verifier = OfflineVerifier(p, Path(engine), data, Path("/usr/bin/git"))
+    observed = {"head_sha": head, "head_tree": tree, "base_sha": base}
+    evidence = verifier.check(observed)
+    assert evidence["identity"]["subject"]["git"]["snapshot_kind"] == "committed_tree"
+    assert evidence["receipt"]["subject_id"] == evidence["identity"]["subject"]["subject_id"]
+    assert evidence["boundary"]["input_coverage"] == "complete"
+    classify(evidence["report"], evidence["verifier"], evidence["boundary"])
+    # Evidence identity must remain stable through independent verifier reruns.
+    assert verifier.check(observed)["identity"] == evidence["identity"]
+
+
+@pytest.mark.parametrize("mode", ["120000", "160000"])
+def test_candidate_links_refused_before_checkout_or_engine(tmp_path, mode):
+    invoked = []
+    class LinkedVerifier(Verifier):
+        def run(self, argv, cwd, timeout=180):
+            invoked.append([str(x) for x in argv])
+            if "identity" in argv:
+                return self.policy.engine_id
+            if "ls-tree" in argv:
+                return mode + " blob " + "f" * 40 + "\tshipgate.yaml\0"
+            return ""
+    verifier = LinkedVerifier(policy(), Path("/opt/trusted/python"), tmp_path, Path("/usr/bin/git"))
+    with pytest.raises(Refused, match="symlinks_or_submodules"):
+        verifier.check({"base_sha": "b"*40, "head_sha": "a"*40, "head_tree": "c"*40})
+    assert not any("checkout" in argv or "verify" in argv for argv in invoked)
