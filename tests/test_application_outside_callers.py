@@ -977,6 +977,7 @@ def test_a_run_of_combining_marks_costs_its_length():
         # Not a scheme that names another host: code here.
         ("module://svc.builders", True),
         ("file://svc/builders.py", True),
+        ("x+http://svc.builders", True),
     ],
 )
 def test_a_url_is_set_aside_and_what_follows_it_is_read(text, read):
@@ -1010,6 +1011,7 @@ PARAMETERS = {
     "a_lambda_s": ("f = lambda builders: list(builders)\n", None),
     "an_enclosing_function_s": ("def f(builders):\n    def g():\n        return builders\n    return g\n", None),
     "read_in_a_class_in_the_function": ("def f(builders):\n    class A:\n        x = builders\n        def m(self):\n            return builders\n", None),
+    "imported_only_in_a_function_inside_it": ("def f(builders):\n    def g():\n        from svc import builders\n    return list(builders)\n", None),
     "read_in_a_method_of_a_class_that_binds_it": (
         "def f(builders):\n    class A:\n        builders = 1\n        def m(self):\n            return builders\n", None
     ),
