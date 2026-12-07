@@ -435,6 +435,7 @@
   "tests/test_workspace_input_guard.py": 0.3,
   "tests/test_zero_install_detector.py": 34.3,
   "tests/test_action_application.py": 43.7,
+  "tests/test_action_application_dogfood.py": 35.9,
   "tests/test_application_source_identity.py": 20.7,
   "tests/test_agent_field_lists.py": 7.0,
   "tests/test_builder_construction_conditions.py": 3.1,
@@ -1005,6 +1006,17 @@
    },
    "case_count": 36,
    "command": "python -m pytest tests/test_action_check_run_evidence.py -n 4 --junitxml=check-run-evidence.xml",
+   "time_basis": "JUnit testcase time; original full-suite measurements retained"
+  },
+  {
+   "source": "junit",
+   "measured_at": "c184fcbe414f with issue #915 application dogfood increment (review round), on a loaded machine",
+   "report_sha256": "dbbb4307af68b83c7f30e60ec013d074072dd2c54697ce73dfc0d63604a75c37",
+   "files": {
+    "tests/test_action_application_dogfood.py": 35.9
+   },
+   "case_count": 14,
+   "command": "python -m pytest tests/test_action_application_dogfood.py -n 4 --junitxml=dogfood-timing.xml",
    "time_basis": "JUnit testcase time; original full-suite measurements retained"
   }
  ]
