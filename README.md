@@ -54,7 +54,7 @@ Findings: 1 changed agent, 2 rows (2 added; 2 of them stated with caveats); effe
 Finance_Agent_Preflight [partial]: +load_and_validate, +missing_data (reach: none established; not read beyond app/tools/FinanceAgent/tools.py:39; 1 caveat below)
   +load_and_validate: no outbound call or library effect established; first unread: app/tools/FinanceAgent/tools.py:39 calls asyncio.to_thread, which is not read (and 80 more)
   +missing_data: no outbound call or library effect established; first unread: app/tools/FinanceAgent/tools.py:39 calls asyncio.to_thread, which is not read (and 101 more)
-Caveats: 2 rows state their change as read; the rest of the program was not proven to leave them so (1 cause).
+Caveats: 2 rows state their change as read. No file read was seen to change the lists; the rest of the program, and code outside those files, was not proven to leave them so (1 cause).
   - the constructor identity is not established: the constructor caller census is not established: 'run_finance_preflight_agent' (app/Agent/financeAgent.py:139)'s module is used through computed access or as a value at app/api.py:32; 'run_finance_preflight_agent' (app/Agent/financeAgent.py:139)'s retained namespace is used through computed access or as a value at app/api.py:32 [2 rows, head]
 ```
 

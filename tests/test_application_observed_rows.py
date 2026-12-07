@@ -42,7 +42,6 @@ from agents_shipgate.cli.application_caveats import (
     ELSEWHERE,
     ELSEWHERE_MARKERS,
     LIST_CHANGE_MARKERS,
-    REACH_UNKNOWN_MARKER,
     UNREAD,
     UNREAD_MARKERS,
     changes_a_list,
@@ -63,7 +62,6 @@ from agents_shipgate.core.domain import (
     DOUBT_IMPORT_SEARCH,
     DOUBT_SETTINGS,
 )
-from agents_shipgate.inputs.openai_sdk_static import _capability_changes
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -1227,57 +1225,51 @@ def test_a_list_change_counts_only_on_a_side_that_constructs_the_agent():
     assert row["uncertainty"] == {"head": [reason, census]}
 
 
-@pytest.mark.parametrize(
-    ("reason", "withheld"),
-    [
-        # The module that changes some object's lists retains this agent.
-        ("the constructor identity is not established: an import at other.py:1 retains the constructed value "
-         "from app.py:9 through 'a'", True),
-        # Nothing ties the other module's change to this agent: a row with no
-        # reason of its own is stated, as it was (an ADK `a.tools.append(...)`
-        # in one file left another file's agent's additions unstated).
-        (None, False),
-    ],
-    ids=["retained-there", "unrelated"],
+_CENSUS_CHANGE = (
+    "An object's tools, handoffs, MCP servers or sub-agents are changed at {path}:3, in a module the comparison "
+    "does not read for that; agents it reaches are not established."
 )
-def test_the_census_bears_on_an_agent_in_another_file_only_where_the_row_names_it(reason, withheld):
-    census = (
-        "An object's tools, handoffs, MCP servers or sub-agents are changed at other.py:3, in a module the comparison "
-        "does not read for that; agents it reaches are not established."
-    )
-    base, head = Observations(scope="."), Observations(scope=".")
-    for side, digest in ((base, "a" * 64), (head, "b" * 64)):
-        side.agents[("app.py", "a")] = {"name": "a", "source": "app.py", "location": "app.py:9"}
-        side.bindings[("app.py", "a", "t")] = _binding("t", digest)
-        side.gap(census, source="other.py")
-        if reason:
-            side.gap(reason, source="app.py", agent="a", tool="t")
-
-    [row], _ = compare(base, head)
-
-    assert (row["change"] == "not_established") is withheld
-    assert any(census in reasons for reasons in row["uncertainty"].values()) is withheld
+_UNATTRIBUTED_CHANGE = (
+    "OpenAI Agents SDK tools, handoffs or MCP servers are changed at {path}:7 on a value this reader cannot "
+    "identify; the agents constructed in {path} are not established."
+)
+_AGENT_CHANGE = (
+    "OpenAI Agents SDK agent 'a' has its tools, handoffs or MCP servers changed after construction at {path}:7, "
+    "which this reader does not follow."
+)
 
 
-def test_a_change_on_a_value_the_reader_cannot_identify_bears_on_the_agents_of_its_file():
-    # Unlike the census's, the SDK reader's own record of such a change names
-    # the file whose agents it leaves not established (xju2/hepagent#72's
-    # `wrap_tools(base_agent.tools, self)` in another module of the scope).
-    reason = "the constructor identity is not established: a framework constructor or namespace is retained or used opaquely in app.py:40"
-    unattributed = (
-        "OpenAI Agents SDK tools, handoffs or MCP servers are changed at {path}:7 on a value this reader cannot "
-        "identify; the agents constructed in {path} are not established."
-    )
-    for path, stated in (("repl.py", True), ("app.py", False)):
+@pytest.mark.parametrize("path", ["app.py", "other.py"])
+@pytest.mark.parametrize(
+    ("change", "agent", "bears"),
+    [
+        (_CENSUS_CHANGE, None, True),
+        (_UNATTRIBUTED_CHANGE, None, True),
+        (_AGENT_CHANGE, "a", True),
+        # Recorded for another agent: its list, not this one's.
+        (_AGENT_CHANGE, "b", False),
+    ],
+    ids=["census", "unattributed", "agent", "another-agent"],
+)
+def test_a_recorded_list_change_bears_on_every_row_only_1147_states(change, agent, bears, path):
+    # Whatever file it is in: the comparison's own gap says a list is changed
+    # there, and nothing shows it is not this agent's. A row with no reason of
+    # its own is `main`'s, which that gap does not doubt.
+    doubt = "the constructor identity is not established: a framework constructor or namespace is retained or used opaquely in app.py:40"
+    for reason in (doubt, None):
         base, head = Observations(scope="."), Observations(scope=".")
-        head.agents[("app.py", "a")] = {"name": "a", "source": "app.py", "location": "app.py:9"}
-        head.bindings[("app.py", "a", "t")] = _binding("t", "a" * 64)
-        head.gap(reason, source="app.py", agent="a", tool="t")
-        head.gap(unattributed.format(path=path), source=path)
+        for side, digest in ((base, "a" * 64), (head, "b" * 64)):
+            side.agents[("app.py", "a")] = {"name": "a", "source": "app.py", "location": "app.py:9"}
+            side.bindings[("app.py", "a", "t")] = _binding("t", digest)
+            side.gap(change.format(path=path), source=path, agent=agent)
+            if reason:
+                side.gap(reason, source="app.py", agent="a", tool="t")
 
         [row], _ = compare(base, head)
 
-        assert (row["change"] == "added", bool(row["caveats"])) == (stated, stated), path
+        withheld = bool(reason) and bears
+        assert (row["change"] == "not_established") is withheld
+        assert any(change.format(path=path) in reasons for reasons in row["uncertainty"].values()) is withheld
 
 
 def test_every_list_change_marker_is_a_message_the_engine_writes():
@@ -1290,52 +1282,29 @@ def test_every_list_change_marker_is_a_message_the_engine_writes():
         for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
         if isinstance(node, ast.JoinedStr) or (isinstance(node, ast.Constant) and isinstance(node.value, str))
     ]
-    for marker in (*LIST_CHANGE_MARKERS, REACH_UNKNOWN_MARKER):
+    for marker in LIST_CHANGE_MARKERS:
         assert any(marker in text for text in texts), marker
     for marker in LIST_CHANGE_MARKERS:
         assert changes_a_list(f"x {marker} y")
     assert not changes_a_list("the constructor identity is not established: x")
 
 
-#: Ways `a` is taken out of `src`'s list that are not a list method on
-#: `src.tools` or an assignment to it: the list (or `src`'s namespace) goes
-#: somewhere the readers do not recognise as only reading it, or the attribute
-#: is set or reached by name. Each left only a constructor doubt on the
-#: binding, so #1147 stated a row though `a` is not held (#1249 review).
-_ESCAPES = {
-    "dunder-delitem": "src.tools.__delitem__(0)",
-    "dunder-setitem": "src.tools.__setitem__(slice(None), [b])",
-    "operator-delitem": "operator.delitem(src.tools, 0)",
-    # The stacked part 2 (#1250) stated this one with no caveat at all.
-    "unbound-list-remove": "list.remove(src.tools, a)",
-    "unbound-list-pop": "list.pop(src.tools, 0)",
-    "instance-dict-entry": "src.__dict__['tools'].remove(a)",
-    "instance-dict-store": "src.__dict__['tools'] = [b]",
-    "instance-dict-update": "src.__dict__.update(tools=[b])",
-    "object-setattr": "object.__setattr__(src, 'tools', [b])",
-    "bound-setattr": "src.__setattr__('tools', [b])",
-    "attrgetter": "operator.attrgetter('tools')(src).remove(a)",
-    # Ordinary code: the list handed to a function of the application.
-    "helper": "def drop(items):\n    items.remove(a)\n\n\ndrop(src.tools)",
-}
-
-
-def _escaped_app(template: str, listed: str, change: str = "", body: str = "a") -> str:
-    return "import operator\n" + _changed_app(template, listed, change, body)
-
-
 @pytest.mark.parametrize("template", [_CHANGED_SDK, _CHANGED_ADK], ids=["sdk", "adk"])
-@pytest.mark.parametrize("spelling", sorted(_ESCAPES))
-def test_a_list_that_escapes_what_the_reader_models_withholds_its_rows(repo, template, spelling):
-    # `src` never holds `a`: a `removed` row would state a change that did not happen.
-    base = commit(repo, {"app.py": _escaped_app(template, "[a, b]", _ESCAPES[spelling])})
-    head = commit(repo, {"app.py": _escaped_app(template, "[b]")})
+def test_a_list_handed_to_a_helper_withholds_a_row_and_is_no_gap(repo, template):
+    # Ordinary code (the table of spellings is test_application_list_changes's).
+    # `src` never holds `a`. The hand-off names the row's doubt, and is no
+    # coverage gap: it makes nothing else partial.
+    helper = "def drop(items):\n    items.remove(a)\n\n\ndrop(src.tools)"
+    base = commit(repo, {"app.py": _changed_app(template, "[a, b]", helper)})
+    head = commit(repo, {"app.py": _changed_app(template, "[b]")})
 
     result = run(repo, base, head)
 
     [row] = [row for row in result["rows"] if row["tool"] == "a"]
     assert (row["change"], row["candidate_change"], row["caveats"]) == ("not_established", "removed", [])
-    assert any(changes_a_list(reason) for reason in _reasons(row))
+    handed_on = [reason for reason in _reasons(row) if "are handed on at app.py:" in reason]
+    assert len(handed_on) == 1 and all(reason_class(reason) == UNREAD for reason in handed_on)
+    assert not any(gap["reason"] in handed_on for gap in result["base"]["coverage_gaps"])
 
 
 @pytest.mark.parametrize("template", [_CHANGED_SDK, _CHANGED_ADK], ids=["sdk", "adk"])
@@ -1352,13 +1321,13 @@ def test_a_list_replaced_after_construction_withholds_a_row_with_no_reason_of_it
 
     [row] = [row for row in result["rows"] if row["tool"] == "a"]
     assert (row["change"], row["candidate_change"], row["caveats"]) == ("not_established", direction, [])
-    assert all(changes_a_list(reason) for reason in _reasons(row))
+    assert _reasons(row) and all("Its tools are changed after construction at app.py:" in reason for reason in _reasons(row))
 
 
 @pytest.mark.parametrize("template", [_CHANGED_SDK, _CHANGED_ADK], ids=["sdk", "adk"])
 def test_a_real_removal_is_still_stated(repo, template):
-    base = commit(repo, {"app.py": _escaped_app(template, "[a, b]")})
-    head = commit(repo, {"app.py": _escaped_app(template, "[b]")})
+    base = commit(repo, {"app.py": _changed_app(template, "[a, b]")})
+    head = commit(repo, {"app.py": _changed_app(template, "[b]")})
 
     result = run(repo, base, head)
 
@@ -1380,19 +1349,3 @@ def test_reading_the_list_leaves_a_stated_row_stated(repo):
 
     assert _rows(result) == [("support_agent", "issue_refund", "changed", None)]
     assert result["rows"][0]["caveats"]
-
-
-def test_escapes_are_reported_only_for_the_comparison():
-    # `scan` reads the same SDK files: the detector reports an escape only when
-    # asked, so no scan warning moves.
-    escapes = [change for change in _ESCAPES.values() if "\n" not in change]
-    tree = ast.parse(
-        "import operator\nfrom agents import Agent\nsrc = Agent(name='s', tools=[])\n"
-        + "\n".join(escapes)
-        + "\nlen(src.tools)\nprint(', '.join(src.tools))\nfor t in src.tools:\n    print(t)\n"
-        + "x = src.__dict__['name']\nhasattr(src, 'tools')\n"
-    )
-    assert _capability_changes(tree) == []
-    found = _capability_changes(tree, escapes=True)
-    assert sorted({site.lineno for _, site in found}) == list(range(4, 4 + len(escapes)))
-    assert all(isinstance(receiver, ast.Name) and receiver.id == "src" for receiver, _ in found)

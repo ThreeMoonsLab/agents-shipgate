@@ -1031,10 +1031,10 @@ def _caveat_lines(summary: dict[str, Any]) -> list[str]:
     if not caveats:
         return []
     rows = summary["counts"].get("with_caveats", 0)
+    states, lists, them = ("states its", "the list", "it") if rows == 1 else ("state their", "the lists", "them")
     lines = [
-        f"Caveats: {_plural(rows, 'row')} state{'s' if rows == 1 else ''} {'its' if rows == 1 else 'their'} "
-        f"change as read; the rest of the program was not proven to leave "
-        f"{'it' if rows == 1 else 'them'} so ({_plural(len(caveats), 'cause')})."
+        f"Caveats: {_plural(rows, 'row')} {states} change as read. No file read was seen to change {lists}; the rest of "
+        f"the program, and code outside those files, was not proven to leave {them} so ({_plural(len(caveats), 'cause')})."
     ]
     for cause in caveats[:MAX_CAUSE_LINES]:
         extra = []

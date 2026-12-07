@@ -23,8 +23,11 @@ reason is a whole-program doubt (constructor identity, caller census, import
 search) states `added`, `removed` or `changed` with those reasons as
 `caveats` (`side`, `reason`, `at`) instead of being `not_established`; any
 other reason, and any reason the comparison does not recognise, still
-withholds it. A consumer that read a stated row as established checks
-`caveats`. A comparison with a caveat is `partial`. The summary gains
+withholds it. A row with no reason at all is withheld too, and names the line,
+when its own agent's list is written to after construction
+(`agent.tools = [...]`), which earlier versions state. A consumer that read a
+stated row as established checks `caveats`. A comparison with a caveat is
+`partial`. The summary gains
 `counts.with_caveats`, `caveats[]`, `findings[].caveats` and
 `findings[].tools[].caveats`, and lists the findings that state a change first.
 

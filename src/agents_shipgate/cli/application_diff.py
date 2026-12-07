@@ -21,12 +21,7 @@ from typing import Any
 
 import typer
 
-from agents_shipgate.cli.application_caveats import (
-    UNCLASSIFIED,
-    changes_a_list,
-    only_caveats,
-    reach_unknown,
-)
+from agents_shipgate.cli.application_caveats import UNCLASSIFIED, changes_a_list, only_caveats
 from agents_shipgate.cli.application_scope import derive_scopes
 from agents_shipgate.cli.application_summary import (
     DETAIL_ROW_LIMIT,
@@ -68,6 +63,13 @@ from agents_shipgate.core.verification_identity import build_engine_requirement
 from agents_shipgate.inputs.agent_construction_identity import (
     source_binding_labels,
     source_construction_label,
+)
+from agents_shipgate.inputs.agent_list_changes import (
+    CHANGED,
+    HANDED_ON,
+    REPLACED,
+    ListChange,
+    list_changes,
 )
 from agents_shipgate.inputs.google_adk import adk_agent_subclasses, load_google_adk_artifacts
 from agents_shipgate.inputs.object_tools import object_display, reading_object_bindings
@@ -130,6 +132,9 @@ class Observations:
     #: Test files under the scope, which never establish the application
     #: (#876): a test double's agent is not the application's agent.
     excluded_tests: list[str] = field(default_factory=list)
+    #: Where each product file may change an agent's lists after it is built, by
+    #: path (#1249 review). Not published: it only withholds a row.
+    changes: dict[str, list[ListChange]] = field(default_factory=dict)
     #: What a gap's reason doubts (``DOUBT_*``), as the code that recorded it
     #: said, by ``(source, agent, tool, reason)`` (#1146). Not published; a gap
     #: without an entry doubts something unclassified.
@@ -228,35 +233,34 @@ class Observations:
                 found[reason] = found.get(reason, frozenset()) | (kinds or frozenset({UNCLASSIFIED}))
         return found
 
-    def list_changes(self, key: tuple[str, str, str], named: frozenset[str] = frozenset()) -> list[str]:
-        """Each recorded change to this agent's capability lists after construction (#1249 review).
+    def list_changed(self, key: tuple[str, str, str], binding: dict[str, Any], *, broadly: bool) -> list[str]:
+        """Why this side's reading of the list a binding is in may not be what its agent holds.
 
-        Only where this side constructs an agent of that name: one recorded
-        for the agent, and one recorded for no agent in a file it is
-        constructed in. The census's names no agent and its reach is not
-        established: it also bears where the row's own reasons name its file
-        (``named``), the module that retains or uses the agent.
+        Not ``broadly``: a write to the agent's own list, which the module
+        that builds it spells (#1249 review). ``broadly``: also every change
+        any product file may make to a list that is not certainly another
+        object's, and every one a reader recorded for the agent or for none.
+        A side that does not build an agent of this name changes nothing of it.
         """
 
-        paths = {path for path, name in self.agents if name == key[1]}
-
-        def bears(gap: dict[str, Any]) -> bool:
-            if gap["agent"] is not None:
-                return gap["agent"] == key[1]
-            source = gap["source"]
-            return (
-                source is None
-                or any(path == source or path.startswith(source + "/") for path in paths)
-                or (reach_unknown(gap["reason"]) and source in named)
-            )
-
+        own = {path for path, name in self.agents if name == key[1]}
+        here = own if broadly else own & {key[0], binding["agent_source"]}
+        found = []
+        for path, changes in self.changes.items() if own else ():
+            for change in changes:
+                tied = path in here and key[1] in change.names and change.kind in {CHANGED, REPLACED}
+                another = change.kind == REPLACED or (
+                    change.own_list and key[1] not in change.names and any((path, name) in self.agents for name in change.names)
+                )
+                if change.capabilities & _lists_of(binding) and (tied or (broadly and not another)):
+                    found.append((not tied, change.kind, path, change.line, _change_reason(path, change, tied=tied)))
+        if found:
+            return [min(found)[-1]]
         return sorted(
-            {
-                gap["reason"]
-                for gap in self.coverage_gaps
-                if paths and gap["tool"] in (None, key[2]) and changes_a_list(gap["reason"]) and bears(gap)
-            }
-        )
+            gap["reason"]
+            for gap in self.coverage_gaps
+            if own and broadly and gap["agent"] in (None, key[1]) and changes_a_list(gap["reason"])
+        )[:1]
 
     def summary(self) -> dict[str, Any]:
         return {
@@ -793,6 +797,10 @@ def _census(
             found = adk_agent_subclasses(tree)
             if found:
                 adk_subclasses[relative] = found
+    result.changes = {
+        path: [change for change in list_changes(tree, text) if not _plain_scope_class(change.built_from, censuses)]
+        for path, (tree, text) in parsed.items()
+    }
     sdk_sources = {path for kind, path in entries if kind == "openai_agents_sdk"}
     for path, census in sorted(censuses.items()):
         if path in sdk_sources:
@@ -1611,11 +1619,15 @@ def _settle_row(
 
     A row that carries a difference and whose every reason is a whole-program
     doubt (``application_caveats``) states ``kind`` and carries those reasons
-    as caveats; any other reason withholds it as ``not_established``. So does
-    a change to the agent's lists after construction that a side records for
-    the agent rather than for the binding, which the row then names, whether
-    or not the row has a reason of its own (``main`` stated such a row with
-    none, #1249 review).
+    as caveats; any other reason withholds it as ``not_established``.
+
+    A list changed after construction (``agent.tools.remove(t)``) was not read
+    where it is changed, so a row that would state its change is withheld, and
+    names that one, where a side may have changed the list
+    (``Observations.list_changed``, #1249 review). A row with no reason of its
+    own is ``main``'s to state: only a write to its own agent's list, where the
+    agent is built, withholds it. One that only #1147 states is withheld by any
+    change its program may make.
     """
 
     # Only a row that carries a difference states it: two sides that read
@@ -1626,29 +1638,41 @@ def _settle_row(
     # namespace write, #1217) and only a constructor doubt at the head.
     sides = {"base": base, "head": head}
     stated = [(reasons, sides[side].reason_doubts(key)) for side, reasons in uncertainty.items() if reasons]
-    caveated = difference and stated and all(only_caveats(reasons, doubts) for reasons, doubts in stated)
-    if caveated or not uncertainty:
-        # A list changed after construction (``agent.tools.remove(t)``,
-        # ``agent.tools = [...]``) was not read where it is changed: a row
-        # that would state its change is withheld and names it (#1249 review).
-        changed = {
-            side: observed.list_changes(key, _named_files(uncertainty.get(side, [])))
-            for side, observed in sides.items()
-        }
-        if any(changed.values()):
-            return "not_established", _with_reasons(uncertainty, changed), []
-    if caveated:
-        # The list and the tool were read on both sides; what is not
-        # established is only what the rest of the program might do. The
-        # row states its change and carries those reasons (#1147, D1).
-        return kind, {}, _caveats(uncertainty, key, before, after, base, head)
-    return ("not_established" if uncertainty else kind), uncertainty, []
+    caveated = bool(difference and stated and all(only_caveats(reasons, doubts) for reasons, doubts in stated))
+    if uncertainty and not caveated:
+        return "not_established", uncertainty, []
+    bound = {"base": before or after, "head": after or before}
+    changed = {side: observed.list_changed(key, bound[side], broadly=caveated) for side, observed in sides.items()}
+    if any(changed.values()):
+        return "not_established", _with_reasons(uncertainty, changed), []
+    # The list and the tool were read on both sides; what is not established
+    # is only what the rest of the program might do. The row states its change
+    # and carries those reasons (#1147, D1).
+    return kind, {}, _caveats(uncertainty, key, before, after, base, head)
 
 
-def _named_files(reasons: list[str]) -> frozenset[str]:
-    """Every file a side's reasons name (``main.py`` of ``an import at main.py:1 retains …``)."""
+_LIST_NAMES = {"tools": "tools", "handoffs": "handoffs", "mcp_servers": "MCP servers", "sub_agents": "sub-agents"}
 
-    return frozenset(place.rsplit(":", 1)[0] for reason in reasons for place in _REASON_PLACE.findall(reason))
+
+def _change_reason(path: str, change: ListChange, *, tied: bool) -> str:
+    """What withholds a row whose agent's list ``change`` changes, or may."""
+
+    names = [name for attribute, name in _LIST_NAMES.items() if attribute in change.capabilities]
+    lists = f"{', '.join(names[:-1])} or {names[-1]}" if len(names) > 1 else names[0]
+    if tied:
+        return f"Its {lists} are changed after construction at {path}:{change.line}, which the comparison does not follow."
+    if change.kind == HANDED_ON:
+        return f"An object's {lists} are handed on at {path}:{change.line}, where they may be changed; it may be this agent."
+    return f"An object's {lists} are changed at {path}:{change.line}; it may be this agent."
+
+
+def _lists_of(binding: dict[str, Any]) -> frozenset[str]:
+    """The agent's attributes a binding may be in: the list its change would change."""
+
+    if "target_source" in binding:
+        return frozenset({"handoffs", "sub_agents"})
+    # An MCP server is in the SDK's own list, or in an ADK agent's tools.
+    return frozenset({"tools", "mcp_servers"} if "object" in binding else {"tools"})
 
 
 def _with_reasons(uncertainty: dict[str, list[str]], more: dict[str, list[str]]) -> dict[str, list[str]]:
