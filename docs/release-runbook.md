@@ -975,12 +975,13 @@ is a regression to fix, not a new state to record.
 (`pengfei-threemoonslab`) for the release's trust roots: the workflows and the
 composite action, `action.yml` and the scripts it runs, the pre-commit hook
 definitions, the trust-root and channel records, the scripts the release
-workflows run, the dependency locks, build configuration and Dependabot rules,
-the manifests behind the required `verify` and `verify-self` checks,
-`SECURITY.md`, and the file itself. `tests/test_release_pipeline.py` fails when
-one of them, or a script `release.yml` or an action starts running, has no
-owner. The file assigns review; it **gates nothing** while the main ruleset
-requires no code-owner review ([§ Effective configuration observed](#effective-configuration-observed--2026-09-09)).
+workflows run and the script modules those import, the dependency locks, build
+configuration and Dependabot rules, the manifests behind the required `verify`
+and `verify-self` checks, `SECURITY.md`, and the file itself.
+`tests/test_release_pipeline.py` fails when one of them, a script a
+`release*.yml` workflow or an action starts running, or a script module one of
+those imports has no owner. The file assigns review; it **gates nothing** while
+the main ruleset requires no code-owner review ([§ Effective configuration observed](#effective-configuration-observed--2026-09-09)).
 Requiring it is #573's ruleset change. `gh api repos/ThreeMoonsLab/agents-shipgate/codeowners/errors`
 lists rules GitHub cannot apply; an empty `errors` array is the read-back.
 

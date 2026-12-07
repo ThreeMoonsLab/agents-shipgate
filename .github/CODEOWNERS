@@ -28,10 +28,13 @@
 /.github/release-trust-roots.json       @pengfei-threemoonslab
 /.github/release-channels.json          @pengfei-threemoonslab
 
-# Scripts the release workflows run to verify, build, seal and publish.
+# Scripts the release workflows (the reusable verification ones included) run
+# to verify, build, seal and publish, and the script modules those import.
 /scripts/_release_support.py            @pengfei-threemoonslab
 /scripts/release_*.py                   @pengfei-threemoonslab
 /scripts/verify_*.py                    @pengfei-threemoonslab
+/scripts/generate_schemas.py            @pengfei-threemoonslab
+/scripts/run_safety_qualification.py    @pengfei-threemoonslab
 
 # Hash-locked dependencies, build configuration and the Dependabot rules
 # that move them.
