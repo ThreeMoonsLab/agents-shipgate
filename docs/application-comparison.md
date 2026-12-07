@@ -412,7 +412,11 @@ file is such a caller when it uses a name it
 imports from a module that binds a builder —
 the builder's own, or one that re-exports it, through any chain of imports,
 star imports and module-level aliases (`make = build`, `REGISTRY = {"r":
-build}`); follows a module that binds one, or a package above one, to it
+build}`), but not where the name is a parameter of the function it is read in
+(`def wrap(build): …`); reads a builder's own name from a package above it
+that binds no such name, which may hand it on lazily (`from svc import
+build`, with a module `__getattr__` or `lazy_loader.attach_stub` in
+`svc/__init__.py`); follows a module that binds one, or a package above one, to it
 (`svc.builders.build`, `b.build` after `from svc import builders as b`) or to
 its namespace (`__dict__`), or hands such a module on as a value
 (`getattr(builders, name)`); loads a module by a name or path that may be one
@@ -475,8 +479,9 @@ read leaves every search open.
 
 One found is a caller census the comparison did not establish: every row of
 the agent states its change with it as a caveat, which names the first such
-line of each file (up to three files, then how many more) and is placed, as
-every caveat is, at the last place it names; the answer is `partial`. For the issue's four files, where `main.py` at the root
+line of each file (those that call a builder first, up to three files, then
+how many more) and is placed, as every caveat is, at the last place it names;
+the answer is `partial`. For the issue's four files, where `main.py` at the root
 still calls `build([read_record, delete_record])`:
 
 ```text
@@ -485,7 +490,7 @@ scope: svc (derived: svc: svc/default_agent.py is an agent file)
 records [partial]: -delete_record (…; 1 caveat below)
   Review: Is it intended that records, as built by the call at svc/default_agent.py:3, no longer holds delete_record?
 Caveats: 1 row states its change as read; the rest of the program was not proven to leave it so (1 cause).
-  - OpenAI Agents SDK agent 'records' at builders.py:14: its constructor caller census is not established: a call of its builder `build` (builders.py:13) in a file the comparison does not read builds another agent named 'records': the repository's main.py:3 calls build. [1 row, base/head]
+  - OpenAI Agents SDK agent 'records' at builders.py:14: its constructor caller census is not established: a call of its builder `build` (builders.py:13) in a file the comparison does not read may build another agent named 'records': the repository's main.py:3 calls build. [1 row, base/head]
 ```
 
 A search that does

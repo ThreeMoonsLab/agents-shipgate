@@ -623,7 +623,7 @@ def test_a_caller_in_a_file_the_comparison_does_not_read_is_found_at_any_scope(r
     assert row["change"] == "removed"
     assert _caveat_places(row) == {place}
     for caveat in row["caveats"]:
-        assert "in a file the comparison does not read builds another agent named 'records'" in caveat["reason"]
+        assert "in a file the comparison does not read may build another agent named 'records'" in caveat["reason"]
         assert f"the repository's {place} " in caveat["reason"]
         assert reason_class(caveat["reason"]) == ELSEWHERE
 
@@ -939,6 +939,7 @@ def test_the_search_costs_what_it_reads_once(case):
         # Committed data: a hex dump, a token. Not a URL, but made of a scheme's characters.
         ("_URL", "deadbeef" * 5_000),
         ("_URL", "aB3-_x9Z" * 5_000),
+        ("_URL", "https" * 8_000),
         ("_PERCENT_FIELD", "%" + "0" * 40_000),
         ("_PERCENT_FIELD", "%(" * 20_000),
     ],
@@ -959,10 +960,157 @@ def test_a_run_of_combining_marks_costs_its_length():
     assert application_evidence._normalized("\uff53vc.builders caf\u0065\u0301") == "svc.builders caf\u00e9"
 
 
-def test_a_url_is_set_aside_and_what_follows_it_is_read():
+@pytest.mark.parametrize(
+    ("text", "read"),
+    [
+        ("see https://svc.builders/build, git+ssh://svc.builders:build", False),
+        ("HTTP://svc.builders/build", False),
+        ("wss://svc.builders:build", False),
+        ("sftp://svc.builders/build", False),
+        ("see https://example.com then svc.builders:build", True),
+        # #1148 review round 6: a URL ends at a quote, a comma or a bracket.
+        ('x=["http://a/b","svc.builders:build"]', True),
+        ("{'u':'http://a/b','f':'svc.builders:build'}", True),
+        ("http://a/b,svc.builders:build", True),
+        ("[docs](https://a/b)svc.builders:build", True),
+        ("<https://a/b>svc.builders:build", True),
+        # Not a scheme that names another host: code here.
+        ("module://svc.builders", True),
+        ("file://svc/builders.py", True),
+    ],
+)
+def test_a_url_is_set_aside_and_what_follows_it_is_read(text, read):
     search = application_evidence._CallerSearch(_searchable({}), [("svc/builders.py", "build")])
-    assert search.spelled_module("see https://svc.builders/build, git+ssh://svc.builders:build") is None
-    assert search.spelled_module("see https://example.com then svc.builders:build") is not None
+    assert (search.spelled_module(text) is not None) is read
+
+
+def test_a_caveat_claims_no_more_than_its_evidence(repo):
+    # A string in a config file is no call: another agent may be built, and
+    # the question is still about the call the comparison read.
+    base = commit(repo, _base("sdk", **{"conf.yaml": "factory: svc.builders:build\n"}))
+    head = commit(repo, {"svc/default_agent.py": AFTER})
+    row = _removed(run(repo, base, head))
+    for caveat in row["caveats"]:
+        assert "in a file the comparison does not read may build another agent named 'records': the repository's conf.yaml:1 names " in caveat["reason"]
+        assert reason_class(caveat["reason"]) == ELSEWHERE
+    assert "records, as built by the call at svc/default_agent.py:3," in row["review_question"]
+    assert "builds another" not in _text(repo, base, head)
+
+
+#: #1148 review round 6: a name that is a parameter of the function it is read
+#: in is not the module or the builder the file imports under it, and any other
+#: use of that name still may be: ``code after the import -> the place's line``.
+_NAMES = "from svc import builders\nfrom svc.builders import build\n"
+PARAMETERS = {
+    "a_module_s_name": ("def f(builders):\n    return list(builders)\n", None),
+    "a_builder_s_name": ("def f(build):\n    return build()\n", None),
+    "every_kind_of_parameter": ("def f(a, /, *build, **builders):\n    return build, builders\n", None),
+    "a_keyword_only_parameter": ("async def f(*, builders):\n    return builders\n", None),
+    "a_method_s": ("class A:\n    def __init__(self, builders):\n        self.x = builders\n", None),
+    "a_lambda_s": ("f = lambda builders: list(builders)\n", None),
+    "an_enclosing_function_s": ("def f(builders):\n    def g():\n        return builders\n    return g\n", None),
+    "read_in_a_class_in_the_function": ("def f(builders):\n    class A:\n        x = builders\n        def m(self):\n            return builders\n", None),
+    "read_in_a_method_of_a_class_that_binds_it": (
+        "def f(builders):\n    class A:\n        builders = 1\n        def m(self):\n            return builders\n", None
+    ),
+    "a_parameter_assigned_again": ("def f(builders=None):\n    builders = builders or []\n    return builders\n", None),
+    "read_in_a_comprehension": ("def f(builders):\n    return [b for b in builders]\n", None),
+    # A default value, an annotation and a decorator are read outside it.
+    "its_default_value": ("def f(builders=builders):\n    return 1\n", 3),
+    "a_keyword_only_default_value": ("def f(*, build=build):\n    return 1\n", 3),
+    "a_lambda_s_default_value": ("f = lambda builders=builders: 1\n", 3),
+    "its_annotation": ("def f(builders: Use[builders]):\n    return 1\n", 3),
+    "its_decorator": ("@use(builders)\ndef f(builders):\n    return 1\n", 3),
+    "its_return_annotation": ("def f(builders) -> Use[builders]:\n    return 1\n", 3),
+    # The function makes the name something else.
+    "imported_in_the_function": ("def f(builders=None):\n    from svc import builders\n    return builders\n", 5),
+    "imported_in_a_function_inside_it": ("def f(builders):\n    def g():\n        from svc import builders\n        return builders\n", 6),
+    "declared_global_inside_it": ("def f(builders):\n    def g():\n        global builders\n        return builders\n", 6),
+    "declared_nonlocal_inside_it": ("def f(builders):\n    def g():\n        nonlocal builders\n        return builders\n", 6),
+    "assigned_in_a_function_inside_it": ("def f(builders):\n    def g():\n        builders = 1\n        return builders\n", 6),
+    "bound_in_a_class_inside_it": ("def f(builders):\n    class A:\n        builders = 1\n        x = builders\n", 6),
+    # Not a parameter of a function it is read in.
+    "another_local": ("def f():\n    builders = 1\n    return builders\n", 5),
+    "a_parameter_of_another_function": ("def f(builders):\n    return 1\n\ndef g():\n    return builders\n", 7),
+    "a_class_attribute_of_the_name": ("class A:\n    def m(self):\n        return builders\n", 5),
+    "the_module_passed_in": ("def f(builders):\n    return builders\n\nf(builders)\n", 6),
+    "the_module_passed_by_name": ("def f(builders):\n    return builders\n\nf(builders=builders)\n", 6),
+}
+
+
+@pytest.mark.parametrize("case", sorted(PARAMETERS))
+def test_a_parameter_is_not_what_the_file_imports_under_its_name(case):
+    code, line = PARAMETERS[case]
+    found, incomplete = _searchable({"main.py": _NAMES + code}).outside_callers([("svc/builders.py", "build")], "svc")
+    assert [item.place for item in found] == ([] if line is None else [f"main.py:{line}"]) and incomplete is None
+
+
+def test_the_files_that_call_a_builder_come_first(repo):
+    spelled = "x = 'svc.builders:build'\n"
+    callers = {
+        "m.py": "from svc import builders as b\n\nb.build([])\n",
+        "n.py": "found.builders.build([])\n",
+        "z.py": "from svc.builders import build\n\nbuild([])\n",
+    }
+    others = {"a.py": spelled, "b.py": spelled, "c.py": "from svc.builders import build\n\nprint(build)\n"}
+    base = commit(repo, _base("sdk", **callers, **others, **{"conf.yaml": "x: svc.builders:build\n"}))
+    head = commit(repo, {"svc/default_agent.py": AFTER})
+    found, _ = _index(repo, head).outside_callers([("svc/builders.py", "build")], "svc")
+    assert [item.path for item in found] == ["m.py", "n.py", "z.py", "a.py", "b.py", "c.py", "conf.yaml"]
+    (reason,) = {caveat["reason"] for caveat in _removed(run(repo, base, head))["caveats"]}
+    assert reason.endswith(
+        ": the repository's m.py:3 uses b.build; the repository's n.py:1 uses builders.build; "
+        "the repository's z.py:3 calls build; and 4 more."
+    )
+
+
+#: #1148 review round 6: a package above the builder that may hand it on
+#: without binding it: ``svc/__init__.py``, ``main.py``, ``main.py``'s place.
+_STUB = "import lazy_loader as lazy\n\n__getattr__, __dir__, __all__ = lazy.attach_stub(__name__, __file__)\n"
+_FROM = "from svc import build\n\nagent = build([])\n"
+LAZY = {
+    "a_stub": (_STUB, _FROM, "main.py:1"),
+    "a_stub_s_attribute": (_STUB, "import svc\n\nagent = svc.build([])\n", "main.py:3"),
+    "a_getattr_of_another_module_s": ("from lib.lazy import find\n\ndef __getattr__(name):\n    return find(__name__, name)\n", _FROM, "main.py:1"),
+    "a_getattr_assigned": ("from lib.lazy import lazy_exports\n\n__getattr__ = lazy_exports(__name__)\n", _FROM, "main.py:1"),
+    "a_name_only_annotated": (f"from typing import Any\n\nbuild: Any\n{_STUB}", _FROM, "main.py:1"),
+    "under_another_name": (_STUB, "from svc import build as make\n\nagent = make([])\n", "main.py:1"),
+    # Not the builder: another name, another package, or a name the package binds.
+    "another_name": (_STUB, "from svc import other\n\nprint(other)\n", None),
+    "another_package": (_STUB, "from lib import build\n\nagent = build([])\n", None),
+    "another_package_s_attribute": (_STUB, "import lib\n\nagent = lib.build([])\n", None),
+    "a_function_of_the_package_s_own": ("def build(x):\n    return x\n", _FROM, None),
+    "a_name_the_package_imports": ("from lib import build\n", _FROM, None),
+    "a_name_the_package_assigns": ("build = other = None\n", _FROM, None),
+    "nothing_imported": (_STUB, "import svc\n\nprint(svc.__name__)\n", None),
+}
+
+
+@pytest.mark.parametrize("case", sorted(LAZY))
+def test_a_builder_s_own_name_read_from_a_package_above_it_is_a_caller(repo, case):
+    init, main, place = LAZY[case]
+    base = commit(repo, _base("sdk", **{"svc/__init__.py": init, "main.py": main}))
+    head = commit(repo, {"svc/default_agent.py": AFTER})
+    result = run(repo, base, head)
+    assert result["comparison_status"] == ("compared" if place is None else "partial")
+    assert _caveat_places(_removed(result)) == (set() if place is None else {place})
+
+
+@pytest.mark.parametrize(
+    ("files", "places"),
+    [
+        # A package further above it, absolute, relative, and under a source directory.
+        ({"app/__init__.py": _STUB, "main.py": "from app import build\n"}, ["main.py:1"]),
+        ({"app/__init__.py": _STUB, "app/main.py": "from . import build\n"}, ["app/main.py:1"]),
+        # No package file to hand it on, and a module of that name.
+        ({"main.py": "from app import build\n"}, []),
+        ({"app/__init__.py": _STUB, "app/build.py": "x = 1\n", "main.py": "from app import build\n"}, []),
+    ],
+)
+def test_a_package_further_above_the_builder_may_hand_it_on(files, places):
+    index = _searchable({"app/svc/__init__.py": "", "app/svc/builders.py": SDK_BUILDERS, **files})
+    found, incomplete = index.outside_callers([("app/svc/builders.py", "build")], "app/svc")
+    assert [item.place for item in found] == places and incomplete is None
 
 
 def test_the_search_keeps_no_syntax_tree(monkeypatch):
@@ -1001,7 +1149,7 @@ LOOKED_UP = {
     # What an assignment gives on: its value, not what calling it returns.
     "a_builder_given_by_an_annotated_assignment": (
         {"lib.py": "from svc.builders import build\n\nmake: object = build\n", "main.py": "from lib import make\n\nmake([])\n"},
-        ["lib.py:3", "main.py:3"],
+        ["main.py:3", "lib.py:3"],
     ),
     "a_builder_given_by_an_augmented_assignment": (
         {"lib.py": "from svc.builders import build\n\nREG = []\nREG += [build]\n", "main.py": "from lib import REG\n\nREG[0]([])\n"},
@@ -1068,7 +1216,7 @@ def test_a_directory_no_import_spells_is_still_a_word_of_a_notebook():
 ENDLESS = {
     "a_module_bound_to_its_own_attribute": "import svc\n\nsvc = svc.builders\n",
     "two_names_in_a_cycle": "import svc.builders as a\n\nb = a\na = b.builders\n",
-    "a_loop_over_its_own_attribute": "from svc import builders\n\ndef up(builders):\n    while builders:\n        builders = builders.parent\n",
+    "a_loop_over_its_own_attribute": "from svc import builders\n\ndef up(builders):\n    while builders:\n        builders = builders.parent\n\nup(builders)\n",
     "a_name_reassigned_from_itself": "from svc.builders import build\n\nbuild = build or build\nmake = build\nbuild = make\n",
 }
 
