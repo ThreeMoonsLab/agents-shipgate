@@ -23,10 +23,12 @@ import io
 import itertools
 import json
 import re
+import shlex
 import urllib.error
 import urllib.request
 import urllib.response
 import zipfile
+from fnmatch import fnmatch
 from pathlib import Path
 from typing import Any
 
@@ -36,6 +38,7 @@ import yaml
 from agents_shipgate.core.manifest_protection import manifest_protection
 from scripts import release_publication
 from scripts._release_support import ReleaseError
+from scripts.audit_dependency_locks import SUBJECTS as AUDIT_SUBJECTS
 from scripts.release_cadence import (
     INTERVAL_DAYS,
     OVERDUE_DAYS,
@@ -2413,6 +2416,7 @@ def test_the_handoff_is_sealed_by_a_job_that_runs_no_candidate_tests() -> None:
     # The sealing job runs no suite, no plugins, no audit.
     assert "pytest" not in commands
     assert "pip_audit" not in commands
+    assert _AUDIT_SCRIPT not in commands
     # And installs no editable project and no ranged dev extra: an unlocked
     # resolve here could rewrite the verifier and the digests it seals.
     assert "pip install -e" not in commands
@@ -3763,6 +3767,315 @@ def test_the_dev_lock_pins_and_hashes_the_whole_closure() -> None:
     assert lockfile.count("--hash=sha256:") > 100
     # No ranged requirement outside the header prose.
     assert not [line for line in _requirement_lines(lockfile) if ">=" in line]
+
+
+# --------------------------------------------------------------------------
+# #1167 — the dependency audit covers the locks the pipelines install
+# --------------------------------------------------------------------------
+
+#: The job in each pipeline that installs the locked closure and audits it.
+_AUDITING_JOBS = (
+    ("ci.yml", "test"),
+    ("release-verify.yml", "tests"),
+    ("release-advisory-verify.yml", "tests"),
+)
+_AUDIT_SCRIPT = "scripts/audit_dependency_locks.py"
+
+
+def _code_lines(script: str) -> list[str]:
+    """A `run:` script's command lines: continuations joined, comments and
+    blank lines dropped, so an explanation of a flag never stands in for it."""
+
+    joined = script.replace("\\\n", " ")
+    return [line for line in joined.splitlines() if line.strip() and not line.lstrip().startswith("#")]
+
+
+def _audits_a_fresh_resolution(script: str) -> bool:
+    """Whether a script runs pip-audit on a project path, which resolves the
+    project's declared ranges in a new environment instead of auditing pins."""
+
+    for line in _code_lines(script):
+        tokens = line.split()
+        for index, token in enumerate(tokens):
+            if token in {"pip_audit", "pip-audit"} or token.endswith("/pip-audit"):
+                if any(argument in {".", "./"} for argument in tokens[index + 1 :]):
+                    return True
+    return False
+
+
+def _expected_audit_argv(subject: str, install: str) -> list[str]:
+    """The one command a subject's step may run. `--check-installed` exactly
+    where the job's `Install` put all of the subject's pins: elsewhere it would
+    fail on pins the job never installs."""
+
+    installed_here = all(f"--requirement {lock}" in install for lock in AUDIT_SUBJECTS[subject])
+    return [
+        "python",
+        _AUDIT_SCRIPT,
+        "--subject",
+        subject,
+        *(["--check-installed"] if installed_here else []),
+        "--out",
+        f"${{RUNNER_TEMP}}/dependency-audit/{subject}",
+    ]
+
+
+def _checked_audit(step: dict[str, Any], install: str) -> str | None:
+    """The subject a step audits, once the step is held to that exact command,
+    or None for a step that runs no audit.
+
+    The script's exit code must be the step's. GitHub runs a step with
+    `bash -e {0}` and no `pipefail`, so `|| true`, `| tee log`, a later line or
+    a step-level `shell:` would each let a failed audit pass. Exit 1
+    (advisories) and exit 2 (incomplete) both fail the job, so the step also
+    carries no `if:` and no `continue-on-error`. Nor does it carry an `env:` or
+    `working-directory:`: `RUNNER_TEMP` redirected elsewhere would leave the
+    evidence outside what the upload step collects. A step holds only its
+    `name` and its `run`.
+    """
+
+    script = str(step.get("run", ""))
+    if _AUDIT_SCRIPT not in script:
+        return None
+    where = step.get("name")
+    lines = _code_lines(script)
+    assert len(lines) == 1, (where, lines)
+    argv = shlex.split(lines[0])
+    assert "--subject" in argv[:-1], (where, argv)
+    subject = argv[argv.index("--subject") + 1]
+    assert subject in AUDIT_SUBJECTS, (where, subject)
+    expected = _expected_audit_argv(subject, install)
+    assert argv == expected, (where, argv)
+    # The quoting too, which `shlex` discards: a single-quoted or escaped
+    # `${RUNNER_TEMP}` parses to the same arguments, but bash leaves it
+    # unexpanded and writes the evidence under the workspace, where the upload
+    # step does not look.
+    assert lines[0].split() == [*expected[:-1], f'"{expected[-1]}"'], (where, lines[0])
+    extra = sorted(set(step) - {"name", "run"})
+    assert not extra, f"audit step {where!r} may hold only `name` and `run`, not {extra}"
+    return subject
+
+
+def _audit_steps(workflow: str, job: str) -> dict[str, dict[str, Any]]:
+    """Each subject a job audits, with its step, position and arguments."""
+
+    install = _install_command(workflow, job)
+    audits: dict[str, dict[str, Any]] = {}
+    for index, step in enumerate(_load_workflow(workflow)["jobs"][job]["steps"]):
+        subject = _checked_audit(step, install)
+        if subject is None:
+            continue
+        assert subject not in audits, (workflow, subject)
+        argv = shlex.split(_code_lines(step["run"])[0])
+        audits[subject] = {
+            "index": index,
+            "step": step,
+            "argv": argv,
+            "out": argv[argv.index("--out") + 1],
+        }
+    return audits
+
+
+#: Edits to an audit step the check refuses. Most would let a failed audit
+#: pass. A redirect would only hide its output, dropping `--check-installed`
+#: would stop comparing the pins with what ran, and an `env:`, a
+#: `working-directory:` or an `--out` whose `${RUNNER_TEMP}` bash does not
+#: expand could move the evidence away from the upload.
+_FAIL_OPEN_AUDITS: tuple[tuple[str, Any], ...] = (
+    ("or-true", lambda step: {**step, "run": step["run"] + " || true"}),
+    ("tee", lambda step: {**step, "run": step["run"] + " | tee audit.log"}),
+    ("semicolon", lambda step: {**step, "run": step["run"] + "; true"}),
+    ("and", lambda step: {**step, "run": step["run"] + " && echo done"}),
+    ("redirect", lambda step: {**step, "run": step["run"] + " > audit.log"}),
+    ("background", lambda step: {**step, "run": step["run"] + " &"}),
+    ("later-line", lambda step: {**step, "run": step["run"] + "\ntrue"}),
+    ("earlier-line", lambda step: {**step, "run": "set +e\n" + step["run"]}),
+    ("no-check-installed", lambda step: {**step, "run": step["run"].replace(" --check-installed", "")}),
+    ("shell", lambda step: {**step, "shell": "bash {0}"}),
+    ("continue-on-error", lambda step: {**step, "continue-on-error": True}),
+    ("if", lambda step: {**step, "if": "github.event_name == 'push'"}),
+    ("env", lambda step: {**step, "env": {"RUNNER_TEMP": "/tmp/not-uploaded"}}),
+    ("working-directory", lambda step: {**step, "working-directory": "docs"}),
+    ("single-quoted-out", lambda step: {**step, "run": step["run"].replace('"', "'")}),
+    (
+        "escaped-out",
+        lambda step: {
+            **step,
+            "run": step["run"].replace('"${RUNNER_TEMP}', "\\${RUNNER_TEMP}").removesuffix('"'),
+        },
+    ),
+)
+
+
+@pytest.mark.parametrize(
+    "mutate", [mutate for _, mutate in _FAIL_OPEN_AUDITS], ids=[name for name, _ in _FAIL_OPEN_AUDITS]
+)
+def test_an_audit_step_that_could_pass_on_a_failed_audit_is_refused(mutate: Any) -> None:
+    job = _load_workflow("ci.yml")["jobs"]["test"]
+    install = _test_step_command(job, "Install")
+    step = _named_step(job, "Dependency audit (test and build locks)")
+
+    # The control: the committed step passes the same check.
+    assert _checked_audit(step, install) == "test-build"
+    with pytest.raises(AssertionError):
+        _checked_audit(mutate(step), install)
+
+
+def test_the_fresh_resolution_detector_recognises_the_form_it_replaced() -> None:
+    assert _audits_a_fresh_resolution("python -m pip_audit .")
+    assert _audits_a_fresh_resolution("# comment\npip-audit --strict \\\n  .")
+    assert not _audits_a_fresh_resolution("# python -m pip_audit .")
+    assert not _audits_a_fresh_resolution("python -m pip_audit --requirement locked.txt --no-deps")
+    assert not _audits_a_fresh_resolution(f"python {_AUDIT_SCRIPT} --subject test-build --out ./x")
+
+
+@pytest.mark.parametrize(("workflow", "job"), _AUDITING_JOBS)
+def test_every_pipeline_audits_each_locked_subject_in_its_own_step(workflow: str, job: str) -> None:
+    """`python -m pip_audit .` resolved the six runtime ranges in a fresh
+    environment, so a green step said nothing about the pytest, hatchling,
+    twine or Sigstore versions the pipeline installed (#1167). Every subject
+    the audit script defines is audited here, under a name that says which
+    locks it covers."""
+
+    document = _load_workflow(workflow)
+    steps = document["jobs"][job]["steps"]
+    # Each step is held to its exact command, `--check-installed` included.
+    audits = _audit_steps(workflow, job)
+
+    assert set(audits) == set(AUDIT_SUBJECTS), workflow
+    names = [audit["step"]["name"] for audit in audits.values()]
+    assert all(name.startswith("Dependency audit (") for name in names), names
+    assert len(set(names)) == len(names), names
+    # No default shell replaces `bash -e` for the job's steps either.
+    for scope in (document, document["jobs"][job]):
+        assert "shell" not in ((scope.get("defaults") or {}).get("run") or {}), workflow
+    install_index = [step.get("name") for step in steps].index("Install")
+    assert all(audit["index"] > install_index for audit in audits.values()), workflow
+    # Not vacuous: the tested-and-built closure is compared with what ran.
+    assert "--check-installed" in audits["test-build"]["argv"]
+    assert "--check-installed" not in audits["release-publishing"]["argv"]
+
+
+def test_no_gating_step_audits_a_fresh_resolution_or_borrows_the_audit_name() -> None:
+    """A fresh-index runtime audit may come back, but only as advice under a
+    name of its own. It can never again be the step called `Dependency audit`."""
+
+    audited = 0
+    for path in sorted(WORKFLOWS.glob("*.yml")):
+        for job_name, job in (_load_workflow(path.name).get("jobs") or {}).items():
+            for step in job.get("steps") or []:
+                script, name = str(step.get("run", "")), str(step.get("name", ""))
+                where = (path.name, job_name, name)
+                if _audits_a_fresh_resolution(script):
+                    assert step.get("continue-on-error") is True, where
+                    assert not name.startswith("Dependency audit"), where
+                if name.startswith("Dependency audit"):
+                    assert _AUDIT_SCRIPT in "\n".join(_code_lines(script)), where
+                    audited += 1
+    assert audited == len(_AUDITING_JOBS) * len(AUDIT_SUBJECTS)
+
+
+@pytest.mark.parametrize(("workflow", "job"), _AUDITING_JOBS)
+def test_the_audit_evidence_is_uploaded_even_when_an_audit_fails(workflow: str, job: str) -> None:
+    document = _load_workflow(workflow)
+    steps = document["jobs"][job]["steps"]
+    audits = _audit_steps(workflow, job)
+    uploads = [
+        (index, step)
+        for index, step in enumerate(steps)
+        if "actions/upload-artifact" in str(step.get("uses"))
+        and "dependency-audit" in str(step["with"]["path"])
+    ]
+
+    assert len(uploads) == 1, workflow
+    index, upload = uploads[0]
+    assert index > max(audit["index"] for audit in audits.values()), workflow
+    # A failed audit is when its evidence is read.
+    assert upload["if"] == "always()", workflow
+    root = upload["with"]["path"].replace("${{ runner.temp }}", "${RUNNER_TEMP}").rstrip("/") + "/"
+    assert all(audit["out"].startswith(root) for audit in audits.values()), (root, workflow)
+    # The same pinned action the workflow already uploads with.
+    assert len(
+        {
+            step["uses"]
+            for other in document["jobs"].values()
+            for step in other.get("steps") or []
+            if "actions/upload-artifact" in str(step.get("uses"))
+        }
+    ) == 1, workflow
+    # No download in the workflow takes the evidence for something else, such
+    # as a coverage fragment or a shard's record.
+    name = upload["with"]["name"]
+    for other in document["jobs"].values():
+        for step in other.get("steps") or []:
+            if "actions/download-artifact" in str(step.get("uses")):
+                selector = step.get("with") or {}
+                assert "name" in selector or "pattern" in selector, (workflow, step.get("name"))
+                assert selector.get("name") != name, workflow
+                assert not fnmatch(name, str(selector.get("pattern", ""))), (workflow, step.get("name"))
+
+
+@pytest.mark.parametrize("workflow", _RELEASE_VERIFICATIONS)
+def test_the_readiness_summary_has_a_row_for_each_audited_subject(workflow: str) -> None:
+    jobs = _load_workflow(workflow)["jobs"]
+    summary = "\n".join(_code_lines(_named_step(jobs["artifact"], "Readiness summary")["run"]))
+    rows = [line for line in summary.splitlines() if "| Dependency audit" in line]
+
+    assert len(rows) == len(AUDIT_SUBJECTS), rows
+    for locks in AUDIT_SUBJECTS.values():
+        assert any(all(Path(lock).name in row for lock in locks) for row in rows), (locks, rows)
+    # The runbook says where a reviewer reads the evidence behind those rows.
+    evidence = next(
+        step["with"]["name"]
+        for step in jobs["tests"]["steps"]
+        if "actions/upload-artifact" in str(step.get("uses"))
+        and "dependency-audit" in str(step["with"]["path"])
+    )
+    assert f"`{evidence}`" in (REPO_ROOT / "docs/release-runbook.md").read_text(encoding="utf-8")
+
+
+def test_the_sealing_toolchain_pins_only_versions_an_audit_queries() -> None:
+    """`constraints/release-seal.txt`, the toolchain that builds and seals the
+    candidate, has no audit subject of its own. Advisories are looked up by
+    name and version, so it is covered as long as every pin it selects is one
+    an audit queries on the same runner. A pin outside the audited locks fails
+    here and needs a subject of its own."""
+
+    from packaging.markers import Marker
+
+    seal = "constraints/release-seal.txt"
+    runners = set()
+    for path in sorted(WORKFLOWS.glob("*.yml")):
+        for job in (_load_workflow(path.name).get("jobs") or {}).values():
+            commands = _job_commands(job)
+            if f"--requirement {seal}" in commands or _AUDIT_SCRIPT in commands:
+                python = _named_step(job, "Set up Python")["with"]["python-version"]
+                runners.add((job["runs-on"], python))
+    # The sealers and the audits evaluate markers in one environment.
+    assert len(runners) == 1, runners
+    ((runner, python),) = runners
+    assert runner == "ubuntu-latest", runner
+    environments = [
+        environment
+        for environment in SUPPORTED_ENVIRONMENTS
+        if environment["sys_platform"] == "linux" and environment["python_version"] == python
+    ]
+    assert environments, python
+
+    def selected(locks: tuple[str, ...], environment: dict[str, str]) -> set[tuple[str, str | None]]:
+        return {
+            (name, pin.version)
+            for lock in locks
+            for name, pins in parse_lock(REPO_ROOT / lock).items()
+            for pin in pins
+            if not pin.marker or Marker(pin.marker).evaluate(environment)
+        }
+
+    for environment in environments:
+        audited = set().union(*(selected(locks, environment) for locks in AUDIT_SUBJECTS.values()))
+        sealing = selected((seal,), environment)
+        assert sealing, environment
+        assert sealing <= audited, sorted(sealing - audited)
 
 
 def _lock_pair(
