@@ -228,12 +228,22 @@ decides, as it does for a reason no reader classified:
 
 A change to an agent's lists after construction is recorded for the agent, or
 for the module that makes it, not for each binding: `agent.tools.remove(t)`,
-`del agent.tools[0]`, a handle to `agent.tools`, a caller's returned handle, or
-an object's lists changed in a module the comparison does not read for that,
-whose reach is not established. On a side that constructs the agent and records
+`agent.tools = [...]`, `del agent.tools[0]`, a handle to `agent.tools`, a
+caller's returned handle, or an object's lists changed in a module the
+comparison does not read for that, whose reach is not established. For
+`diff --application` the readers also count as such a change the list, or the
+agent's namespace (`agent.__dict__`, `vars(agent)`), going anywhere they do not
+recognise as only reading it — a call it is handed to (`drop(agent.tools)`,
+`operator.delitem(agent.tools, 0)`, `list.remove(agent.tools, t)`), a method
+reached on it (`agent.tools.__delitem__(0)`, `agent.__dict__.update(...)`), a
+value it becomes — and the attribute set or reached by name
+(`object.__setattr__(agent, "tools", …)`, `operator.attrgetter("tools")`). A
+change on a value the reader cannot identify bears on the agents of its file;
+the census's on every agent. On a side that constructs the agent and records
 one, the list was not read: the binding read from the construction may be one
-the agent no longer holds. So a row whose own reasons are all the rest of the
-program is withheld there, and names that change too.
+the agent no longer holds. So a row that would state its change is withheld
+there and names that change, whether its own reasons are all the rest of the
+program or it has none.
 
 A comparison with any caveat, as with any withheld candidate, is `partial`;
 `compared` keeps its meaning. The text leads with the findings that state a

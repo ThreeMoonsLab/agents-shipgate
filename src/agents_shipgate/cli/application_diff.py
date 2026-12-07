@@ -21,7 +21,12 @@ from typing import Any
 
 import typer
 
-from agents_shipgate.cli.application_caveats import UNCLASSIFIED, changes_a_list, only_caveats
+from agents_shipgate.cli.application_caveats import (
+    UNCLASSIFIED,
+    changes_a_list,
+    only_caveats,
+    reach_unknown,
+)
 from agents_shipgate.cli.application_scope import derive_scopes
 from agents_shipgate.cli.application_summary import (
     DETAIL_ROW_LIMIT,
@@ -226,18 +231,30 @@ class Observations:
     def list_changes(self, key: tuple[str, str, str]) -> list[str]:
         """Each recorded change to this agent's capability lists after construction (#1249 review).
 
-        Only where this side constructs an agent of that name. A change the
-        census records names no agent: which agents it reaches is not
-        established, so it may reach this one.
+        Only where this side constructs an agent of that name: one recorded
+        for the agent, one recorded for a file it is constructed in (a value
+        the reader could not identify there), and one the census records,
+        which names no agent and whose reach is not established, so it may
+        reach this one wherever it is.
         """
 
-        if all(name != key[1] for _path, name in self.agents):
-            return []
+        paths = {path for path, name in self.agents if name == key[1]}
+
+        def bears(gap: dict[str, Any]) -> bool:
+            if gap["agent"] is not None:
+                return gap["agent"] == key[1]
+            source = gap["source"]
+            return (
+                source is None
+                or reach_unknown(gap["reason"])
+                or any(path == source or path.startswith(source + "/") for path in paths)
+            )
+
         return sorted(
             {
                 gap["reason"]
                 for gap in self.coverage_gaps
-                if gap["agent"] in (None, key[1]) and gap["tool"] in (None, key[2]) and changes_a_list(gap["reason"])
+                if paths and gap["tool"] in (None, key[2]) and changes_a_list(gap["reason"]) and bears(gap)
             }
         )
 
@@ -1596,7 +1613,9 @@ def _settle_row(
     doubt (``application_caveats``) states ``kind`` and carries those reasons
     as caveats; any other reason withholds it as ``not_established``. So does
     a change to the agent's lists after construction that a side records for
-    the agent rather than for the binding, which the row then names.
+    the agent rather than for the binding, which the row then names, whether
+    or not the row has a reason of its own (``main`` stated such a row with
+    none, #1249 review).
     """
 
     # Only a row that carries a difference states it: two sides that read
@@ -1607,17 +1626,19 @@ def _settle_row(
     # namespace write, #1217) and only a constructor doubt at the head.
     sides = {"base": base, "head": head}
     stated = [(reasons, sides[side].reason_doubts(key)) for side, reasons in uncertainty.items() if reasons]
-    if difference and stated and all(only_caveats(reasons, doubts) for reasons, doubts in stated):
+    caveated = difference and stated and all(only_caveats(reasons, doubts) for reasons, doubts in stated)
+    if caveated or not uncertainty:
+        # A list changed after construction (``agent.tools.remove(t)``,
+        # ``agent.tools = [...]``) was not read where it is changed: a row
+        # that would state its change is withheld and names it (#1249 review).
         changed = {side: observed.list_changes(key) for side, observed in sides.items()}
-        if not any(changed.values()):
-            # The list and the tool were read on both sides; what is not
-            # established is only what the rest of the program might do. The
-            # row states its change and carries those reasons (#1147, D1).
-            return kind, {}, _caveats(uncertainty, key, before, after, base, head)
-        # A list changed after construction (``agent.tools.remove(t)``) was
-        # not read where it is changed: the row is withheld, as it was before
-        # #1147, and names the change (#1249 review).
-        uncertainty = _with_reasons(uncertainty, changed)
+        if any(changed.values()):
+            return "not_established", _with_reasons(uncertainty, changed), []
+    if caveated:
+        # The list and the tool were read on both sides; what is not
+        # established is only what the rest of the program might do. The
+        # row states its change and carries those reasons (#1147, D1).
+        return kind, {}, _caveats(uncertainty, key, before, after, base, head)
     return ("not_established" if uncertainty else kind), uncertainty, []
 
 
