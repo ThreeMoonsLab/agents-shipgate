@@ -1787,11 +1787,15 @@ def test_the_publication_lock_carries_the_signer() -> None:
     # it. Followed literally, a command naming two of the three fails
     # scripts/verify_dependency_lock.py as soon as `packaging` has a newer
     # release than the third pins. Both headers this change wrote name all.
+    # The adoption harness's lock is compiled against dev.txt and
+    # build-backend.txt and installed beside them (#1033), so a refresh that
+    # moves dev.txt's closure has to recompile it too.
     chain = _co_installed_chain("constraints/release-publish.txt", CO_INSTALLED)
     assert chain == {
         "constraints/release-publish.txt",
         "constraints/build-backend.txt",
         "constraints/dev.txt",
+        "constraints/harness.txt",
     }
     for lock in ("constraints/release-publish.txt", "constraints/build-backend.txt"):
         lock_header = (REPO_ROOT / lock).read_text(encoding="utf-8").split(DECLARATION_SENTINEL)[0]
