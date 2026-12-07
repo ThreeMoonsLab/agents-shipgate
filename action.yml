@@ -548,6 +548,7 @@ runs:
         CONFIG: ${{ inputs.config }}
         REGISTRY_REPO_LABEL: ${{ inputs.registry_repo_label }}
         SHIPGATE_EXIT_CODE: ${{ steps.scan.outputs.exit_code }}
+        VERIFY_MODE: ${{ inputs.verify_mode }}
         INPUT_HEAD_REF: ${{ inputs.head_ref }}
         EVALUATED_HEAD_SHA: ${{ github.sha }}
       run: |
@@ -612,6 +613,7 @@ runs:
         CONFIG: ${{ inputs.config }}
         REGISTRY_PATH: ${{ inputs.registry_path }}
         SHIPGATE_EXIT_CODE: ${{ steps.scan.outputs.exit_code }}
+        VERIFY_MODE: ${{ inputs.verify_mode }}
         INPUT_HEAD_REF: ${{ inputs.head_ref }}
         EVALUATED_HEAD_SHA: ${{ github.sha }}
       run: |
@@ -647,9 +649,10 @@ runs:
       env:
         SHIPGATE_PYTHON: ${{ steps.install.outputs.python }}
         OUTPUT_DIR: ${{ inputs.output_dir }}
-        # What the run step did: a receipt counts only after a CLI that
+        # What the run step did: a receipt counts only after a `verify` that
         # completed, for the repository and head it evaluated (#1165).
         SHIPGATE_EXIT_CODE: ${{ steps.scan.outputs.exit_code }}
+        VERIFY_MODE: ${{ inputs.verify_mode }}
         INPUT_HEAD_REF: ${{ inputs.head_ref }}
         EVALUATED_HEAD_SHA: ${{ github.sha }}
       run: |

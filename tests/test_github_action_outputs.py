@@ -735,3 +735,28 @@ def test_only_a_completed_run_has_a_result_for_the_other_steps(tmp_path) -> None
     assert check_evidence(output_dir, ActionInvocation(exit_code="", head="")) == (
         "agents-shipgate recorded no exit code, so this run has no verification result"
     )
+
+
+def test_after_a_scan_no_verifier_is_this_runs(tmp_path) -> None:
+    """`scan` writes no verifier.json, so one beside its report is an earlier run's."""
+
+    from scripts.github_action_outputs import ActionInvocation, check_evidence
+
+    output_dir = tmp_path / "reports"
+    output_dir.mkdir()
+    _write_json(output_dir / "report.json", {"release_decision": {"decision": "passed"}})
+    scan = ActionInvocation.from_env({"SHIPGATE_EXIT_CODE": "0", "VERIFY_MODE": "scan"})
+    assert scan.scan
+    # The scan's own report publishes as before.
+    assert extract_outputs(output_dir, invocation=scan)["decision"] == "passed"
+
+    _write_json(output_dir / "verifier.json", {
+        "verifier_schema_version": "0.4", "merge_verdict": "mergeable",
+        "can_merge_without_human": True,
+    })
+    with pytest.raises(ValueError, match="scan writes no verifier.json"):
+        extract_outputs(output_dir, invocation=scan)
+    assert "scan writes no verifier.json" in (check_evidence(output_dir, scan) or "")
+    # Only `scan` exactly is the scan route, as in the run step; the default is `verify`.
+    for env in ({}, {"VERIFY_MODE": "verify"}, {"VERIFY_MODE": " scan"}):
+        assert not ActionInvocation.from_env({"SHIPGATE_EXIT_CODE": "0", **env}).scan

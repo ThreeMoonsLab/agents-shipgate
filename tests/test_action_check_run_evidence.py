@@ -814,6 +814,39 @@ def test_a_second_use_publishes_only_its_own_files(completed, tmp_path: Path) ->
     }
 
 
+def test_a_scan_use_never_publishes_an_earlier_uses_verify_result(
+    completed, tmp_path: Path,
+) -> None:
+    """A scan that completes leaves the top level alone when it reads two manifests.
+
+    `scan` writes no `verifier.json`, and a scan of one manifest removes any
+    there. A scan of several writes each report into a directory of its own, so
+    an earlier `verify` use's complete set, for the same head, stays at the top
+    level. It is not this use's result: the outputs step refuses it, and the
+    check, which a scan never passes, does not pass on it.
+    """
+
+    run = completed(PASSED).copy_to(tmp_path)
+    earlier = _json(run.reports / "verification-receipt.json")["receipt_id"]
+    shutil.copy(run.workspace / "shipgate.yaml", run.workspace / "shipgate-copy.yaml")
+    _enable_every_publisher(run)
+    _rerun(run, tmp_path / "rerun", verify_mode="scan", config="shipgate*.yaml",
+           check_run_policy="advisory")
+    assert run.outputs["scan"]["exit_code"] == "0", run.logs
+    assert "Scanning 2 manifests" in run.logs[RUN]
+    assert _json(run.reports / "verification-receipt.json")["receipt_id"] == earlier
+
+    _publish(run, tmp_path / "scratch", EVERY_PUBLISHER)
+
+    assert run.outcomes["report_outputs"] == "failure"
+    assert "scan writes no verifier.json" in run.logs[EXTRACT]
+    assert run.outputs["report_outputs"] == {}
+    assert "attestation skipped: this run has no validated result" in run.logs[ATTEST]
+    assert run.outcomes[ANNOTATE] == "skipped"
+    assert NO_RESULT_NOTE in run.pr_comments[0]["body"]
+    _assert_no_verdict(run, "advisory", reason="scan writes no verifier.json")
+
+
 @pytest.mark.parametrize("verify_mode", ["verify", "scan"])
 def test_a_refused_directory_is_untouched_by_every_action_step(
     completed, tmp_path: Path, verify_mode: str,
@@ -1074,7 +1107,7 @@ def test_every_reader_of_the_evidence_sees_what_the_run_step_did() -> None:
 
     run, extract, payload, create = (_step(name) for name in (RUN, EXTRACT, PAYLOAD, CREATE))
     for reader in (_step(ATTEST), _step(BUNDLE), extract, payload):
-        for variable in ("INPUT_HEAD_REF", "EVALUATED_HEAD_SHA"):
+        for variable in ("INPUT_HEAD_REF", "EVALUATED_HEAD_SHA", "VERIFY_MODE"):
             assert reader["env"][variable] == run["env"][variable]
         assert reader["env"]["SHIPGATE_EXIT_CODE"] == "${{ steps.scan.outputs.exit_code }}"
     for checker, artifact in ((_step(ATTEST), "attestation.json"),

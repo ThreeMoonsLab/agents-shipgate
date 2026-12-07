@@ -1602,7 +1602,10 @@ run either. The check step now posts only the payload this run built.
   complete. After a run that completed, a receipt counts only when the
   verification plan it binds names the evaluated workspace's repository and
   the commit the run step's `--head` resolves to, read with the engine's own
-  Git helpers.
+  Git helpers. After a `verify_mode: scan` run, a `verifier.json` in the
+  directory is an earlier run's, since `scan` writes none, and the directory
+  is refused: a scan of several manifests writes each report beneath it and
+  leaves its top level as it found it.
 - **A run that completed:** the outputs step publishes as before when the
   directory validates, and fails with empty outputs when it does not. Its
   internal `evidence` output is `validated`.
@@ -1650,11 +1653,26 @@ run either. The check step now posts only the payload this run built.
 - **The uploaded report artifact** is still the output directory. For a run
   without a validated result it is kept for diagnosis only: nothing in it is
   validated as that run's result.
+- **The output directory is checked before anything touches it.** Before the
+  run step removes the Action's own files or runs the CLI, it applies the
+  verifier's own output-directory checks (`github_action_outputs.py
+  --check-output-directory`), in `scan` mode too. An `output_dir` that is the
+  workspace root or an ancestor of it, is not a directory, is reached through
+  a link inside the checkout, overlaps the manifest, `baseline`, `diff_from`,
+  `registry_path` or a policy pack, lies inside `.git`, or holds repository
+  content by the rule `verify` refuses an output directory by (files
+  committed there, staged or untracked files that are not Shipgate artifacts,
+  a trust root; with engine `1.0.0`, which predates that rule, tracked files
+  and a trust root) is refused. The run step records `exit_code` `2` and runs no CLI, and no
+  later step reads, writes or uploads the directory: the outputs step is
+  skipped, so its outputs are empty, and no Check Run is created for that
+  run. The PR comment, when enabled, is the no-result note, and the job fails.
 
 **What does not change.** No input or Action output is added, renamed or
 removed; `evidence`, `payload_sha256` and the environment the steps read are
 internal to the composite. No schema, contract version, check ID, exit code or
-merge verdict moves. A run that completes keeps its outputs, annotations,
+merge verdict moves, except the `exit_code` of a run whose `output_dir` is
+refused, above. A run that completes keeps its outputs, annotations,
 comment, attestation, org bundle and check conclusion under every policy:
 `mergeable` passes, `blocked` fails, and `human_review_required` is `neutral`
 under `advisory` and `blocked-fails` and `failure` under `require-mergeable`.
@@ -1679,10 +1697,20 @@ The check still mirrors the verdict and never replaces the release gate.
   use wrote is published again, and if it completes, the first use's
   attestation, org bundle, host grants, org status, annotations and payload
   are gone before it runs. A later step that read one of those files after the
-  second use, expecting the first use's, must copy it elsewhere in between.
+  second use, expecting the first use's, must copy it elsewhere in between. A
+  `scan` use that finds an earlier use's `verifier.json` still there, as a
+  scan of several manifests does, fails its outputs step and states no
+  verdict; give each use an `output_dir` of its own.
 - If the payload step itself fails, no check is created for that run. A branch
   protection rule that requires the check then waits, rather than reading an
-  earlier payload.
+  earlier payload. The same holds for a run whose `output_dir` is refused.
+- A workflow whose `output_dir` holds repository content (anything committed
+  there, or staged or untracked files that are not Shipgate artifacts) must
+  point it at a directory that holds nothing but Shipgate's own uncommitted
+  artifacts. `verify` already refused such a directory, but the Action's later
+  steps went on to read and upload it. `scan` does not refuse it, so a
+  `verify_mode: scan` workflow whose `output_dir` holds, say, a committed
+  `.gitkeep` or files of its own used to run and now fails with exit code `2`.
 - A workflow that reads files from the uploaded artifact of a failed run must
   treat them as unvalidated.
 
