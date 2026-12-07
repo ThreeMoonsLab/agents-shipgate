@@ -10,9 +10,12 @@ unobservable, so:
 - a call in a file the comparison does not read, by any route the search
   cannot rule out, is a caller census the comparison did not establish: the
   answer is ``partial`` and every row of the agent carries it as a caveat that
-  names the place. The comparison reads only the ``.py`` files inside its
-  scope, so that is a Python file outside it and, at any scope, the root
-  included, a script without an extension, a notebook or a config file;
+  names the place. The comparison reads only the ``.py`` files its caller
+  census walks inside its scope, so that is a Python file outside it or under
+  a directory the census skips and, at any scope, the root included, a
+  ``.pyw`` file, a script without an extension, a notebook or a config file.
+  Test code is no caller, but the census reads ``test.py`` and ``tests.py``,
+  so inside the scope they are;
 - a search that did not finish is the same caveat, naming why;
 - every row of such an agent, and its review question, names the call that
   built the agent it is about (``svc/default_agent.py:3``);
@@ -683,52 +686,125 @@ def test_a_virtual_environment_is_one_whatever_kind_of_entry_marks_it(repo, kind
 
 
 @pytest.mark.parametrize(
-    "files",
+    ("files", "args"),
     [
-        {"svc/build/run.py": _PY_CALL},
-        {"svc/fixtures/run.py": _PY_CALL},
+        ({"svc/build/run.py": _PY_CALL}, ()),
+        ({"svc/fixtures/run.py": _PY_CALL}, ()),
         # A directory named like one, without ``pyvenv.cfg``.
-        {"svc/env/run.py": _PY_CALL},
+        ({"svc/env/run.py": _PY_CALL}, ()),
         # ``pyvenv.cfg`` in the scope's own directory selects nothing below it.
-        {"svc/pyvenv.cfg": "home = /usr/bin\n", "svc/run.py": _PY_CALL},
+        ({"svc/pyvenv.cfg": "home = /usr/bin\n", "svc/run.py": _PY_CALL}, ()),
+        # Test code to discovery and the search, but the census reads them:
+        # inside the scope, the root included, they are callers.
+        ({"svc/test.py": _PY_CALL}, ()),
+        ({"svc/tests.py": _PY_CALL}, ()),
+        ({"test.py": _PY_CALL}, ("--scope", ".")),
     ],
-    ids=["build", "fixtures", "env", "scope_pyvenv"],
+    ids=["build", "fixtures", "env", "scope_pyvenv", "test_py", "tests_py", "test_py_at_the_root"],
 )
-def test_python_the_caller_census_reads_is_not_searched(repo, files):
+def test_python_the_caller_census_reads_is_not_searched(repo, files, args):
     # The census reads the call: the agent is built twice, so no row is stated
     # and the search names no caller in a file it reads.
     base = commit(repo, _base("sdk", **files))
     head = commit(repo, {"svc/default_agent.py": AFTER})
-    result = run(repo, base, head)
+    result = run(repo, base, head, *args)
     assert result["comparison_status"] == "partial"
     assert [row for row in result["rows"] if row["change"] != "not_established"] == []
     assert any("more than once" in reason for reason in result["head"]["limits"])
     assert not any("the comparison does not read" in reason for reason in result["head"]["limits"])
 
 
-@pytest.mark.parametrize("path", ["svc/test.py", "svc/tests.py", "svc/test_run.py", "svc/run_test.py", "svc/tests/run.py"])
-def test_test_code_is_read_by_neither_by_one_rule(repo, path):
-    # The census and the search read by one test rule (``core.paths.is_test_path``):
-    # a call from test code is no caller of the product's agent.
+def test_a_link_named_test_py_inside_the_scope_is_still_the_census_s_limit(repo):
+    # The census reads ``test.py``, so one that is a link is a caller it
+    # cannot follow, as any other ``.py`` link is.
+    (repo / "svc").mkdir()
+    (repo / "svc/test.py").symlink_to("../elsewhere.py")
+    base = commit(repo, _base("sdk"))
+    head = commit(repo, {"svc/default_agent.py": AFTER})
+    result = run(repo, base, head)
+    assert result["comparison_status"] == "partial"
+    assert any("test.py is a link; a caller behind it is not read" in limit for limit in result["head"]["limits"])
+
+
+@pytest.mark.parametrize(
+    "path",
+    ["svc/test_run.py", "svc/run_test.py", "svc/conftest.py", "svc/tests/run.py", "test.py", "tests.py", "lib/test.py"],
+)
+def test_test_code_is_no_caller(repo, path):
+    # By the census's rule inside the scope and discovery's outside it, where
+    # ``test.py`` and ``tests.py`` are test code too.
     base = commit(repo, _base("sdk", **{path: _PY_CALL}))
     head = commit(repo, {"svc/default_agent.py": AFTER})
     result = run(repo, base, head)
     assert result["comparison_status"] == "compared"
 
 
+def _documented_test_code(path: str) -> bool:
+    """The search's test rule as docs/application-comparison.md states it, spelled here on its own."""
+
+    *directories, name = path.split("/")
+    return (
+        "test" in directories
+        or "tests" in directories
+        or name in {"test.py", "tests.py", "conftest.py"}
+        or name.startswith("test_")
+        or name.endswith("_test.py")
+    )
+
+
+@pytest.mark.parametrize("scope", ["svc", "."])
+def test_every_product_file_is_read_by_the_census_or_by_the_search(repo, scope):
+    # Over every kind of directory and file, inside the scope and outside it:
+    # the census's real walk reads it, or the search does, or it is test code
+    # by the documented rule; and never both, which would be a false caveat.
+    from agents_shipgate.cli.application_evidence import read_by_comparison
+    from agents_shipgate.inputs.builder_calls import BuilderCalls
+    from agents_shipgate.inputs.python_imports import ImportResolver
+
+    script = "#!/usr/bin/env python3\n" + _PY_CALL
+    contents = {
+        **dict.fromkeys(["run.py", ".hidden.py", "test.py", "tests.py", "conftest.py", "test_run.py"], _PY_CALL),
+        **dict.fromkeys(["run_test.py", "tests_util.py", "run.pyw", "test_run.pyw"], _PY_CALL),
+        **dict.fromkeys(["run", "test_run"], script),
+        **dict.fromkeys(["demo.ipynb", "test_demo.ipynb"], _notebook(_PY_CALL)),
+        **dict.fromkeys(["conf.yaml", "test_conf.toml"], "name = 'x'\n"),
+    }
+    directories = [
+        *("", "lib/", "testing/", "build/", "test_data/", "test_data/deep/", "test/", "tests/", "lib/tests/"),
+        *(".github/", "lib/.claude/deep/", "__pycache__/", "node_modules/x/", "lib/site-packages/", "env/", "env/lib/"),
+    ]
+    files = {
+        f"{side}{directory}{name}": content
+        for side in ("svc/", "other/")
+        for directory in directories
+        for name, content in contents.items()
+    }
+    files |= {f"{side}env/pyvenv.cfg": "home = /usr/bin\n" for side in ("svc/", "other/")}
+    index = _index(repo, commit(repo, files))
+    root = (repo / scope).resolve()
+    walked = BuilderCalls(ImportResolver(root))._inventory()
+    census = {path.relative_to(repo.resolve()).as_posix() for path in walked}
+    # ``read_by_comparison`` is exactly what the census's walk reads.
+    assert {path for path in files if read_by_comparison(path, scope, index.virtualenvs)} == census
+    searched = {path for path in index.texts if path not in census} | set(index.other_texts().texts)
+    assert index.incomplete is None and index.other_texts().incomplete is None and not index.other_texts().skipped
+    assert census & searched == set()
+    unread = set(files) - census - searched
+    assert [path for path in sorted(unread) if not _documented_test_code(path)] == []
+    # The one difference between the rules: the census reads these two.
+    assert {"svc/test.py", "svc/lib/tests.py"} <= census
+    assert ("other/test.py" in census) is (scope == ".") and "other/test.py" not in searched
+
+
 def test_the_census_predicate_is_the_one_its_walk_skips_by():
-    from agents_shipgate.cli.discovery.signals import _is_test_path
-    from agents_shipgate.core.paths import is_test_path
     from agents_shipgate.inputs.builder_calls import census_reads, census_skips_directory
 
     venv = {"lib/env"}.__contains__
-    read = ["run.py", ".x.py", "build/run.py", "lib/env2/run.py", "testing/run.py", "tests_util.py"]
+    read = ["run.py", ".x.py", "build/run.py", "lib/env2/run.py", "testing/run.py", "tests_util.py", "test.py", "a/tests.py"]
     skipped = [
         "run.pyw",
         "run",
         "notes.ipynb",
-        "test.py",
-        "tests.py",
         "conftest.py",
         "test_run.py",
         "run_test.py",
@@ -747,9 +823,6 @@ def test_the_census_predicate_is_the_one_its_walk_skips_by():
     assert [d for d in (".git", "__pycache__", "node_modules", "site-packages", "test_data") if not census_skips_directory(d)] == []
     # ``tests/`` itself is walked, and all under it is test code.
     assert census_skips_directory("build") is False and census_skips_directory("tests") is False
-    # Discovery's test rule is the census's.
-    for path in [*read, *skipped]:
-        assert _is_test_path(path) == is_test_path(path)
 
 
 @pytest.mark.parametrize(("path", "args"), [("svc/x.toml", ()), ("conf/x.toml", ()), ("svc/x.toml", ("--scope", "."))])

@@ -374,12 +374,14 @@ does not read, for code that may reach one of the builders the arguments pass
 through: every other Python file (outside the scope, or under a directory
 the census skips inside it) and, wherever it is, the root included, a `.pyw`
 file, a script without an extension that runs Python, a notebook, and a
-TOML, CFG, INI or YAML file. Test code is read by neither: the census, the
-search and discovery share one rule, a file under a `test/` or `tests/`
-directory, or named `test_*.py`, `*_test.py`, `test.py`, `tests.py` or
-`conftest.py`. So `test/run.py` and `scripts/test_smoke.py` are not read,
-but `tests_util.py` and `testing/run.py` are, and a file in a directory
-named `test_*` (`test_data/run.py`), which the census skips, is searched. A
+TOML, CFG, INI or YAML file. Test code is not searched, by the path rule
+discovery uses: a file under a `test/` or `tests/` directory, or named
+`test_*`, `*_test.py`, `test.py`, `tests.py` or `conftest.py`. So
+`test/run.py` and `scripts/test_smoke.py` are not read, but `tests_util.py`
+and `testing/run.py` are, and a file in a directory named `test_*`
+(`test_data/run.py`), which the census skips, is searched. The census's own
+rule differs in one way: it reads `test.py` and `tests.py`, so inside the
+scope a call in one is read as a caller, and outside it is test code. A
 file is such a caller when it uses a name it
 imports from a module that binds a builder —
 the builder's own, or one that re-exports it, through any chain of imports,

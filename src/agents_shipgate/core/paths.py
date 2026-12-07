@@ -1,11 +1,9 @@
-"""Path helpers every layer shares: showing a path, finding a link in it, and telling test code.
+"""Two path helpers every layer shares: showing a path, and finding a link in it.
 
-The first two used to be copied into the modules that needed them — a root-relative
+Both used to be copied into the modules that needed them — a root-relative
 display path into seventeen modules and the symlink-chain walk into seven — and
 the copies had begun to differ in ways nobody chose (#1031). Each difference a caller depends on is
-now a named argument here, so a reader sees it at the call site. The test-code
-rule had two copies too, discovery's and the builder caller census's, which
-differed on ``test.py`` and ``tests.py`` (#1148).
+now a named argument here, so a reader sees it at the call site.
 
 A leaf module: standard library only, so adapters, checks and the CLI can all
 import it.
@@ -15,27 +13,6 @@ from __future__ import annotations
 
 from pathlib import Path
 from typing import Literal
-
-#: Conventional test module filenames that carry no ``test_`` prefix, so the
-#: prefix rule alone reads them as product code.
-TEST_MODULE_NAMES = frozenset({"conftest.py", "test.py", "tests.py"})
-
-
-def is_test_path(path: str) -> bool:
-    """Whether a relative ``path`` is test code rather than product code.
-
-    It is when a directory on the way is named ``test`` or ``tests``, or when
-    its last component is named ``test_*``, ``*_test.py``, ``test.py``,
-    ``tests.py`` or ``conftest.py``. Discovery asks it of a file; the builder
-    caller census asks it of every entry it walks, so the census also skips a
-    directory named ``test_*`` (``test_data/``) and all under it.
-    """
-
-    parts = Path(path).parts
-    if any(part in {"test", "tests"} for part in parts[:-1]):
-        return True
-    name = Path(path).name
-    return name in TEST_MODULE_NAMES or name.startswith("test_") or name.endswith("_test.py")
 
 
 def display_path(

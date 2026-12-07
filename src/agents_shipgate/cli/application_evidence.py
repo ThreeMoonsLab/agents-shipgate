@@ -1732,7 +1732,8 @@ def read_by_comparison(path: str, scope: str, virtualenvs: frozenset[str] = froz
     census reads (#1148).
 
     The census (``builder_calls.census_reads``) reads the ``.py`` files inside
-    the scope but test code and those under a directory it skips: a hidden
+    the scope (``test.py`` and ``tests.py`` included, which are test code to
+    the caller search) but test code and those under a directory it skips: a hidden
     one (``.github/``), ``__pycache__``, ``node_modules``, ``site-packages``,
     a test directory (``test_data/``) or a virtual environment, a directory
     that ``virtualenvs`` (repository paths of directories holding
