@@ -3011,7 +3011,7 @@ def _outside_callers(side: Observations, scope: str, index: Callable[[], Evidenc
         message = (
             f"{lead}: its constructor caller census is not established: a call of its "
             f"builder{'s' if len(builders) > 1 else ''} {spelled} in a file the comparison does not read "
-            f"builds another agent named {agent!r}: {'; '.join(detail)}."
+            f"may build another agent named {agent!r}: {'; '.join(detail)}."
         )
         bindings = [key[2] for key in side.bindings if key[:2] == (source, agent)]
         for tool in [None, *bindings]:
