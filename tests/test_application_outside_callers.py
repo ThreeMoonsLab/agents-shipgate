@@ -986,6 +986,83 @@ def test_the_search_keeps_no_syntax_tree(monkeypatch):
     assert len(trees) >= 60 and max(alive) <= 2
 
 
+#: What the search finds by looking a name up: ``Python files -> places``, for
+#: ``svc/builders.py``'s ``build`` searched for outside ``svc``.
+LOOKED_UP = {
+    # A name longer than any path of the repository matches by its end, unless
+    # it starts with one of the repository's own top-level names.
+    "a_long_prefix_on_an_import": ({"main.py": "import mypkg.a.b.c.svc.builders as b\n\nb.build([])\n"}, ["main.py:3"]),
+    "a_long_prefix_in_a_string": ({"main.py": "x = 'mypkg.a.b.c.svc.builders:build'\n"}, ["main.py:1"]),
+    "a_long_name_of_the_repository_s_own": ({"main.py": "x = 'svc.a.b.c.svc.builders:build'\n"}, []),
+    # A module another module binds, named through it.
+    "a_module_re_exported_and_named_in_a_string": (
+        {"lib.py": "from svc import builders as b\n", "main.py": "x = find('lib:b')\n"}, ["main.py:1"]
+    ),
+    # What an assignment gives on: its value, not what calling it returns.
+    "a_builder_given_by_an_annotated_assignment": (
+        {"lib.py": "from svc.builders import build\n\nmake: object = build\n", "main.py": "from lib import make\n\nmake([])\n"},
+        ["lib.py:3", "main.py:3"],
+    ),
+    "a_builder_given_by_an_augmented_assignment": (
+        {"lib.py": "from svc.builders import build\n\nREG = []\nREG += [build]\n", "main.py": "from lib import REG\n\nREG[0]([])\n"},
+        ["lib.py:4", "main.py:3"],
+    ),
+    "an_agent_a_call_returned": (
+        {"lib.py": "from svc.builders import build\n\nagent = build([])\n", "main.py": "from lib import agent\n\nprint(agent)\n"},
+        ["lib.py:3"],
+    ),
+    # A module loaded by a computed name, where any one use of it counts.
+    "a_loaded_module_handed_on_then_read": (
+        {"main.py": "import importlib\n\nm = importlib.import_module(name)\nprint(m)\nm.setup()\n"}, ["main.py:3"]
+    ),
+    "a_loaded_module_read_then_handed_on": (
+        {"main.py": "import importlib\n\nm = importlib.import_module(name)\nm.setup().x.y.z\nprint(m)\n"}, ["main.py:3"]
+    ),
+    "a_loaded_module_only_read": ({"main.py": "import importlib\n\nm = importlib.import_module(name)\nm.setup()\n"}, []),
+}
+
+
+@pytest.mark.parametrize("case", sorted(LOOKED_UP))
+def test_the_search_finds_what_it_looks_up(case):
+    python, places = LOOKED_UP[case]
+    found, incomplete = _searchable(python).outside_callers([("svc/builders.py", "build")], "svc")
+    assert [item.place for item in found] == places and incomplete is None
+
+
+#: A relative import that names no module (``from . import x``), in a package
+#: above the scope ``app/svc``: the files beside it, and the place.
+_RE_EXPORT = "from .svc.builders import build\n"
+RELATIVE = {
+    "a_builder_the_package_re_exports": ({"app/__init__.py": _RE_EXPORT, "app/main.py": "from . import build\n\nagent = build([])\n"}, "app/main.py:3"),
+    "a_sibling_that_re_exports_it": ({"app/lib.py": _RE_EXPORT, "app/main.py": "from . import lib\n\nagent = lib.build([])\n"}, "app/main.py:3"),
+    "a_package_handed_on": ({"app/main.py": "from . import svc\nfrom runner import run\n\nrun(svc)\n"}, "app/main.py:4"),
+    "a_package_from_a_level_up": (
+        {"app/jobs/__init__.py": "", "app/jobs/run.py": "from .. import svc\n\nb = svc.builders\nagent = b.build([])\n"},
+        "app/jobs/run.py:3",
+    ),
+    "everything_the_package_binds": ({"app/__init__.py": _RE_EXPORT, "app/main.py": "from . import *\n\nagent = build([])\n"}, "app/main.py:1"),
+    "a_sibling_that_reaches_no_builder": ({"app/lib.py": "x = 1\n", "app/main.py": "from . import lib\n\nprint(lib.x)\n"}, None),
+}
+
+
+@pytest.mark.parametrize("case", sorted(RELATIVE))
+def test_a_relative_import_that_names_no_module_is_followed(repo, case):
+    files, place = RELATIVE[case]
+    before, after = BEFORE.replace("svc.builders", ".builders"), AFTER.replace("svc.builders", ".builders")
+    package = {"app/__init__.py": "", "app/svc/__init__.py": "", "app/svc/builders.py": SDK_BUILDERS}
+    base = commit(repo, {**package, "app/svc/default_agent.py": before, **files})
+    head = commit(repo, {"app/svc/default_agent.py": after})
+    result = run(repo, base, head, "--scope", "app/svc")
+    assert result["comparison_status"] == ("compared" if place is None else "partial")
+    assert _caveat_places(_removed(result)) == (set() if place is None else {place})
+
+
+def test_a_directory_no_import_spells_is_still_a_word_of_a_notebook():
+    index = _searchable({"my-app/builders.py": SDK_BUILDERS}, {"n.ipynb": _notebook("!python my-app/run.py\n")})
+    found, _ = index.outside_callers([("my-app/builders.py", "build")], "my-app")
+    assert [(item.path, "spells 'my-app'" in item.text) for item in found] == [("n.ipynb", True)]
+
+
 #: #1250 review round 5: ordinary code an alias search that repeats until
 #: nothing is new never finished on, in files that spell the builder.
 ENDLESS = {

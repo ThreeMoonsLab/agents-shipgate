@@ -1918,7 +1918,9 @@ def _parse_cell(source: str, path: str) -> ast.Module | None:
 
 
 def _join(stem: str, tail: str) -> str:
-    return f"{stem}/{tail}" if stem else tail
+    """``stem/tail``, or the one of them that is not empty: ``from . import x`` names no module, so its stem is the package."""
+
+    return f"{stem}/{tail}" if stem and tail else stem or tail
 
 
 def _segments(path: str) -> set[str]:
@@ -2337,16 +2339,10 @@ class _CallerSearch:
         return None
 
     def _spells_tail(self, comps: list[str]) -> bool:
-        """Whether ``comps`` spell a builder, or the end of a reaching module's path with nothing
-        after it but a name that module binds to a builder."""
+        """Whether ``comps`` start with a builder's name, or are the end of a reaching module's path
+        (:meth:`_spelling_reaches` finds one with a name it binds after it)."""
 
-        if comps[0] in self.all_names:
-            return True
-        for cut in range(1, min(len(comps), self.depth) + 1):
-            for path in self._named("/".join(comps[:cut])):
-                if cut == len(comps) or comps[cut] in self.names.get(path, ()) or comps[cut] in self.module_refs.get(path, ()):
-                    return True
-        return False
+        return comps[0] in self.all_names or (len(comps) <= self.depth and bool(self._named("/".join(comps))))
 
     def _spelling_reaches(self, comps: list[str], *, open_end: bool) -> bool:
         def stem(end: int) -> str:
