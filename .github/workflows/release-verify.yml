@@ -366,8 +366,28 @@ jobs:
           python -m coverage combine
           python -m coverage report --show-missing --fail-under=85
 
-      - name: Dependency audit
-        run: python -m pip_audit .
+      - name: Dependency audit (test and build locks)
+        # The same audit as ci.yml's `test` job, of the pins `Install` put into
+        # this environment. `pip_audit .` resolved the runtime ranges afresh
+        # instead, so it said nothing about the packages this release was tested
+        # and built with (#1167). Exit 1 (advisories found) and exit 2 (coverage
+        # incomplete, for example the advisory service did not answer) both fail
+        # the step.
+        run: python scripts/audit_dependency_locks.py --subject test-build --check-installed --out "${RUNNER_TEMP}/dependency-audit/test-build"
+
+      - name: Dependency audit (publishing lock)
+        # constraints/release-publish.txt, the toolchain the publishing jobs
+        # install. Not installed here, so audited without `--check-installed`.
+        run: python scripts/audit_dependency_locks.py --subject release-publishing --out "${RUNNER_TEMP}/dependency-audit/release-publishing"
+
+      - name: Upload the dependency audit evidence
+        # Read beside the readiness summary's two dependency audit rows; see
+        # docs/release-runbook.md. Uploaded when an audit fails as well.
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: release-dependency-audit
+          path: ${{ runner.temp }}/dependency-audit/
 
       - name: Exhaustive safety qualification policy re-derivation
         id: policy
@@ -875,7 +895,8 @@ jobs:
             echo "| Qualification policy (${QUALIFICATION_TIER}) for this version | pass |"
             echo "| Wheel bound to tagged source | $(python -c 'import json,sys; sys.stdout.write(json.load(open("provenance.json"))["provenance_mode"])') |"
             echo "| Correctness suite (sharded, -n auto, not perf; coverage floor 85) | pass |"
-            echo "| Dependency audit | pass |"
+            echo "| Dependency audit, test and build locks (dev.txt, build-backend.txt) | pass |"
+            echo "| Dependency audit, publishing lock (release-publish.txt) | pass |"
             echo "| Wheel-scoped SBOM | pass |"
             echo
             echo "- Wheel: \`${WHEEL_FILENAME}\`"

@@ -1,0 +1,4237 @@
+[
+  {
+    "slug": "ITMO-NSS-team_FEDOT.MAS-30",
+    "merge_base": "3f0c54bbe18c7ca10bd44e13d8aa339a2b746f3c",
+    "head": "706bc62529040ed9916c99fbff3bbd73f7c968d3",
+    "statements": [
+      {
+        "kind": "element",
+        "change": "removes",
+        "side": "base",
+        "element": "fix_instruction",
+        "path": "packages/fedotmas/src/fedotmas/control/_controller.py",
+        "line": 250,
+        "reaches": [
+          {
+            "constructor": "google.adk.agents.LlmAgent",
+            "argument": "tools",
+            "at": "packages/fedotmas/src/fedotmas/control/_controller.py:281",
+            "agent": "'debugger'",
+            "via": [
+              "packages/fedotmas/src/fedotmas/control/_controller.py:250: operand of `fix_tools or [fix_instruction]`",
+              "packages/fedotmas/src/fedotmas/control/_controller.py:250: assigned to `tools`",
+              "packages/fedotmas/src/fedotmas/control/_controller.py:285: each element becomes `FunctionTool(func=f)`",
+              "packages/fedotmas/src/fedotmas/control/_controller.py:285: `tools=`"
+            ],
+            "conditions": [],
+            "other_side": "no constructor of this identity was read",
+            "not_read": [
+              "packages/fedotmas/src/fedotmas/control/_controller.py:100: no caller of `Controller.run_with_recovery` was read"
+            ]
+          }
+        ],
+        "id": "ITMO-NSS-team_FEDOT.MAS-30#1"
+      }
+    ],
+    "withheld": [],
+    "unread": [],
+    "status": "read"
+  },
+  {
+    "slug": "ITMO-NSS-team_FEDOT.MAS-36",
+    "merge_base": "43ab0ae355d66340ef671ecc8d3d2c00f4431dcc",
+    "head": "f599cfd0c73f782c3a7b2209a818b37ad7c48efb",
+    "statements": [],
+    "withheld": [],
+    "unread": [],
+    "status": "read"
+  },
+  {
+    "slug": "ITMO-NSS-team_FEDOT.MAS-38",
+    "merge_base": "7d6ee1618dfd117ad50972595f3017f28f68e50a",
+    "head": "60a1e9645bec16616bf1500e498bcf996ce8352d",
+    "statements": [
+      {
+        "kind": "element",
+        "change": "adds",
+        "side": "head",
+        "element": "_build_routing_agent(w, mcp_registry, worker_models, autonomous=autonomous, mode='single_turn', disallow_transfer_to_parent=True)",
+        "path": "packages/fedotmas/src/fedotmas/mas/builder.py",
+        "line": 35,
+        "reaches": [
+          {
+            "constructor": "google.adk.agents.LlmAgent",
+            "argument": "sub_agents",
+            "at": "packages/fedotmas/src/fedotmas/mas/builder.py:81",
+            "agent": "name=cfg.name",
+            "via": [
+              "packages/fedotmas/src/fedotmas/mas/builder.py:34: added by `workers.append(...)`",
+              "packages/fedotmas/src/fedotmas/mas/builder.py:48: passed as `sub_agents` to `_build_routing_agent`",
+              "packages/fedotmas/src/fedotmas/mas/builder.py:91: operand of `sub_agents or []`",
+              "packages/fedotmas/src/fedotmas/mas/builder.py:91: `sub_agents=`"
+            ],
+            "conditions": [
+              "for w in config.workers"
+            ],
+            "other_side": "no constructor of this identity was read",
+            "not_read": []
+          }
+        ],
+        "id": "ITMO-NSS-team_FEDOT.MAS-38#1"
+      }
+    ],
+    "withheld": [],
+    "unread": [],
+    "status": "read"
+  },
+  {
+    "slug": "ITMO-NSS-team_FEDOT.MAS-42",
+    "merge_base": "f2bf5d0e9b675850497ae0180bb0bffc95bfb989",
+    "head": "35f1aee6030105056efdd39ed10f01c53d20e9c8",
+    "statements": [],
+    "withheld": [],
+    "unread": [],
+    "status": "read"
+  },
+  {
+    "slug": "InseeFrLab_GRAAL-33",
+    "merge_base": "ec8bf2748933aca18965b8be043ba0ed484f2673",
+    "head": "f3c8737b96ded6da83b36ce6b179f2c4c692b641",
+    "statements": [],
+    "withheld": [],
+    "unread": [],
+    "status": "read"
+  },
+  {
+    "slug": "JSebastianIEU_voice-freight-negotiator-10",
+    "merge_base": "00c50bc54f5187314878767b560957de3fb6c42e",
+    "head": "51546cbcc69cdf7e280f7e95fa429c77904c3b9d",
+    "statements": [],
+    "withheld": [],
+    "unread": [],
+    "status": "read"
+  },
+  {
+    "slug": "JinyanSu1_Agentic-AI-Scientist-2",
+    "merge_base": "7fcba48f0acc7fcaa6eb6ce99abc5a8e0c4f41ca",
+    "head": "9704298fa60b59f9c4e4533cc1b2338883801711",
+    "statements": [
+      {
+        "kind": "body",
+        "change": "changes",
+        "side": "head",
+        "tool": "run_experiment_task",
+        "path": "ai_scientist/agents_common.py",
+        "line": 160,
+        "def_line": 153,
+        "tool_by": [
+          "decorated",
+          "named in a list"
+        ],
+        "reaches": [
+          {
+            "constructor": "agents.Agent",
+            "argument": "tools",
+            "at": "ai_scientist/perform_research_agent.py:150",
+            "agent": "'ResearchAgent'"
+          }
+        ],
+        "not_read": [],
+        "id": "JinyanSu1_Agentic-AI-Scientist-2#1"
+      },
+      {
+        "kind": "element",
+        "change": "adds",
+        "side": "head",
+        "element": "recall_prior_rounds",
+        "path": "ai_scientist/perform_research_agent.py",
+        "line": 159,
+        "reaches": [
+          {
+            "constructor": "agents.Agent",
+            "argument": "tools",
+            "at": "ai_scientist/perform_research_agent.py:150",
+            "agent": "'ResearchAgent'",
+            "via": [
+              "ai_scientist/perform_research_agent.py:154: `tools=`"
+            ],
+            "conditions": [],
+            "other_side": "the same list was read",
+            "not_read": []
+          }
+        ],
+        "id": "JinyanSu1_Agentic-AI-Scientist-2#2"
+      }
+    ],
+    "withheld": [],
+    "unread": [],
+    "status": "read"
+  },
+  {
+    "slug": "Lling0000_OpenCMO-41",
+    "merge_base": "2d2faf2e54365fd00b24810a0b12ffbfb0b23898",
+    "head": "4bba6fe228f877c804deee7174bf46033d8dc919",
+    "statements": [],
+    "withheld": [],
+    "unread": [],
+    "status": "read"
+  },
+  {
+    "slug": "SponsioLabs_Sponsio-173",
+    "merge_base": "6b7fa320c052bbf1698d57fb6221066235e5de66",
+    "head": "c05467defc49e624e55cf60dd0b0a6119fde5ca1",
+    "statements": [],
+    "withheld": [],
+    "unread": [],
+    "status": "read"
+  },
+  {
+    "slug": "Tiendat2703_MIS_TALENT-5",
+    "merge_base": "5b2806896f7f0c337fd6b0115bcfdb70e3120fff",
+    "head": "e0d908c3afb858823f2ef43ac922b2e4bd10c0de",
+    "statements": [
+      {
+        "kind": "element",
+        "change": "adds",
+        "side": "head",
+        "element": "load_validation_evidence",
+        "path": "app/Agent/validatorAgent.py",
+        "line": 62,
+        "reaches": [
+          {
+            "constructor": "agents.Agent",
+            "argument": "tools",
+            "at": "app/Agent/validatorAgent.py:50",
+            "agent": "name=AGENT_NAME",
+            "via": [
+              "app/Agent/validatorAgent.py:62: `tools=`"
+            ],
+            "conditions": [],
+            "other_side": "no constructor of this identity was read",
+            "not_read": []
+          }
+        ],
+        "id": "Tiendat2703_MIS_TALENT-5#1"
+      }
+    ],
+    "withheld": [],
+    "unread": [],
+    "status": "read"
+  },
+  {
+    "slug": "Tiendat2703_MIS_TALENT-6",
+    "merge_base": "06db17c5c977003c549fcb56952c1187e5979d55",
+    "head": "6d7a8f542e522ded38edddc1468a6f02fcc9f003",
+    "statements": [
+      {
+        "kind": "element",
+        "change": "adds",
+        "side": "head",
+        "element": "load_and_validate",
+        "path": "app/Agent/financeAgent.py",
+        "line": 120,
+        "reaches": [
+          {
+            "constructor": "agents.Agent",
+            "argument": "tools",
+            "at": "app/Agent/financeAgent.py:112",
+            "agent": "'Finance_Agent_Preflight'",
+            "via": [
+              "app/Agent/financeAgent.py:120: `tools=`"
+            ],
+            "conditions": [],
+            "other_side": "no constructor of this identity was read",
+            "not_read": []
+          }
+        ],
+        "id": "Tiendat2703_MIS_TALENT-6#1"
+      },
+      {
+        "kind": "element",
+        "change": "adds",
+        "side": "head",
+        "element": "missing_data",
+        "path": "app/Agent/financeAgent.py",
+        "line": 120,
+        "reaches": [
+          {
+            "constructor": "agents.Agent",
+            "argument": "tools",
+            "at": "app/Agent/financeAgent.py:112",
+            "agent": "'Finance_Agent_Preflight'",
+            "via": [
+              "app/Agent/financeAgent.py:120: `tools=`"
+            ],
+            "conditions": [],
+            "other_side": "no constructor of this identity was read",
+            "not_read": []
+          }
+        ],
+        "id": "Tiendat2703_MIS_TALENT-6#2"
+      }
+    ],
+    "withheld": [],
+    "unread": [],
+    "status": "read"
+  },
+  {
+    "slug": "Tiendat2703_MIS_TALENT-7",
+    "merge_base": "420f570c9b800d54b9d3c0b2857339b2eb12445c",
+    "head": "da7034ae6ea4fc492ceb969a759a7d156e435d56",
+    "statements": [
+      {
+        "kind": "element",
+        "change": "adds",
+        "side": "head",
+        "element": "load_service_catalog",
+        "path": "app/Agent/financeAgent.py",
+        "line": 125,
+        "reaches": [
+          {
+            "constructor": "agents.Agent",
+            "argument": "tools",
+            "at": "app/Agent/financeAgent.py:117",
+            "agent": "'Finance_Agent_Preflight'",
+            "via": [
+              "app/Agent/financeAgent.py:125: `tools=`"
+            ],
+            "conditions": [],
+            "other_side": "the same list was read",
+            "not_read": []
+          }
+        ],
+        "id": "Tiendat2703_MIS_TALENT-7#1"
+      },
+      {
+        "kind": "body",
+        "change": "changes",
+        "side": "head",
+        "tool": "load_and_validate",
+        "path": "app/tools/FinanceAgent/tools.py",
+        "line": 80,
+        "def_line": 74,
+        "tool_by": [
+          "decorated",
+          "named in a list"
+        ],
+        "reaches": [
+          {
+            "constructor": "agents.Agent",
+            "argument": "tools",
+            "at": "app/Agent/financeAgent.py:92",
+            "agent": "'Finance_Agent'"
+          },
+          {
+            "constructor": "agents.Agent",
+            "argument": "tools",
+            "at": "app/Agent/financeAgent.py:117",
+            "agent": "'Finance_Agent_Preflight'"
+          }
+        ],
+        "not_read": [],
+        "id": "Tiendat2703_MIS_TALENT-7#2"
+      }
+    ],
+    "withheld": [],
+    "unread": [],
+    "status": "read"
+  },
+  {
+    "slug": "Tiendat2703_MIS_TALENT-8",
+    "merge_base": "5b2806896f7f0c337fd6b0115bcfdb70e3120fff",
+    "head": "279f081512c696eb57d6e86a56b9d020c27500aa",
+    "statements": [
+      {
+        "kind": "element",
+        "change": "removes",
+        "side": "base",
+        "element": "match_bank_product",
+        "path": "app/Agent/decisionAgent.py",
+        "line": 63,
+        "reaches": [
+          {
+            "constructor": "agents.Agent",
+            "argument": "tools",
+            "at": "app/Agent/decisionAgent.py:53",
+            "agent": "name=AGENT_NAME",
+            "via": [
+              "app/Agent/decisionAgent.py:61: `tools=`"
+            ],
+            "conditions": [],
+            "other_side": "the same list was read",
+            "not_read": []
+          }
+        ],
+        "id": "Tiendat2703_MIS_TALENT-8#1"
+      },
+      {
+        "kind": "element",
+        "change": "adds",
+        "side": "head",
+        "element": "list_bank_products",
+        "path": "app/Agent/decisionAgent.py",
+        "line": 63,
+        "reaches": [
+          {
+            "constructor": "agents.Agent",
+            "argument": "tools",
+            "at": "app/Agent/decisionAgent.py:53",
+            "agent": "name=AGENT_NAME",
+            "via": [
+              "app/Agent/decisionAgent.py:61: `tools=`"
+            ],
+            "conditions": [],
+            "other_side": "the same list was read",
+            "not_read": []
+          }
+        ],
+        "id": "Tiendat2703_MIS_TALENT-8#2"
+      },
+      {
+        "kind": "element",
+        "change": "adds",
+        "side": "head",
+        "element": "load_and_validate",
+        "path": "app/Agent/financeAgent.py",
+        "line": 125,
+        "reaches": [
+          {
+            "constructor": "agents.Agent",
+            "argument": "tools",
+            "at": "app/Agent/financeAgent.py:117",
+            "agent": "'Finance_Agent_Preflight'",
+            "via": [
+              "app/Agent/financeAgent.py:125: `tools=`"
+            ],
+            "conditions": [],
+            "other_side": "no constructor of this identity was read",
+            "not_read": []
+          }
+        ],
+        "id": "Tiendat2703_MIS_TALENT-8#3"
+      },
+      {
+        "kind": "element",
+        "change": "adds",
+        "side": "head",
+        "element": "load_service_catalog",
+        "path": "app/Agent/financeAgent.py",
+        "line": 125,
+        "reaches": [
+          {
+            "constructor": "agents.Agent",
+            "argument": "tools",
+            "at": "app/Agent/financeAgent.py:117",
+            "agent": "'Finance_Agent_Preflight'",
+            "via": [
+              "app/Agent/financeAgent.py:125: `tools=`"
+            ],
+            "conditions": [],
+            "other_side": "no constructor of this identity was read",
+            "not_read": []
+          }
+        ],
+        "id": "Tiendat2703_MIS_TALENT-8#4"
+      },
+      {
+        "kind": "element",
+        "change": "adds",
+        "side": "head",
+        "element": "missing_data",
+        "path": "app/Agent/financeAgent.py",
+        "line": 125,
+        "reaches": [
+          {
+            "constructor": "agents.Agent",
+            "argument": "tools",
+            "at": "app/Agent/financeAgent.py:117",
+            "agent": "'Finance_Agent_Preflight'",
+            "via": [
+              "app/Agent/financeAgent.py:125: `tools=`"
+            ],
+            "conditions": [],
+            "other_side": "no constructor of this identity was read",
+            "not_read": []
+          }
+        ],
+        "id": "Tiendat2703_MIS_TALENT-8#5"
+      },
+      {
+        "kind": "element",
+        "change": "adds",
+        "side": "head",
+        "element": "load_validation_evidence",
+        "path": "app/Agent/validatorAgent.py",
+        "line": 62,
+        "reaches": [
+          {
+            "constructor": "agents.Agent",
+            "argument": "tools",
+            "at": "app/Agent/validatorAgent.py:50",
+            "agent": "name=AGENT_NAME",
+            "via": [
+              "app/Agent/validatorAgent.py:62: `tools=`"
+            ],
+            "conditions": [],
+            "other_side": "no constructor of this identity was read",
+            "not_read": []
+          }
+        ],
+        "id": "Tiendat2703_MIS_TALENT-8#6"
+      },
+      {
+        "kind": "body",
+        "change": "changes",
+        "side": "head",
+        "tool": "load_and_validate",
+        "path": "app/tools/FinanceAgent/tools.py",
+        "line": 80,
+        "def_line": 74,
+        "tool_by": [
+          "decorated",
+          "named in a list"
+        ],
+        "reaches": [
+          {
+            "constructor": "agents.Agent",
+            "argument": "tools",
+            "at": "app/Agent/financeAgent.py:92",
+            "agent": "'Finance_Agent'"
+          },
+          {
+            "constructor": "agents.Agent",
+            "argument": "tools",
+            "at": "app/Agent/financeAgent.py:117",
+            "agent": "'Finance_Agent_Preflight'"
+          }
+        ],
+        "not_read": [],
+        "id": "Tiendat2703_MIS_TALENT-8#7"
+      },
+      {
+        "kind": "body",
+        "change": "changes",
+        "side": "head",
+        "tool": "build_risk_pack",
+        "path": "app/tools/RiskAgent/BuildRiskReport.py",
+        "line": 324,
+        "def_line": 321,
+        "tool_by": [
+          "decorated"
+        ],
+        "reaches": [],
+        "not_read": [
+          "the agents that bind `build_risk_pack` were not read"
+        ],
+        "id": "Tiendat2703_MIS_TALENT-8#8"
+      },
+      {
+        "kind": "body",
+        "change": "changes",
+        "side": "head",
+        "tool": "get_risk_rules",
+        "path": "app/tools/RiskAgent/GetRiskControls.py",
+        "line": 93,
+        "def_line": 92,
+        "tool_by": [
+          "decorated"
+        ],
+        "reaches": [],
+        "not_read": [
+          "the agents that bind `get_risk_rules` were not read"
+        ],
+        "id": "Tiendat2703_MIS_TALENT-8#9"
+      }
+    ],
+    "withheld": [],
+    "unread": [],
+    "status": "read"
+  },
+  {
+    "slug": "VRSEN_agency-swarm-796",
+    "merge_base": "5e26b7ccdf686b0228df0939473b78bf801e6ff5",
+    "head": "07642c446c6fb470c3c803811c1a1cc74037af98",
+    "statements": [],
+    "withheld": [],
+    "unread": [],
+    "status": "read"
+  },
+  {
+    "slug": "VRSEN_agency-swarm-804",
+    "merge_base": "ffee5359a5687d0a1b0110bff3094e9a51930a1d",
+    "head": "af76a4da9d003700b5cdbe8a078c004da86ba210",
+    "statements": [],
+    "withheld": [],
+    "unread": [],
+    "status": "read"
+  },
+  {
+    "slug": "VidulaWickramasinghe_O.R.I.O.N-126",
+    "merge_base": "490515f623cfe287628020442c75eda5c949e467",
+    "head": "1e7e19d423ca4d824570028b26aff85bf13d2ace",
+    "statements": [
+      {
+        "kind": "body",
+        "change": "changes",
+        "side": "head",
+        "tool": "get_backend_sidecar_status",
+        "path": "backend/tools/backend_sidecar_tools.py",
+        "line": 13,
+        "def_line": 16,
+        "tool_by": [
+          "decorated",
+          "named in a list"
+        ],
+        "reaches": [
+          {
+            "constructor": "agents.Agent",
+            "argument": "tools",
+            "at": "backend/wake_main.py:273",
+            "agent": "'O.R.I.O.N.'"
+          }
+        ],
+        "not_read": [],
+        "id": "VidulaWickramasinghe_O.R.I.O.N-126#1"
+      },
+      {
+        "kind": "body",
+        "change": "changes",
+        "side": "head",
+        "tool": "start_backend_sidecar_tool",
+        "path": "backend/tools/backend_sidecar_tools.py",
+        "line": 23,
+        "def_line": 26,
+        "tool_by": [
+          "decorated",
+          "named in a list"
+        ],
+        "reaches": [
+          {
+            "constructor": "agents.Agent",
+            "argument": "tools",
+            "at": "backend/wake_main.py:273",
+            "agent": "'O.R.I.O.N.'"
+          }
+        ],
+        "not_read": [],
+        "id": "VidulaWickramasinghe_O.R.I.O.N-126#2"
+      },
+      {
+        "kind": "body",
+        "change": "changes",
+        "side": "head",
+        "tool": "stop_backend_sidecar_tool",
+        "path": "backend/tools/backend_sidecar_tools.py",
+        "line": 34,
+        "def_line": 37,
+        "tool_by": [
+          "decorated",
+          "named in a list"
+        ],
+        "reaches": [
+          {
+            "constructor": "agents.Agent",
+            "argument": "tools",
+            "at": "backend/wake_main.py:273",
+            "agent": "'O.R.I.O.N.'"
+          }
+        ],
+        "not_read": [],
+        "id": "VidulaWickramasinghe_O.R.I.O.N-126#3"
+      },
+      {
+        "kind": "body",
+        "change": "changes",
+        "side": "head",
+        "tool": "restart_backend_sidecar_tool",
+        "path": "backend/tools/backend_sidecar_tools.py",
+        "line": 45,
+        "def_line": 48,
+        "tool_by": [
+          "decorated",
+          "named in a list"
+        ],
+        "reaches": [
+          {
+            "constructor": "agents.Agent",
+            "argument": "tools",
+            "at": "backend/wake_main.py:273",
+            "agent": "'O.R.I.O.N.'"
+          }
+        ],
+        "not_read": [],
+        "id": "VidulaWickramasinghe_O.R.I.O.N-126#4"
+      },
+      {
+        "kind": "body",
+        "change": "changes",
+        "side": "head",
+        "tool": "get_system_status",
+        "path": "backend/tools/dev_tools.py",
+        "line": 161,
+        "def_line": 154,
+        "tool_by": [
+          "decorated",
+          "named in a list"
+        ],
+        "reaches": [
+          {
+            "constructor": "agents.Agent",
+            "argument": "tools",
+            "at": "backend/wake_main.py:273",
+            "agent": "'O.R.I.O.N.'"
+          }
+        ],
+        "not_read": [],
+        "id": "VidulaWickramasinghe_O.R.I.O.N-126#5"
+      },
+      {
+        "kind": "body",
+        "change": "changes",
+        "side": "head",
+        "tool": "list_directory",
+        "path": "backend/tools/dev_tools.py",
+        "line": 169,
+        "def_line": 169,
+        "tool_by": [
+          "decorated",
+          "named in a list"
+        ],
+        "reaches": [
+          {
+            "constructor": "agents.Agent",
+            "argument": "tools",
+            "at": "backend/wake_main.py:273",
+            "agent": "'O.R.I.O.N.'"
+          }
+        ],
+        "not_read": [],
+        "id": "VidulaWickramasinghe_O.R.I.O.N-126#6"
+      },
+      {
+        "kind": "body",
+        "change": "changes",
+        "side": "head",
+        "tool": "read_project_file",
+        "path": "backend/tools/dev_tools.py",
+        "line": 211,
+        "def_line": 211,
+        "tool_by": [
+          "decorated",
+          "named in a list"
+        ],
+        "reaches": [
+          {
+            "constructor": "agents.Agent",
+            "argument": "tools",
+            "at": "backend/wake_main.py:273",
+            "agent": "'O.R.I.O.N.'"
+          }
+        ],
+        "not_read": [],
+        "id": "VidulaWickramasinghe_O.R.I.O.N-126#7"
+      },
+      {
+        "kind": "body",
+        "change": "changes",
+        "side": "head",
+        "tool": "write_project_file",
+        "path": "backend/tools/dev_tools.py",
+        "line": 237,
+        "def_line": 237,
+        "tool_by": [
+          "decorated",
+          "named in a list"
+        ],
+        "reaches": [
+          {
+            "constructor": "agents.Agent",
+            "argument": "tools",
+            "at": "backend/wake_main.py:273",
+            "agent": "'O.R.I.O.N.'"
+          }
+        ],
+        "not_read": [],
+        "id": "VidulaWickramasinghe_O.R.I.O.N-126#8"
+      },
+      {
+        "kind": "body",
+        "change": "changes",
+        "side": "head",
+        "tool": "run_safe_command",
+        "path": "backend/tools/dev_tools.py",
+        "line": 269,
+        "def_line": 269,
+        "tool_by": [
+          "decorated",
+          "named in a list"
+        ],
+        "reaches": [
+          {
+            "constructor": "agents.Agent",
+            "argument": "tools",
+            "at": "backend/wake_main.py:273",
+            "agent": "'O.R.I.O.N.'"
+          }
+        ],
+        "not_read": [],
+        "id": "VidulaWickramasinghe_O.R.I.O.N-126#9"
+      },
+      {
+        "kind": "body",
+        "change": "changes",
+        "side": "head",
+        "tool": "inspect_workspace_for_development_tool",
+        "path": "backend/tools/developer_agent_tools.py",
+        "line": 16,
+        "def_line": 19,
+        "tool_by": [
+          "decorated",
+          "named in a list"
+        ],
+        "reaches": [
+          {
+            "constructor": "agents.Agent",
+            "argument": "tools",
+            "at": "backend/wake_main.py:273",
+            "agent": "'O.R.I.O.N.'"
+          }
+        ],
+        "not_read": [],
+        "id": "VidulaWickramasinghe_O.R.I.O.N-126#10"
+      },
+      {
+        "kind": "body",
+        "change": "changes",
+        "side": "head",
+        "tool": "diagnose_workspace_issue_tool",
+        "path": "backend/tools/developer_agent_tools.py",
+        "line": 26,
+        "def_line": 29,
+        "tool_by": [
+          "decorated",
+          "named in a list"
+        ],
+        "reaches": [
+          {
+            "constructor": "agents.Agent",
+            "argument": "tools",
+            "at": "backend/wake_main.py:273",
+            "agent": "'O.R.I.O.N.'"
+          }
+        ],
+        "not_read": [],
+        "id": "VidulaWickramasinghe_O.R.I.O.N-126#11"
+      },
+      {
+        "kind": "body",
+        "change": "changes",
+        "side": "head",
+        "tool": "create_workspace_patch_plan",
+        "path": "backend/tools/developer_agent_tools.py",
+        "line": 39,
+        "def_line": 42,
+        "tool_by": [
+          "decorated",
+          "named in a list"
+        ],
+        "reaches": [
+          {
+            "constructor": "agents.Agent",
+            "argument": "tools",
+            "at": "backend/wake_main.py:273",
+            "agent": "'O.R.I.O.N.'"
+          }
+        ],
+        "not_read": [],
+        "id": "VidulaWickramasinghe_O.R.I.O.N-126#12"
+      },
+      {
+        "kind": "body",
+        "change": "changes",
+        "side": "head",
+        "tool": "request_workspace_file_patch_tool",
+        "path": "backend/tools/developer_agent_tools.py",
+        "line": 57,
+        "def_line": 60,
+        "tool_by": [
+          "decorated",
+          "named in a list"
+        ],
+        "reaches": [
+          {
+            "constructor": "agents.Agent",
+            "argument": "tools",
+            "at": "backend/wake_main.py:273",
+            "agent": "'O.R.I.O.N.'"
+          }
+        ],
+        "not_read": [],
+        "id": "VidulaWickramasinghe_O.R.I.O.N-126#13"
+      },
+      {
+        "kind": "body",
+        "change": "changes",
+        "side": "head",
+        "tool": "list_developer_reports_tool",
+        "path": "backend/tools/developer_agent_tools.py",
+        "line": 85,
+        "def_line": 88,
+        "tool_by": [
+          "decorated",
+          "named in a list"
+        ],
+        "reaches": [
+          {
+            "constructor": "agents.Agent",
+            "argument": "tools",
+            "at": "backend/wake_main.py:273",
+            "agent": "'O.R.I.O.N.'"
+          }
+        ],
+        "not_read": [],
+        "id": "VidulaWickramasinghe_O.R.I.O.N-126#14"
+      },
+      {
+        "kind": "body",
+        "change": "changes",
+        "side": "head",
+        "tool": "inspect_frontend_architecture_tool",
+        "path": "backend/tools/frontend_refactor_tools.py",
+        "line": 12,
+        "def_line": 15,
+        "tool_by": [
+          "decorated",
+          "named in a list"
+        ],
+        "reaches": [
+          {
+            "constructor": "agents.Agent",
+            "argument": "tools",
+            "at": "backend/wake_main.py:273",
+            "agent": "'O.R.I.O.N.'"
+          }
+        ],
+        "not_read": [],
+        "id": "VidulaWickramasinghe_O.R.I.O.N-126#15"
+      },
+      {
+        "kind": "body",
+        "change": "changes",
+        "side": "head",
+        "tool": "generate_github_release_notes_tool",
+        "path": "backend/tools/github_release_tools.py",
+        "line": 24,
+        "def_line": 26,
+        "tool_by": [
+          "decorated"
+        ],
+        "reaches": [],
+        "not_read": [
+          "the agents that bind `generate_github_release_notes_tool` were not read"
+        ],
+        "id": "VidulaWickramasinghe_O.R.I.O.N-126#16"
+      },
+      {
+        "kind": "body",
+        "change": "changes",
+        "side": "head",
+        "tool": "index_knowledge_document",
+        "path": "backend/tools/knowledge_tools.py",
+        "line": 14,
+        "def_line": 17,
+        "tool_by": [
+          "decorated",
+          "named in a list"
+        ],
+        "reaches": [
+          {
+            "constructor": "agents.Agent",
+            "argument": "tools",
+            "at": "backend/wake_main.py:273",
+            "agent": "'O.R.I.O.N.'"
+          }
+        ],
+        "not_read": [],
+        "id": "VidulaWickramasinghe_O.R.I.O.N-126#17"
+      },
+      {
+        "kind": "body",
+        "change": "changes",
+        "side": "head",
+        "tool": "index_knowledge_folder_tool",
+        "path": "backend/tools/knowledge_tools.py",
+        "line": 48,
+        "def_line": 51,
+        "tool_by": [
+          "decorated",
+          "named in a list"
+        ],
+        "reaches": [
+          {
+            "constructor": "agents.Agent",
+            "argument": "tools",
+            "at": "backend/wake_main.py:273",
+            "agent": "'O.R.I.O.N.'"
+          }
+        ],
+        "not_read": [],
+        "id": "VidulaWickramasinghe_O.R.I.O.N-126#18"
+      },
+      {
+        "kind": "body",
+        "change": "changes",
+        "side": "head",
+        "tool": "list_knowledge_documents_tool",
+        "path": "backend/tools/knowledge_tools.py",
+        "line": 75,
+        "def_line": 78,
+        "tool_by": [
+          "decorated",
+          "named in a list"
+        ],
+        "reaches": [
+          {
+            "constructor": "agents.Agent",
+            "argument": "tools",
+            "at": "backend/wake_main.py:273",
+            "agent": "'O.R.I.O.N.'"
+          }
+        ],
+        "not_read": [],
+        "id": "VidulaWickramasinghe_O.R.I.O.N-126#19"
+      },
+      {
+        "kind": "body",
+        "change": "changes",
+        "side": "head",
+        "tool": "search_local_knowledge",
+        "path": "backend/tools/knowledge_tools.py",
+        "line": 92,
+        "def_line": 95,
+        "tool_by": [
+          "decorated",
+          "named in a list"
+        ],
+        "reaches": [
+          {
+            "constructor": "agents.Agent",
+            "argument": "tools",
+            "at": "backend/wake_main.py:273",
+            "agent": "'O.R.I.O.N.'"
+          }
+        ],
+        "not_read": [],
+        "id": "VidulaWickramasinghe_O.R.I.O.N-126#20"
+      },
+      {
+        "kind": "body",
+        "change": "changes",
+        "side": "head",
+        "tool": "summarize_knowledge_document_tool",
+        "path": "backend/tools/knowledge_tools.py",
+        "line": 112,
+        "def_line": 115,
+        "tool_by": [
+          "decorated",
+          "named in a list"
+        ],
+        "reaches": [
+          {
+            "constructor": "agents.Agent",
+            "argument": "tools",
+            "at": "backend/wake_main.py:273",
+            "agent": "'O.R.I.O.N.'"
+          }
+        ],
+        "not_read": [],
+        "id": "VidulaWickramasinghe_O.R.I.O.N-126#21"
+      },
+      {
+        "kind": "body",
+        "change": "changes",
+        "side": "head",
+        "tool": "create_local_reminder",
+        "path": "backend/tools/notification_tools.py",
+        "line": 14,
+        "def_line": 17,
+        "tool_by": [
+          "decorated",
+          "named in a list"
+        ],
+        "reaches": [
+          {
+            "constructor": "agents.Agent",
+            "argument": "tools",
+            "at": "backend/wake_main.py:273",
+            "agent": "'O.R.I.O.N.'"
+          }
+        ],
+        "not_read": [],
+        "id": "VidulaWickramasinghe_O.R.I.O.N-126#22"
+      },
+      {
+        "kind": "body",
+        "change": "changes",
+        "side": "head",
+        "tool": "list_local_reminders",
+        "path": "backend/tools/notification_tools.py",
+        "line": 48,
+        "def_line": 51,
+        "tool_by": [
+          "decorated",
+          "named in a list"
+        ],
+        "reaches": [
+          {
+            "constructor": "agents.Agent",
+            "argument": "tools",
+            "at": "backend/wake_main.py:273",
+            "agent": "'O.R.I.O.N.'"
+          }
+        ],
+        "not_read": [],
+        "id": "VidulaWickramasinghe_O.R.I.O.N-126#23"
+      },
+      {
+        "kind": "body",
+        "change": "changes",
+        "side": "head",
+        "tool": "refresh_due_reminders_tool",
+        "path": "backend/tools/notification_tools.py",
+        "line": 83,
+        "def_line": 86,
+        "tool_by": [
+          "decorated",
+          "named in a list"
+        ],
+        "reaches": [
+          {
+            "constructor": "agents.Agent",
+            "argument": "tools",
+            "at": "backend/wake_main.py:273",
+            "agent": "'O.R.I.O.N.'"
+          }
+        ],
+        "not_read": [],
+        "id": "VidulaWickramasinghe_O.R.I.O.N-126#24"
+      },
+      {
+        "kind": "body",
+        "change": "changes",
+        "side": "head",
+        "tool": "generate_startup_briefing_tool",
+        "path": "backend/tools/notification_tools.py",
+        "line": 99,
+        "def_line": 102,
+        "tool_by": [
+          "decorated",
+          "named in a list"
+        ],
+        "reaches": [
+          {
+            "constructor": "agents.Agent",
+            "argument": "tools",
+            "at": "backend/wake_main.py:273",
+            "agent": "'O.R.I.O.N.'"
+          }
+        ],
+        "not_read": [],
+        "id": "VidulaWickramasinghe_O.R.I.O.N-126#25"
+      },
+      {
+        "kind": "body",
+        "change": "changes",
+        "side": "head",
+        "tool": "get_release_candidate_status",
+        "path": "backend/tools/release_candidate_tools.py",
+        "line": 14,
+        "def_line": 17,
+        "tool_by": [
+          "decorated",
+          "named in a list"
+        ],
+        "reaches": [
+          {
+            "constructor": "agents.Agent",
+            "argument": "tools",
+            "at": "backend/wake_main.py:273",
+            "agent": "'O.R.I.O.N.'"
+          }
+        ],
+        "not_read": [],
+        "id": "VidulaWickramasinghe_O.R.I.O.N-126#26"
+      },
+      {
+        "kind": "body",
+        "change": "changes",
+        "side": "head",
+        "tool": "generate_release_candidate_package_tool",
+        "path": "backend/tools/release_candidate_tools.py",
+        "line": 57,
+        "def_line": 60,
+        "tool_by": [
+          "decorated",
+          "named in a list"
+        ],
+        "reaches": [
+          {
+            "constructor": "agents.Agent",
+            "argument": "tools",
+            "at": "backend/wake_main.py:273",
+            "agent": "'O.R.I.O.N.'"
+          }
+        ],
+        "not_read": [],
+        "id": "VidulaWickramasinghe_O.R.I.O.N-126#27"
+      },
+      {
+        "kind": "body",
+        "change": "changes",
+        "side": "head",
+        "tool": "list_security_profiles_tool",
+        "path": "backend/tools/security_policy_tools.py",
+        "line": 13,
+        "def_line": 16,
+        "tool_by": [
+          "decorated",
+          "named in a list"
+        ],
+        "reaches": [
+          {
+            "constructor": "agents.Agent",
+            "argument": "tools",
+            "at": "backend/wake_main.py:273",
+            "agent": "'O.R.I.O.N.'"
+          }
+        ],
+        "not_read": [],
+        "id": "VidulaWickramasinghe_O.R.I.O.N-126#28"
+      },
+      {
+        "kind": "body",
+        "change": "changes",
+        "side": "head",
+        "tool": "get_active_security_policy_tool",
+        "path": "backend/tools/security_policy_tools.py",
+        "line": 31,
+        "def_line": 34,
+        "tool_by": [
+          "decorated",
+          "named in a list"
+        ],
+        "reaches": [
+          {
+            "constructor": "agents.Agent",
+            "argument": "tools",
+            "at": "backend/wake_main.py:273",
+            "agent": "'O.R.I.O.N.'"
+          }
+        ],
+        "not_read": [],
+        "id": "VidulaWickramasinghe_O.R.I.O.N-126#29"
+      },
+      {
+        "kind": "body",
+        "change": "changes",
+        "side": "head",
+        "tool": "apply_security_profile_tool",
+        "path": "backend/tools/security_policy_tools.py",
+        "line": 55,
+        "def_line": 58,
+        "tool_by": [
+          "decorated",
+          "named in a list"
+        ],
+        "reaches": [
+          {
+            "constructor": "agents.Agent",
+            "argument": "tools",
+            "at": "backend/wake_main.py:273",
+            "agent": "'O.R.I.O.N.'"
+          }
+        ],
+        "not_read": [],
+        "id": "VidulaWickramasinghe_O.R.I.O.N-126#30"
+      },
+      {
+        "kind": "body",
+        "change": "changes",
+        "side": "head",
+        "tool": "run_stabilization_scan_tool",
+        "path": "backend/tools/stabilization_tools.py",
+        "line": 12,
+        "def_line": 15,
+        "tool_by": [
+          "decorated",
+          "named in a list"
+        ],
+        "reaches": [
+          {
+            "constructor": "agents.Agent",
+            "argument": "tools",
+            "at": "backend/wake_main.py:273",
+            "agent": "'O.R.I.O.N.'"
+          }
+        ],
+        "not_read": [],
+        "id": "VidulaWickramasinghe_O.R.I.O.N-126#31"
+      },
+      {
+        "kind": "body",
+        "change": "changes",
+        "side": "head",
+        "tool": "run_system_doctor_tool",
+        "path": "backend/tools/system_doctor_tools.py",
+        "line": 8,
+        "def_line": 11,
+        "tool_by": [
+          "decorated",
+          "named in a list"
+        ],
+        "reaches": [
+          {
+            "constructor": "agents.Agent",
+            "argument": "tools",
+            "at": "backend/wake_main.py:273",
+            "agent": "'O.R.I.O.N.'"
+          }
+        ],
+        "not_read": [],
+        "id": "VidulaWickramasinghe_O.R.I.O.N-126#32"
+      },
+      {
+        "kind": "body",
+        "change": "changes",
+        "side": "head",
+        "tool": "get_tool_audit_report",
+        "path": "backend/tools/tool_audit_tools.py",
+        "line": 12,
+        "def_line": 15,
+        "tool_by": [
+          "decorated",
+          "named in a list"
+        ],
+        "reaches": [
+          {
+            "constructor": "agents.Agent",
+            "argument": "tools",
+            "at": "backend/wake_main.py:273",
+            "agent": "'O.R.I.O.N.'"
+          }
+        ],
+        "not_read": [],
+        "id": "VidulaWickramasinghe_O.R.I.O.N-126#33"
+      },
+      {
+        "kind": "body",
+        "change": "changes",
+        "side": "head",
+        "tool": "list_tool_audit_events_tool",
+        "path": "backend/tools/tool_audit_tools.py",
+        "line": 22,
+        "def_line": 25,
+        "tool_by": [
+          "decorated",
+          "named in a list"
+        ],
+        "reaches": [
+          {
+            "constructor": "agents.Agent",
+            "argument": "tools",
+            "at": "backend/wake_main.py:273",
+            "agent": "'O.R.I.O.N.'"
+          }
+        ],
+        "not_read": [],
+        "id": "VidulaWickramasinghe_O.R.I.O.N-126#34"
+      },
+      {
+        "kind": "body",
+        "change": "changes",
+        "side": "head",
+        "tool": "get_tool_audit_metrics_tool",
+        "path": "backend/tools/tool_audit_tools.py",
+        "line": 41,
+        "def_line": 44,
+        "tool_by": [
+          "decorated",
+          "named in a list"
+        ],
+        "reaches": [
+          {
+            "constructor": "agents.Agent",
+            "argument": "tools",
+            "at": "backend/wake_main.py:273",
+            "agent": "'O.R.I.O.N.'"
+          }
+        ],
+        "not_read": [],
+        "id": "VidulaWickramasinghe_O.R.I.O.N-126#35"
+      },
+      {
+        "kind": "body",
+        "change": "changes",
+        "side": "head",
+        "tool": "get_tool_permission_report",
+        "path": "backend/tools/tool_permission_tools.py",
+        "line": 12,
+        "def_line": 14,
+        "tool_by": [
+          "decorated",
+          "named in a list"
+        ],
+        "reaches": [
+          {
+            "constructor": "agents.Agent",
+            "argument": "tools",
+            "at": "backend/wake_main.py:273",
+            "agent": "'O.R.I.O.N.'"
+          }
+        ],
+        "not_read": [],
+        "id": "VidulaWickramasinghe_O.R.I.O.N-126#36"
+      },
+      {
+        "kind": "body",
+        "change": "changes",
+        "side": "head",
+        "tool": "get_tool_permission_metrics_tool",
+        "path": "backend/tools/tool_permission_tools.py",
+        "line": 37,
+        "def_line": 39,
+        "tool_by": [
+          "decorated",
+          "named in a list"
+        ],
+        "reaches": [
+          {
+            "constructor": "agents.Agent",
+            "argument": "tools",
+            "at": "backend/wake_main.py:273",
+            "agent": "'O.R.I.O.N.'"
+          }
+        ],
+        "not_read": [],
+        "id": "VidulaWickramasinghe_O.R.I.O.N-126#37"
+      },
+      {
+        "kind": "body",
+        "change": "changes",
+        "side": "head",
+        "tool": "register_workspace",
+        "path": "backend/tools/workspace_tools.py",
+        "line": 36,
+        "def_line": 31,
+        "tool_by": [
+          "decorated",
+          "named in a list"
+        ],
+        "reaches": [
+          {
+            "constructor": "agents.Agent",
+            "argument": "tools",
+            "at": "backend/api_main.py:879",
+            "agent": "'O.R.I.O.N.'"
+          }
+        ],
+        "not_read": [],
+        "id": "VidulaWickramasinghe_O.R.I.O.N-126#38"
+      },
+      {
+        "kind": "body",
+        "change": "changes",
+        "side": "head",
+        "tool": "read_workspace",
+        "path": "backend/tools/workspace_tools.py",
+        "line": 86,
+        "def_line": 72,
+        "tool_by": [
+          "decorated",
+          "named in a list"
+        ],
+        "reaches": [
+          {
+            "constructor": "agents.Agent",
+            "argument": "tools",
+            "at": "backend/api_main.py:879",
+            "agent": "'O.R.I.O.N.'"
+          }
+        ],
+        "not_read": [],
+        "id": "VidulaWickramasinghe_O.R.I.O.N-126#39"
+      }
+    ],
+    "withheld": [],
+    "unread": [],
+    "status": "read"
+  },
+  {
+    "slug": "YaroslavMarkivskyi_internstore-migrate-4",
+    "merge_base": "2c046dbb5984a850e5d3db08eb5fa9458cd74eaa",
+    "head": "90cb54df8a094bea4b4b23584aa0263e9e9654be",
+    "statements": [],
+    "withheld": [],
+    "unread": [],
+    "status": "read"
+  },
+  {
+    "slug": "ZeroRuntimeAI_zeroruntime-python-examples-1",
+    "merge_base": "fa4f4c5a86171d378ea0570d10f7720031cc154f",
+    "head": "fa88cb7de58b23ea48b176bb542133b12b0ccfaf",
+    "statements": [],
+    "withheld": [],
+    "unread": [],
+    "status": "read"
+  },
+  {
+    "slug": "ZeroRuntimeAI_zeroruntime-python-examples-5",
+    "merge_base": "1fb6d9aff3da380275be422bd1f3d02cdbe5ad05",
+    "head": "35958ef0d2136db9a0c24ebc0d8ab70ba5cbb40a",
+    "statements": [],
+    "withheld": [],
+    "unread": [],
+    "status": "read"
+  },
+  {
+    "slug": "alliance-genome_agr_ai_curation-842",
+    "merge_base": "1923a477e372bb62ffb99f8c2547e0724a2690d3",
+    "head": "d37ec5fb4b4226fc5d118e3da8ebd2aefaf89935",
+    "statements": [
+      {
+        "kind": "element",
+        "change": "adds",
+        "side": "head",
+        "element": "tool",
+        "path": "backend/src/lib/agent_studio/profile_tools.py",
+        "line": 33,
+        "reaches": [
+          {
+            "constructor": "agents.Agent",
+            "argument": "tools",
+            "at": "backend/src/lib/agent_studio/catalog_service.py:1985",
+            "agent": "name=db_agent.name",
+            "via": [
+              "backend/src/lib/agent_studio/profile_tools.py:33: added by `narrowed.append(...)`",
+              "backend/src/lib/agent_studio/profile_tools.py:34: returned by `configure_profile_tools`",
+              "backend/src/lib/agent_studio/catalog_service.py:1932: assigned to `tools`",
+              "backend/src/lib/agent_studio/catalog_service.py:1990: `tools=`"
+            ],
+            "conditions": [
+              "if execution_snapshot is not None",
+              "if execution_snapshot.output_contract.output_mode == 'profile_bound_generic'",
+              "for tool in tools"
+            ],
+            "other_side": "every list reaching this constructor was read",
+            "not_read": []
+          }
+        ],
+        "id": "alliance-genome_agr_ai_curation-842#1"
+      }
+    ],
+    "withheld": [],
+    "unread": [],
+    "status": "read"
+  },
+  {
+    "slug": "alliance-genome_agr_ai_curation-858",
+    "merge_base": "727d9bbdda28599c2db70aba95571f8e154a5f39",
+    "head": "48430990ab4d813f57ad9f31ff1765aff9433d8b",
+    "statements": [],
+    "withheld": [],
+    "unread": [],
+    "status": "read"
+  },
+  {
+    "slug": "alliance-genome_agr_ai_curation-860",
+    "merge_base": "9c1be6fbce1f7a79e37b8359b16d7b17f75dceb8",
+    "head": "e1fd3ca35a9cdf8d33d5744f0e52e25bdc979161",
+    "statements": [
+      {
+        "kind": "body",
+        "change": "changes",
+        "side": "head",
+        "tool": "get_agent_contract",
+        "path": "backend/src/lib/openai_agents/tools/agent_contract.py",
+        "line": 16,
+        "def_line": 32,
+        "tool_by": [
+          "decorated"
+        ],
+        "reaches": [],
+        "not_read": [
+          "the agents that bind `get_agent_contract` were not read"
+        ],
+        "id": "alliance-genome_agr_ai_curation-860#1"
+      },
+      {
+        "kind": "body",
+        "change": "changes",
+        "side": "head",
+        "tool": "agr_curation_query",
+        "path": "packages/alliance/python/src/agr_ai_curation_alliance/tools/agr_curation.py",
+        "line": 1645,
+        "def_line": 1600,
+        "tool_by": [
+          "decorated"
+        ],
+        "reaches": [],
+        "not_read": [
+          "the agents that bind `agr_curation_query` were not read"
+        ],
+        "id": "alliance-genome_agr_ai_curation-860#2"
+      },
+      {
+        "kind": "body",
+        "change": "changes",
+        "side": "head",
+        "tool": "get_domain_field_term_options",
+        "path": "packages/alliance/python/src/agr_ai_curation_alliance/tools/agr_curation.py",
+        "line": 4303,
+        "def_line": 4275,
+        "tool_by": [
+          "decorated"
+        ],
+        "reaches": [],
+        "not_read": [
+          "the agents that bind `get_domain_field_term_options` were not read"
+        ],
+        "id": "alliance-genome_agr_ai_curation-860#3"
+      },
+      {
+        "kind": "body",
+        "change": "changes",
+        "side": "head",
+        "tool": "search_domain_field_terms",
+        "path": "packages/alliance/python/src/agr_ai_curation_alliance/tools/agr_curation.py",
+        "line": 4610,
+        "def_line": 4590,
+        "tool_by": [
+          "decorated"
+        ],
+        "reaches": [],
+        "not_read": [
+          "the agents that bind `search_domain_field_terms` were not read"
+        ],
+        "id": "alliance-genome_agr_ai_curation-860#4"
+      },
+      {
+        "kind": "body",
+        "change": "changes",
+        "side": "head",
+        "tool": "inspect_ontology_term",
+        "path": "packages/alliance/python/src/agr_ai_curation_alliance/tools/agr_curation.py",
+        "line": 4944,
+        "def_line": 4939,
+        "tool_by": [
+          "decorated"
+        ],
+        "reaches": [],
+        "not_read": [
+          "the agents that bind `inspect_ontology_term` were not read"
+        ],
+        "id": "alliance-genome_agr_ai_curation-860#5"
+      }
+    ],
+    "withheld": [],
+    "unread": [],
+    "status": "read"
+  },
+  {
+    "slug": "buriro-ezekia_cinescout-ai-9",
+    "merge_base": "47a1cabd70ec48fdad5c5eee0560df006e400949",
+    "head": "24d9459d4db0d54f0e129fd2a014f4c4c2b15a87",
+    "statements": [
+      {
+        "kind": "element",
+        "change": "adds",
+        "side": "head",
+        "element": "create_parallel_search_toolset()",
+        "path": "app/phase2/agent.py",
+        "line": 81,
+        "reaches": [
+          {
+            "constructor": "google.adk.agents.Agent",
+            "argument": "tools",
+            "at": "app/phase2/agent.py:42",
+            "agent": "name=contract.agent_name",
+            "via": [
+              "app/phase2/agent.py:77: passed as `tools` to `_specialist_agent`",
+              "app/phase2/agent.py:49: operand of `tools or []`",
+              "app/phase2/agent.py:49: `tools=`"
+            ],
+            "conditions": [],
+            "other_side": "no constructor of this identity was read",
+            "not_read": []
+          }
+        ],
+        "id": "buriro-ezekia_cinescout-ai-9#1"
+      },
+      {
+        "kind": "element",
+        "change": "removes",
+        "side": "base",
+        "element": "create_brief_interpreter()",
+        "path": "app/phase2/agent.py",
+        "line": 106,
+        "reaches": [
+          {
+            "constructor": "google.adk.agents.SequentialAgent",
+            "argument": "sub_agents",
+            "at": "app/phase2/agent.py:100",
+            "agent": "'cinescout_phase2_pipeline'",
+            "via": [
+              "app/phase2/agent.py:105: `sub_agents=`"
+            ],
+            "conditions": [],
+            "other_side": "no constructor of this identity was read",
+            "not_read": []
+          }
+        ],
+        "id": "buriro-ezekia_cinescout-ai-9#2"
+      },
+      {
+        "kind": "element",
+        "change": "removes",
+        "side": "base",
+        "element": "create_research_planner()",
+        "path": "app/phase2/agent.py",
+        "line": 107,
+        "reaches": [
+          {
+            "constructor": "google.adk.agents.SequentialAgent",
+            "argument": "sub_agents",
+            "at": "app/phase2/agent.py:100",
+            "agent": "'cinescout_phase2_pipeline'",
+            "via": [
+              "app/phase2/agent.py:105: `sub_agents=`"
+            ],
+            "conditions": [],
+            "other_side": "no constructor of this identity was read",
+            "not_read": []
+          }
+        ],
+        "id": "buriro-ezekia_cinescout-ai-9#3"
+      },
+      {
+        "kind": "element",
+        "change": "removes",
+        "side": "base",
+        "element": "create_evidence_verifier()",
+        "path": "app/phase2/agent.py",
+        "line": 108,
+        "reaches": [
+          {
+            "constructor": "google.adk.agents.SequentialAgent",
+            "argument": "sub_agents",
+            "at": "app/phase2/agent.py:100",
+            "agent": "'cinescout_phase2_pipeline'",
+            "via": [
+              "app/phase2/agent.py:105: `sub_agents=`"
+            ],
+            "conditions": [],
+            "other_side": "no constructor of this identity was read",
+            "not_read": []
+          }
+        ],
+        "id": "buriro-ezekia_cinescout-ai-9#4"
+      },
+      {
+        "kind": "element",
+        "change": "removes",
+        "side": "base",
+        "element": "create_production_risk_agent()",
+        "path": "app/phase2/agent.py",
+        "line": 109,
+        "reaches": [
+          {
+            "constructor": "google.adk.agents.SequentialAgent",
+            "argument": "sub_agents",
+            "at": "app/phase2/agent.py:100",
+            "agent": "'cinescout_phase2_pipeline'",
+            "via": [
+              "app/phase2/agent.py:105: `sub_agents=`"
+            ],
+            "conditions": [],
+            "other_side": "no constructor of this identity was read",
+            "not_read": []
+          }
+        ],
+        "id": "buriro-ezekia_cinescout-ai-9#5"
+      },
+      {
+        "kind": "element",
+        "change": "removes",
+        "side": "base",
+        "element": "create_report_synthesiser()",
+        "path": "app/phase2/agent.py",
+        "line": 110,
+        "reaches": [
+          {
+            "constructor": "google.adk.agents.SequentialAgent",
+            "argument": "sub_agents",
+            "at": "app/phase2/agent.py:100",
+            "agent": "'cinescout_phase2_pipeline'",
+            "via": [
+              "app/phase2/agent.py:105: `sub_agents=`"
+            ],
+            "conditions": [],
+            "other_side": "no constructor of this identity was read",
+            "not_read": []
+          }
+        ],
+        "id": "buriro-ezekia_cinescout-ai-9#6"
+      }
+    ],
+    "withheld": [],
+    "unread": [],
+    "status": "read"
+  },
+  {
+    "slug": "carlosdaniel092015-crypto_pastoriza-66",
+    "merge_base": "bcc87e4379348df317a4f4c226565839805eaf45",
+    "head": "d2595e7c3ea58eacff0e53e5a5aa36446e3e759c",
+    "statements": [
+      {
+        "kind": "body",
+        "change": "changes",
+        "side": "head",
+        "tool": "cotizar",
+        "path": "app/tools/cotizar_tools.py",
+        "line": 159,
+        "def_line": 160,
+        "tool_by": [
+          "decorated",
+          "named in a list"
+        ],
+        "reaches": [
+          {
+            "constructor": "agents.Agent",
+            "argument": "tools",
+            "at": "app/agents/base.py:154",
+            "agent": "name=f'pastoriza-{nombre}'"
+          }
+        ],
+        "not_read": [],
+        "id": "carlosdaniel092015-crypto_pastoriza-66#1"
+      }
+    ],
+    "withheld": [],
+    "unread": [],
+    "status": "read"
+  },
+  {
+    "slug": "carlosdaniel092015-crypto_pastoriza-69",
+    "merge_base": "b9775c7b9e29013d7e7af57714111c0458bf0e1b",
+    "head": "b13886ebd37939e6a7823dde2765e730f81151e2",
+    "statements": [
+      {
+        "kind": "body",
+        "change": "changes",
+        "side": "head",
+        "tool": "crear_contacto",
+        "path": "app/tools/odoo_tools.py",
+        "line": 236,
+        "def_line": 237,
+        "tool_by": [
+          "decorated",
+          "named in a list"
+        ],
+        "reaches": [
+          {
+            "constructor": "agents.Agent",
+            "argument": "tools",
+            "at": "app/agents/base.py:154",
+            "agent": "name=f'pastoriza-{nombre}'"
+          }
+        ],
+        "not_read": [],
+        "id": "carlosdaniel092015-crypto_pastoriza-69#1"
+      },
+      {
+        "kind": "body",
+        "change": "changes",
+        "side": "head",
+        "tool": "actualizar_contacto",
+        "path": "app/tools/odoo_tools.py",
+        "line": 261,
+        "def_line": 262,
+        "tool_by": [
+          "decorated",
+          "named in a list"
+        ],
+        "reaches": [
+          {
+            "constructor": "agents.Agent",
+            "argument": "tools",
+            "at": "app/agents/base.py:154",
+            "agent": "name=f'pastoriza-{nombre}'"
+          }
+        ],
+        "not_read": [],
+        "id": "carlosdaniel092015-crypto_pastoriza-69#2"
+      }
+    ],
+    "withheld": [],
+    "unread": [],
+    "status": "read"
+  },
+  {
+    "slug": "carlospolop_chack-agent-25",
+    "merge_base": "dd79db40cf70694b7b7aa4837734016b8204a4e9",
+    "head": "4f1f176e952923e908fd083b81bf2bb2fcb4f305",
+    "statements": [],
+    "withheld": [],
+    "unread": [],
+    "status": "read"
+  },
+  {
+    "slug": "cianfhoghlaim_tuatha-1",
+    "merge_base": "375c6895b1acbde5d5b158a60a08494e77067418",
+    "head": "329c7fa68ced5798f8bfd5a525445385c85b07d8",
+    "statements": [
+      {
+        "kind": "element",
+        "change": "adds",
+        "side": "head",
+        "element": "Tool(name='extract_xmen_descriptor', description='Extract the 7-axis MediaDescriptor from an X-Men: Evolution (2000-2003, Marvel Animation) scene frame (Class F animation). Carries the character + team + ability + power_class metadata.', fn=extract_xmen_descriptor_tool)",
+        "path": "tuatha/agents/media_intel/media_descriptor_agent.py",
+        "line": 500,
+        "reaches": [
+          {
+            "constructor": "google.adk.agents.LlmAgent",
+            "argument": "tools",
+            "at": "tuatha/agents/media_intel/media_descriptor_agent.py:603",
+            "agent": "'media_descriptor_agent'",
+            "via": [
+              "tuatha/agents/media_intel/media_descriptor_agent.py:472: assigned to `TOOLS`",
+              "tuatha/agents/media_intel/media_descriptor_agent.py:662: each element becomes `FunctionTool(func=t.fn)`",
+              "tuatha/agents/media_intel/media_descriptor_agent.py:662: `tools=`"
+            ],
+            "conditions": [],
+            "other_side": "the same list was read",
+            "not_read": []
+          }
+        ],
+        "id": "cianfhoghlaim_tuatha-1#1"
+      }
+    ],
+    "withheld": [],
+    "unread": [],
+    "status": "read"
+  },
+  {
+    "slug": "contributory_starchatter-telegram-4",
+    "merge_base": "8aaf80f63c5073472e9e05a8ef25407aaf2e2ac5",
+    "head": "0eaa9f234b1157609400508dc6e01efaffaa3540",
+    "statements": [
+      {
+        "kind": "element",
+        "change": "removes",
+        "side": "base",
+        "element": "mcp_server",
+        "path": "app/ai/agent.py",
+        "line": 181,
+        "reaches": [
+          {
+            "constructor": "agents.Agent",
+            "argument": "mcp_servers",
+            "at": "app/ai/agent.py:81",
+            "agent": "'StarChatter'",
+            "via": [
+              "app/ai/agent.py:180: passed as `mcp_server` to `AIAgent.star_chatter`",
+              "app/ai/agent.py:90: `mcp_servers=`"
+            ],
+            "conditions": [
+              "inside try"
+            ],
+            "other_side": "every list reaching this constructor was read",
+            "not_read": []
+          }
+        ],
+        "id": "contributory_starchatter-telegram-4#1"
+      },
+      {
+        "kind": "element",
+        "change": "adds",
+        "side": "head",
+        "element": "mcp_srv",
+        "path": "app/ai/agent.py",
+        "line": 192,
+        "reaches": [
+          {
+            "constructor": "agents.Agent",
+            "argument": "mcp_servers",
+            "at": "app/ai/agent.py:88",
+            "agent": "'StarChatter'",
+            "via": [
+              "app/ai/agent.py:192: added by `mcp_servers.append(...)`",
+              "app/ai/agent.py:231: passed as `mcp_server` to `AIAgent.star_chatter`",
+              "app/ai/agent.py:97: `mcp_servers=`"
+            ],
+            "conditions": [
+              "inside try",
+              "if not (not mcp_servers)",
+              "inside try",
+              "inside try",
+              "for server in enabled_servers",
+              "inside try"
+            ],
+            "other_side": "every list reaching this constructor was read",
+            "not_read": []
+          }
+        ],
+        "id": "contributory_starchatter-telegram-4#2"
+      }
+    ],
+    "withheld": [],
+    "unread": [],
+    "status": "read"
+  },
+  {
+    "slug": "cuppibla_adk_tutorial-7",
+    "merge_base": "172f1c3fa47cb88d170bf6177ebb564ffed6ebfe",
+    "head": "2f53067088d93d813a5d9fb55e2358fa96702d72",
+    "statements": [],
+    "withheld": [],
+    "unread": [],
+    "status": "read"
+  },
+  {
+    "slug": "cuppibla_adk_tutorial-9",
+    "merge_base": "c57a9f3a06a085873a2bf3835f65029ab73c9224",
+    "head": "65678d1cf0eb6466e4a4a48287ddbf969965ca2e",
+    "statements": [
+      {
+        "kind": "element",
+        "change": "adds",
+        "side": "head",
+        "element": "update_plan",
+        "path": "b3_loop_agent/agents.py",
+        "line": 53,
+        "reaches": [
+          {
+            "constructor": "google.adk.agents.Agent",
+            "argument": "tools",
+            "at": "b3_loop_agent/agents.py:50",
+            "agent": "'refiner_agent'",
+            "via": [
+              "b3_loop_agent/agents.py:53: `tools=`"
+            ],
+            "conditions": [],
+            "other_side": "the same list was read",
+            "not_read": []
+          }
+        ],
+        "id": "cuppibla_adk_tutorial-9#1"
+      }
+    ],
+    "withheld": [],
+    "unread": [],
+    "status": "read"
+  },
+  {
+    "slug": "evvyraine_skye-next-17",
+    "merge_base": "72f0993442f6133a007c591d88ac17495089ae90",
+    "head": "4b7ed567456d04800d4bd918096b842e25f6574b",
+    "statements": [],
+    "withheld": [
+      {
+        "side": "head",
+        "path": "src/skye/runtime.py",
+        "line": 812,
+        "element": "delivery.tool()",
+        "constructor_at": "src/skye/runtime.py:831",
+        "reason": "a list reaching this constructor on the other side was not read"
+      }
+    ],
+    "unread": [],
+    "status": "read"
+  },
+  {
+    "slug": "geroembser_livekit-agents-1",
+    "merge_base": "6fbb50a75eb0376901ca12c426fa5db8ac64f7d5",
+    "head": "163597a3a27a283ef091ed76a60eaa4403f5fd58",
+    "statements": [],
+    "withheld": [],
+    "unread": [],
+    "status": "read"
+  },
+  {
+    "slug": "hamzafarooq_multi-agent-course-63",
+    "merge_base": "971479d83b34c3ba3db17f471d3bd3f6a70062f6",
+    "head": "43123042e226081ead5069869236fc247e72063b",
+    "statements": [],
+    "withheld": [],
+    "unread": [],
+    "status": "read"
+  },
+  {
+    "slug": "hamzafarooq_multi-agent-course-64",
+    "merge_base": "43123042e226081ead5069869236fc247e72063b",
+    "head": "3d22287de0c1da918eb33ba8df3b1821b05928f8",
+    "statements": [],
+    "withheld": [],
+    "unread": [],
+    "status": "read"
+  },
+  {
+    "slug": "jpka_attest-3",
+    "merge_base": "10e1f949d48b5349a180677c41c4ba30deab943d",
+    "head": "cab295001ec01e7fca388acee67842c6f53b5150",
+    "statements": [
+      {
+        "kind": "element",
+        "change": "adds",
+        "side": "head",
+        "element": "memory_bank.remember_firm_finding",
+        "path": "agents/attest_orchestrator/agent.py",
+        "line": 149,
+        "reaches": [
+          {
+            "constructor": "google.adk.agents.Agent",
+            "argument": "tools",
+            "at": "agents/attest_orchestrator/agent.py:97",
+            "agent": "'attest_orchestrator'",
+            "via": [
+              "agents/attest_orchestrator/agent.py:144: `tools=`"
+            ],
+            "conditions": [],
+            "other_side": "the same list was read",
+            "not_read": []
+          }
+        ],
+        "id": "jpka_attest-3#1"
+      },
+      {
+        "kind": "element",
+        "change": "adds",
+        "side": "head",
+        "element": "memory_bank.recall_firm_memory",
+        "path": "agents/attest_orchestrator/agent.py",
+        "line": 150,
+        "reaches": [
+          {
+            "constructor": "google.adk.agents.Agent",
+            "argument": "tools",
+            "at": "agents/attest_orchestrator/agent.py:97",
+            "agent": "'attest_orchestrator'",
+            "via": [
+              "agents/attest_orchestrator/agent.py:144: `tools=`"
+            ],
+            "conditions": [],
+            "other_side": "the same list was read",
+            "not_read": []
+          }
+        ],
+        "id": "jpka_attest-3#2"
+      }
+    ],
+    "withheld": [],
+    "unread": [],
+    "status": "read"
+  },
+  {
+    "slug": "kkmiecik-coder_CRM-5",
+    "merge_base": "dae503cc671cc4a3c6fae9aaa9520464cfdfd74d",
+    "head": "0935d0931c58a75294b8c54239eb8ddf642558ed",
+    "statements": [
+      {
+        "kind": "body",
+        "change": "changes",
+        "side": "head",
+        "tool": "policz_wycene",
+        "path": "integrations/chat_bridge/bots_pro/narzedzia.py",
+        "line": 214,
+        "def_line": 207,
+        "tool_by": [
+          "decorated",
+          "named in a list"
+        ],
+        "reaches": [
+          {
+            "constructor": "agents.Agent",
+            "argument": "tools",
+            "at": "integrations/chat_bridge/bots_pro/agenci.py:84",
+            "agent": "'Wycena'"
+          }
+        ],
+        "not_read": [],
+        "id": "kkmiecik-coder_CRM-5#1"
+      },
+      {
+        "kind": "body",
+        "change": "changes",
+        "side": "head",
+        "tool": "policz_wysylke",
+        "path": "integrations/chat_bridge/bots_pro/narzedzia.py",
+        "line": 323,
+        "def_line": 251,
+        "tool_by": [
+          "decorated",
+          "named in a list"
+        ],
+        "reaches": [
+          {
+            "constructor": "agents.Agent",
+            "argument": "tools",
+            "at": "integrations/chat_bridge/bots_pro/agenci.py:84",
+            "agent": "'Wycena'"
+          }
+        ],
+        "not_read": [],
+        "id": "kkmiecik-coder_CRM-5#2"
+      },
+      {
+        "kind": "body",
+        "change": "changes",
+        "side": "head",
+        "tool": "znajdz_klienta",
+        "path": "integrations/chat_bridge/bots_pro/narzedzia.py",
+        "line": 337,
+        "def_line": 336,
+        "tool_by": [
+          "decorated",
+          "named in a list"
+        ],
+        "reaches": [
+          {
+            "constructor": "agents.Agent",
+            "argument": "tools",
+            "at": "integrations/chat_bridge/bots_pro/agenci.py:84",
+            "agent": "'Wycena'"
+          }
+        ],
+        "not_read": [],
+        "id": "kkmiecik-coder_CRM-5#3"
+      },
+      {
+        "kind": "element",
+        "change": "adds",
+        "side": "head",
+        "element": "wyslij_obraz",
+        "path": "integrations/chat_bridge/bots_pro/narzedzia.py",
+        "line": 620,
+        "reaches": [
+          {
+            "constructor": "agents.Agent",
+            "argument": "tools",
+            "at": "integrations/chat_bridge/bots_pro/agenci.py:84",
+            "agent": "'Wycena'",
+            "via": [
+              "integrations/chat_bridge/bots_pro/narzedzia.py:616: assigned to `NARZEDZIA_WYCENY`",
+              "integrations/chat_bridge/bots_pro/agenci.py:41: imported from `integrations/chat_bridge/bots_pro/narzedzia.py`",
+              "integrations/chat_bridge/bots_pro/agenci.py:91: `tools=`"
+            ],
+            "conditions": [],
+            "other_side": "the same list was read",
+            "not_read": []
+          }
+        ],
+        "id": "kkmiecik-coder_CRM-5#4"
+      }
+    ],
+    "withheld": [],
+    "unread": [],
+    "status": "read"
+  },
+  {
+    "slug": "krevetka-is-afk_llm-agent-for-ai-studio-19",
+    "merge_base": "881ed5c341841f64de0add1b40ca540a0c9ca3bc",
+    "head": "cd3c9f5dcd78e57f1f67a10509df687b9d3fb656",
+    "statements": [
+      {
+        "kind": "element",
+        "change": "removes",
+        "side": "base",
+        "element": "delegate_rag",
+        "path": "src/custom_agents/coordinator_agent.py",
+        "line": 70,
+        "reaches": [
+          {
+            "constructor": "agents.Agent",
+            "argument": "tools",
+            "at": "src/custom_agents/base_agent.py:22",
+            "agent": "'Coordinator Agent'",
+            "via": [
+              "src/custom_agents/coordinator_agent.py:69: assigned to `COORDINATOR_TOOLS_SETUP`",
+              "src/custom_agents/coordinator_agent.py:76: passed as `tools` to `CustomAgent.__init__`",
+              "src/custom_agents/base_agent.py:26: `tools=`"
+            ],
+            "conditions": [],
+            "other_side": "no constructor of this identity was read",
+            "not_read": []
+          }
+        ],
+        "id": "krevetka-is-afk_llm-agent-for-ai-studio-19#1"
+      },
+      {
+        "kind": "element",
+        "change": "removes",
+        "side": "base",
+        "element": "delegate_one_prompt",
+        "path": "src/custom_agents/coordinator_agent.py",
+        "line": 71,
+        "reaches": [
+          {
+            "constructor": "agents.Agent",
+            "argument": "tools",
+            "at": "src/custom_agents/base_agent.py:22",
+            "agent": "'Coordinator Agent'",
+            "via": [
+              "src/custom_agents/coordinator_agent.py:69: assigned to `COORDINATOR_TOOLS_SETUP`",
+              "src/custom_agents/coordinator_agent.py:76: passed as `tools` to `CustomAgent.__init__`",
+              "src/custom_agents/base_agent.py:26: `tools=`"
+            ],
+            "conditions": [],
+            "other_side": "no constructor of this identity was read",
+            "not_read": []
+          }
+        ],
+        "id": "krevetka-is-afk_llm-agent-for-ai-studio-19#2"
+      },
+      {
+        "kind": "element",
+        "change": "adds",
+        "side": "head",
+        "element": "delegate_rag",
+        "path": "src/custom_agents/coordinator_agent.py",
+        "line": 81,
+        "reaches": [
+          {
+            "constructor": "agents.Agent",
+            "argument": "tools",
+            "at": "src/custom_agents/base_agent.py:49",
+            "agent": "name=self.name",
+            "via": [
+              "src/custom_agents/coordinator_agent.py:80: assigned to `COORDINATOR_TOOLS_SETUP`",
+              "src/custom_agents/coordinator_agent.py:87: passed as `tools` to `CustomAgent.__init__`",
+              "src/custom_agents/base_agent.py:30: operand of `tools or []`",
+              "src/custom_agents/base_agent.py:30: assigned to `self.tools`",
+              "src/custom_agents/base_agent.py:53: `tools=`"
+            ],
+            "conditions": [],
+            "other_side": "no constructor of this identity was read",
+            "not_read": []
+          }
+        ],
+        "id": "krevetka-is-afk_llm-agent-for-ai-studio-19#3"
+      },
+      {
+        "kind": "element",
+        "change": "adds",
+        "side": "head",
+        "element": "delegate_one_prompt",
+        "path": "src/custom_agents/coordinator_agent.py",
+        "line": 82,
+        "reaches": [
+          {
+            "constructor": "agents.Agent",
+            "argument": "tools",
+            "at": "src/custom_agents/base_agent.py:49",
+            "agent": "name=self.name",
+            "via": [
+              "src/custom_agents/coordinator_agent.py:80: assigned to `COORDINATOR_TOOLS_SETUP`",
+              "src/custom_agents/coordinator_agent.py:87: passed as `tools` to `CustomAgent.__init__`",
+              "src/custom_agents/base_agent.py:30: operand of `tools or []`",
+              "src/custom_agents/base_agent.py:30: assigned to `self.tools`",
+              "src/custom_agents/base_agent.py:53: `tools=`"
+            ],
+            "conditions": [],
+            "other_side": "no constructor of this identity was read",
+            "not_read": []
+          }
+        ],
+        "id": "krevetka-is-afk_llm-agent-for-ai-studio-19#4"
+      },
+      {
+        "kind": "element",
+        "change": "removes",
+        "side": "base",
+        "element": "finish_dialog",
+        "path": "src/custom_agents/one_prompt_agent.py",
+        "line": 40,
+        "reaches": [
+          {
+            "constructor": "agents.Agent",
+            "argument": "tools",
+            "at": "src/custom_agents/base_agent.py:22",
+            "agent": "'One Prompt Agent'",
+            "via": [
+              "src/custom_agents/one_prompt_agent.py:39: assigned to `ONE_PROMPT_TOOLS_SETUP`",
+              "src/custom_agents/one_prompt_agent.py:45: passed as `tools` to `CustomAgent.__init__`",
+              "src/custom_agents/base_agent.py:26: `tools=`"
+            ],
+            "conditions": [],
+            "other_side": "no constructor of this identity was read",
+            "not_read": []
+          }
+        ],
+        "id": "krevetka-is-afk_llm-agent-for-ai-studio-19#5"
+      },
+      {
+        "kind": "element",
+        "change": "adds",
+        "side": "head",
+        "element": "update_agent_specification",
+        "path": "src/custom_agents/one_prompt_agent.py",
+        "line": 58,
+        "reaches": [
+          {
+            "constructor": "agents.Agent",
+            "argument": "tools",
+            "at": "src/custom_agents/base_agent.py:49",
+            "agent": "name=self.name",
+            "via": [
+              "src/custom_agents/one_prompt_agent.py:57: assigned to `ONE_PROMPT_TOOLS_SETUP`",
+              "src/custom_agents/one_prompt_agent.py:65: passed as `tools` to `CustomAgent.__init__`",
+              "src/custom_agents/base_agent.py:30: operand of `tools or []`",
+              "src/custom_agents/base_agent.py:30: assigned to `self.tools`",
+              "src/custom_agents/base_agent.py:53: `tools=`"
+            ],
+            "conditions": [],
+            "other_side": "no constructor of this identity was read",
+            "not_read": []
+          }
+        ],
+        "id": "krevetka-is-afk_llm-agent-for-ai-studio-19#6"
+      },
+      {
+        "kind": "element",
+        "change": "adds",
+        "side": "head",
+        "element": "finalize_agent_specification",
+        "path": "src/custom_agents/one_prompt_agent.py",
+        "line": 59,
+        "reaches": [
+          {
+            "constructor": "agents.Agent",
+            "argument": "tools",
+            "at": "src/custom_agents/base_agent.py:49",
+            "agent": "name=self.name",
+            "via": [
+              "src/custom_agents/one_prompt_agent.py:57: assigned to `ONE_PROMPT_TOOLS_SETUP`",
+              "src/custom_agents/one_prompt_agent.py:65: passed as `tools` to `CustomAgent.__init__`",
+              "src/custom_agents/base_agent.py:30: operand of `tools or []`",
+              "src/custom_agents/base_agent.py:30: assigned to `self.tools`",
+              "src/custom_agents/base_agent.py:53: `tools=`"
+            ],
+            "conditions": [],
+            "other_side": "no constructor of this identity was read",
+            "not_read": []
+          }
+        ],
+        "id": "krevetka-is-afk_llm-agent-for-ai-studio-19#7"
+      },
+      {
+        "kind": "element",
+        "change": "adds",
+        "side": "head",
+        "element": "finish_dialog",
+        "path": "src/custom_agents/one_prompt_agent.py",
+        "line": 60,
+        "reaches": [
+          {
+            "constructor": "agents.Agent",
+            "argument": "tools",
+            "at": "src/custom_agents/base_agent.py:49",
+            "agent": "name=self.name",
+            "via": [
+              "src/custom_agents/one_prompt_agent.py:57: assigned to `ONE_PROMPT_TOOLS_SETUP`",
+              "src/custom_agents/one_prompt_agent.py:65: passed as `tools` to `CustomAgent.__init__`",
+              "src/custom_agents/base_agent.py:30: operand of `tools or []`",
+              "src/custom_agents/base_agent.py:30: assigned to `self.tools`",
+              "src/custom_agents/base_agent.py:53: `tools=`"
+            ],
+            "conditions": [],
+            "other_side": "no constructor of this identity was read",
+            "not_read": []
+          }
+        ],
+        "id": "krevetka-is-afk_llm-agent-for-ai-studio-19#8"
+      },
+      {
+        "kind": "element",
+        "change": "removes",
+        "side": "base",
+        "element": "upload_file",
+        "path": "src/custom_agents/rag_agent.py",
+        "line": 79,
+        "reaches": [
+          {
+            "constructor": "agents.Agent",
+            "argument": "tools",
+            "at": "src/custom_agents/base_agent.py:22",
+            "agent": "'RAG Agent'",
+            "via": [
+              "src/custom_agents/rag_agent.py:78: assigned to `RAG_TOOLS_SETUP`",
+              "src/custom_agents/rag_agent.py:89: passed as `tools` to `CustomAgent.__init__`",
+              "src/custom_agents/base_agent.py:26: `tools=`"
+            ],
+            "conditions": [],
+            "other_side": "no constructor of this identity was read",
+            "not_read": []
+          }
+        ],
+        "id": "krevetka-is-afk_llm-agent-for-ai-studio-19#9"
+      },
+      {
+        "kind": "element",
+        "change": "removes",
+        "side": "base",
+        "element": "create_search_index",
+        "path": "src/custom_agents/rag_agent.py",
+        "line": 80,
+        "reaches": [
+          {
+            "constructor": "agents.Agent",
+            "argument": "tools",
+            "at": "src/custom_agents/base_agent.py:22",
+            "agent": "'RAG Agent'",
+            "via": [
+              "src/custom_agents/rag_agent.py:78: assigned to `RAG_TOOLS_SETUP`",
+              "src/custom_agents/rag_agent.py:89: passed as `tools` to `CustomAgent.__init__`",
+              "src/custom_agents/base_agent.py:26: `tools=`"
+            ],
+            "conditions": [],
+            "other_side": "no constructor of this identity was read",
+            "not_read": []
+          }
+        ],
+        "id": "krevetka-is-afk_llm-agent-for-ai-studio-19#10"
+      },
+      {
+        "kind": "element",
+        "change": "removes",
+        "side": "base",
+        "element": "finish_dialog",
+        "path": "src/custom_agents/rag_agent.py",
+        "line": 81,
+        "reaches": [
+          {
+            "constructor": "agents.Agent",
+            "argument": "tools",
+            "at": "src/custom_agents/base_agent.py:22",
+            "agent": "'RAG Agent'",
+            "via": [
+              "src/custom_agents/rag_agent.py:78: assigned to `RAG_TOOLS_SETUP`",
+              "src/custom_agents/rag_agent.py:89: passed as `tools` to `CustomAgent.__init__`",
+              "src/custom_agents/base_agent.py:26: `tools=`"
+            ],
+            "conditions": [],
+            "other_side": "no constructor of this identity was read",
+            "not_read": []
+          }
+        ],
+        "id": "krevetka-is-afk_llm-agent-for-ai-studio-19#11"
+      },
+      {
+        "kind": "element",
+        "change": "adds",
+        "side": "head",
+        "element": "create_search_index",
+        "path": "src/custom_agents/rag_agent.py",
+        "line": 81,
+        "reaches": [
+          {
+            "constructor": "agents.Agent",
+            "argument": "tools",
+            "at": "src/custom_agents/base_agent.py:49",
+            "agent": "name=self.name",
+            "via": [
+              "src/custom_agents/rag_agent.py:80: assigned to `RAG_TOOLS_SETUP`",
+              "src/custom_agents/rag_agent.py:89: passed as `tools` to `CustomAgent.__init__`",
+              "src/custom_agents/base_agent.py:30: operand of `tools or []`",
+              "src/custom_agents/base_agent.py:30: assigned to `self.tools`",
+              "src/custom_agents/base_agent.py:53: `tools=`"
+            ],
+            "conditions": [],
+            "other_side": "no constructor of this identity was read",
+            "not_read": []
+          }
+        ],
+        "id": "krevetka-is-afk_llm-agent-for-ai-studio-19#12"
+      },
+      {
+        "kind": "element",
+        "change": "removes",
+        "side": "base",
+        "element": "search_in_vector_index",
+        "path": "src/custom_agents/rag_agent.py",
+        "line": 82,
+        "reaches": [
+          {
+            "constructor": "agents.Agent",
+            "argument": "tools",
+            "at": "src/custom_agents/base_agent.py:22",
+            "agent": "'RAG Agent'",
+            "via": [
+              "src/custom_agents/rag_agent.py:78: assigned to `RAG_TOOLS_SETUP`",
+              "src/custom_agents/rag_agent.py:89: passed as `tools` to `CustomAgent.__init__`",
+              "src/custom_agents/base_agent.py:26: `tools=`"
+            ],
+            "conditions": [],
+            "other_side": "no constructor of this identity was read",
+            "not_read": []
+          }
+        ],
+        "id": "krevetka-is-afk_llm-agent-for-ai-studio-19#13"
+      },
+      {
+        "kind": "element",
+        "change": "adds",
+        "side": "head",
+        "element": "update_agent_specification",
+        "path": "src/custom_agents/rag_agent.py",
+        "line": 82,
+        "reaches": [
+          {
+            "constructor": "agents.Agent",
+            "argument": "tools",
+            "at": "src/custom_agents/base_agent.py:49",
+            "agent": "name=self.name",
+            "via": [
+              "src/custom_agents/rag_agent.py:80: assigned to `RAG_TOOLS_SETUP`",
+              "src/custom_agents/rag_agent.py:89: passed as `tools` to `CustomAgent.__init__`",
+              "src/custom_agents/base_agent.py:30: operand of `tools or []`",
+              "src/custom_agents/base_agent.py:30: assigned to `self.tools`",
+              "src/custom_agents/base_agent.py:53: `tools=`"
+            ],
+            "conditions": [],
+            "other_side": "no constructor of this identity was read",
+            "not_read": []
+          }
+        ],
+        "id": "krevetka-is-afk_llm-agent-for-ai-studio-19#14"
+      },
+      {
+        "kind": "element",
+        "change": "removes",
+        "side": "base",
+        "element": "delete_vector_store_file",
+        "path": "src/custom_agents/rag_agent.py",
+        "line": 83,
+        "reaches": [
+          {
+            "constructor": "agents.Agent",
+            "argument": "tools",
+            "at": "src/custom_agents/base_agent.py:22",
+            "agent": "'RAG Agent'",
+            "via": [
+              "src/custom_agents/rag_agent.py:78: assigned to `RAG_TOOLS_SETUP`",
+              "src/custom_agents/rag_agent.py:89: passed as `tools` to `CustomAgent.__init__`",
+              "src/custom_agents/base_agent.py:26: `tools=`"
+            ],
+            "conditions": [],
+            "other_side": "no constructor of this identity was read",
+            "not_read": []
+          }
+        ],
+        "id": "krevetka-is-afk_llm-agent-for-ai-studio-19#15"
+      },
+      {
+        "kind": "element",
+        "change": "adds",
+        "side": "head",
+        "element": "finalize_agent_specification",
+        "path": "src/custom_agents/rag_agent.py",
+        "line": 83,
+        "reaches": [
+          {
+            "constructor": "agents.Agent",
+            "argument": "tools",
+            "at": "src/custom_agents/base_agent.py:49",
+            "agent": "name=self.name",
+            "via": [
+              "src/custom_agents/rag_agent.py:80: assigned to `RAG_TOOLS_SETUP`",
+              "src/custom_agents/rag_agent.py:89: passed as `tools` to `CustomAgent.__init__`",
+              "src/custom_agents/base_agent.py:30: operand of `tools or []`",
+              "src/custom_agents/base_agent.py:30: assigned to `self.tools`",
+              "src/custom_agents/base_agent.py:53: `tools=`"
+            ],
+            "conditions": [],
+            "other_side": "no constructor of this identity was read",
+            "not_read": []
+          }
+        ],
+        "id": "krevetka-is-afk_llm-agent-for-ai-studio-19#16"
+      },
+      {
+        "kind": "element",
+        "change": "removes",
+        "side": "base",
+        "element": "upload_vector_store_file",
+        "path": "src/custom_agents/rag_agent.py",
+        "line": 84,
+        "reaches": [
+          {
+            "constructor": "agents.Agent",
+            "argument": "tools",
+            "at": "src/custom_agents/base_agent.py:22",
+            "agent": "'RAG Agent'",
+            "via": [
+              "src/custom_agents/rag_agent.py:78: assigned to `RAG_TOOLS_SETUP`",
+              "src/custom_agents/rag_agent.py:89: passed as `tools` to `CustomAgent.__init__`",
+              "src/custom_agents/base_agent.py:26: `tools=`"
+            ],
+            "conditions": [],
+            "other_side": "no constructor of this identity was read",
+            "not_read": []
+          }
+        ],
+        "id": "krevetka-is-afk_llm-agent-for-ai-studio-19#17"
+      },
+      {
+        "kind": "element",
+        "change": "adds",
+        "side": "head",
+        "element": "finish_dialog",
+        "path": "src/custom_agents/rag_agent.py",
+        "line": 84,
+        "reaches": [
+          {
+            "constructor": "agents.Agent",
+            "argument": "tools",
+            "at": "src/custom_agents/base_agent.py:49",
+            "agent": "name=self.name",
+            "via": [
+              "src/custom_agents/rag_agent.py:80: assigned to `RAG_TOOLS_SETUP`",
+              "src/custom_agents/rag_agent.py:89: passed as `tools` to `CustomAgent.__init__`",
+              "src/custom_agents/base_agent.py:30: operand of `tools or []`",
+              "src/custom_agents/base_agent.py:30: assigned to `self.tools`",
+              "src/custom_agents/base_agent.py:53: `tools=`"
+            ],
+            "conditions": [],
+            "other_side": "no constructor of this identity was read",
+            "not_read": []
+          }
+        ],
+        "id": "krevetka-is-afk_llm-agent-for-ai-studio-19#18"
+      },
+      {
+        "kind": "body",
+        "change": "changes",
+        "side": "head",
+        "tool": "delegate_rag",
+        "path": "src/custom_agents/tools/delegate_tools.py",
+        "line": 13,
+        "def_line": 12,
+        "tool_by": [
+          "decorated",
+          "named in a list"
+        ],
+        "reaches": [
+          {
+            "constructor": "agents.Agent",
+            "argument": "tools",
+            "at": "src/custom_agents/base_agent.py:49",
+            "agent": "name=self.name"
+          }
+        ],
+        "not_read": [],
+        "id": "krevetka-is-afk_llm-agent-for-ai-studio-19#19"
+      },
+      {
+        "kind": "body",
+        "change": "changes",
+        "side": "head",
+        "tool": "delegate_one_prompt",
+        "path": "src/custom_agents/tools/delegate_tools.py",
+        "line": 26,
+        "def_line": 25,
+        "tool_by": [
+          "decorated",
+          "named in a list"
+        ],
+        "reaches": [
+          {
+            "constructor": "agents.Agent",
+            "argument": "tools",
+            "at": "src/custom_agents/base_agent.py:49",
+            "agent": "name=self.name"
+          }
+        ],
+        "not_read": [],
+        "id": "krevetka-is-afk_llm-agent-for-ai-studio-19#20"
+      },
+      {
+        "kind": "body",
+        "change": "changes",
+        "side": "head",
+        "tool": "finish_dialog",
+        "path": "src/custom_agents/tools/finish_dialog.py",
+        "line": 18,
+        "def_line": 12,
+        "tool_by": [
+          "decorated",
+          "named in a list"
+        ],
+        "reaches": [
+          {
+            "constructor": "agents.Agent",
+            "argument": "tools",
+            "at": "src/custom_agents/base_agent.py:49",
+            "agent": "name=self.name"
+          }
+        ],
+        "not_read": [],
+        "id": "krevetka-is-afk_llm-agent-for-ai-studio-19#21"
+      },
+      {
+        "kind": "body",
+        "change": "changes",
+        "side": "head",
+        "tool": "create_search_index",
+        "path": "src/custom_agents/tools/vector_index.py",
+        "line": 201,
+        "def_line": 201,
+        "tool_by": [
+          "decorated",
+          "named in a list"
+        ],
+        "reaches": [
+          {
+            "constructor": "agents.Agent",
+            "argument": "tools",
+            "at": "src/custom_agents/base_agent.py:49",
+            "agent": "name=self.name"
+          }
+        ],
+        "not_read": [],
+        "id": "krevetka-is-afk_llm-agent-for-ai-studio-19#22"
+      }
+    ],
+    "withheld": [],
+    "unread": [],
+    "status": "read"
+  },
+  {
+    "slug": "krevetka-is-afk_llm-agent-for-ai-studio-20",
+    "merge_base": "cd3c9f5dcd78e57f1f67a10509df687b9d3fb656",
+    "head": "1868de9be838afedf3a24f5b9dbfa308d15ea333",
+    "statements": [
+      {
+        "kind": "body",
+        "change": "changes",
+        "side": "head",
+        "tool": "create_search_index",
+        "path": "src/custom_agents/tools/vector_index.py",
+        "line": 259,
+        "def_line": 258,
+        "tool_by": [
+          "decorated",
+          "named in a list"
+        ],
+        "reaches": [
+          {
+            "constructor": "agents.Agent",
+            "argument": "tools",
+            "at": "src/custom_agents/base_agent.py:49",
+            "agent": "name=self.name"
+          }
+        ],
+        "not_read": [],
+        "id": "krevetka-is-afk_llm-agent-for-ai-studio-20#1"
+      }
+    ],
+    "withheld": [],
+    "unread": [],
+    "status": "read"
+  },
+  {
+    "slug": "krevetka-is-afk_llm-agent-for-ai-studio-23",
+    "merge_base": "1868de9be838afedf3a24f5b9dbfa308d15ea333",
+    "head": "7a422b38f933274955e18125170c6c19d87a16b0",
+    "statements": [
+      {
+        "kind": "element",
+        "change": "adds",
+        "side": "head",
+        "element": "delegate_rag",
+        "path": "src/ai_studio_agent_builder/builder/agents/coordinator_agent.py",
+        "line": 93,
+        "reaches": [
+          {
+            "constructor": "agents.Agent",
+            "argument": "tools",
+            "at": "src/ai_studio_agent_builder/builder/agents/base_agent.py:50",
+            "agent": "name=self.name",
+            "via": [
+              "src/ai_studio_agent_builder/builder/agents/coordinator_agent.py:92: assigned to `COORDINATOR_TOOLS_SETUP`",
+              "src/ai_studio_agent_builder/builder/agents/coordinator_agent.py:102: passed as `tools` to `CustomAgent.__init__`",
+              "src/ai_studio_agent_builder/builder/agents/base_agent.py:32: operand of `tools or []`",
+              "src/ai_studio_agent_builder/builder/agents/base_agent.py:32: assigned to `self.tools`",
+              "src/ai_studio_agent_builder/builder/agents/base_agent.py:54: `tools=`"
+            ],
+            "conditions": [],
+            "other_side": "no constructor of this identity was read",
+            "not_read": []
+          }
+        ],
+        "id": "krevetka-is-afk_llm-agent-for-ai-studio-23#1"
+      },
+      {
+        "kind": "element",
+        "change": "adds",
+        "side": "head",
+        "element": "delegate_one_prompt",
+        "path": "src/ai_studio_agent_builder/builder/agents/coordinator_agent.py",
+        "line": 94,
+        "reaches": [
+          {
+            "constructor": "agents.Agent",
+            "argument": "tools",
+            "at": "src/ai_studio_agent_builder/builder/agents/base_agent.py:50",
+            "agent": "name=self.name",
+            "via": [
+              "src/ai_studio_agent_builder/builder/agents/coordinator_agent.py:92: assigned to `COORDINATOR_TOOLS_SETUP`",
+              "src/ai_studio_agent_builder/builder/agents/coordinator_agent.py:102: passed as `tools` to `CustomAgent.__init__`",
+              "src/ai_studio_agent_builder/builder/agents/base_agent.py:32: operand of `tools or []`",
+              "src/ai_studio_agent_builder/builder/agents/base_agent.py:32: assigned to `self.tools`",
+              "src/ai_studio_agent_builder/builder/agents/base_agent.py:54: `tools=`"
+            ],
+            "conditions": [],
+            "other_side": "no constructor of this identity was read",
+            "not_read": []
+          }
+        ],
+        "id": "krevetka-is-afk_llm-agent-for-ai-studio-23#2"
+      },
+      {
+        "kind": "element",
+        "change": "adds",
+        "side": "head",
+        "element": "update_agent_specification",
+        "path": "src/ai_studio_agent_builder/builder/agents/one_prompt_agent.py",
+        "line": 68,
+        "reaches": [
+          {
+            "constructor": "agents.Agent",
+            "argument": "tools",
+            "at": "src/ai_studio_agent_builder/builder/agents/base_agent.py:50",
+            "agent": "name=self.name",
+            "via": [
+              "src/ai_studio_agent_builder/builder/agents/one_prompt_agent.py:67: assigned to `ONE_PROMPT_TOOLS_SETUP`",
+              "src/ai_studio_agent_builder/builder/agents/one_prompt_agent.py:78: passed as `tools` to `CustomAgent.__init__`",
+              "src/ai_studio_agent_builder/builder/agents/base_agent.py:32: operand of `tools or []`",
+              "src/ai_studio_agent_builder/builder/agents/base_agent.py:32: assigned to `self.tools`",
+              "src/ai_studio_agent_builder/builder/agents/base_agent.py:54: `tools=`"
+            ],
+            "conditions": [],
+            "other_side": "no constructor of this identity was read",
+            "not_read": []
+          }
+        ],
+        "id": "krevetka-is-afk_llm-agent-for-ai-studio-23#3"
+      },
+      {
+        "kind": "element",
+        "change": "adds",
+        "side": "head",
+        "element": "finalize_agent_specification",
+        "path": "src/ai_studio_agent_builder/builder/agents/one_prompt_agent.py",
+        "line": 69,
+        "reaches": [
+          {
+            "constructor": "agents.Agent",
+            "argument": "tools",
+            "at": "src/ai_studio_agent_builder/builder/agents/base_agent.py:50",
+            "agent": "name=self.name",
+            "via": [
+              "src/ai_studio_agent_builder/builder/agents/one_prompt_agent.py:67: assigned to `ONE_PROMPT_TOOLS_SETUP`",
+              "src/ai_studio_agent_builder/builder/agents/one_prompt_agent.py:78: passed as `tools` to `CustomAgent.__init__`",
+              "src/ai_studio_agent_builder/builder/agents/base_agent.py:32: operand of `tools or []`",
+              "src/ai_studio_agent_builder/builder/agents/base_agent.py:32: assigned to `self.tools`",
+              "src/ai_studio_agent_builder/builder/agents/base_agent.py:54: `tools=`"
+            ],
+            "conditions": [],
+            "other_side": "no constructor of this identity was read",
+            "not_read": []
+          }
+        ],
+        "id": "krevetka-is-afk_llm-agent-for-ai-studio-23#4"
+      },
+      {
+        "kind": "element",
+        "change": "adds",
+        "side": "head",
+        "element": "finish_dialog",
+        "path": "src/ai_studio_agent_builder/builder/agents/one_prompt_agent.py",
+        "line": 70,
+        "reaches": [
+          {
+            "constructor": "agents.Agent",
+            "argument": "tools",
+            "at": "src/ai_studio_agent_builder/builder/agents/base_agent.py:50",
+            "agent": "name=self.name",
+            "via": [
+              "src/ai_studio_agent_builder/builder/agents/one_prompt_agent.py:67: assigned to `ONE_PROMPT_TOOLS_SETUP`",
+              "src/ai_studio_agent_builder/builder/agents/one_prompt_agent.py:78: passed as `tools` to `CustomAgent.__init__`",
+              "src/ai_studio_agent_builder/builder/agents/base_agent.py:32: operand of `tools or []`",
+              "src/ai_studio_agent_builder/builder/agents/base_agent.py:32: assigned to `self.tools`",
+              "src/ai_studio_agent_builder/builder/agents/base_agent.py:54: `tools=`"
+            ],
+            "conditions": [],
+            "other_side": "no constructor of this identity was read",
+            "not_read": []
+          }
+        ],
+        "id": "krevetka-is-afk_llm-agent-for-ai-studio-23#5"
+      },
+      {
+        "kind": "element",
+        "change": "adds",
+        "side": "head",
+        "element": "create_search_index",
+        "path": "src/ai_studio_agent_builder/builder/agents/rag_agent.py",
+        "line": 94,
+        "reaches": [
+          {
+            "constructor": "agents.Agent",
+            "argument": "tools",
+            "at": "src/ai_studio_agent_builder/builder/agents/base_agent.py:50",
+            "agent": "name=self.name",
+            "via": [
+              "src/ai_studio_agent_builder/builder/agents/rag_agent.py:93: assigned to `RAG_TOOLS_SETUP`",
+              "src/ai_studio_agent_builder/builder/agents/rag_agent.py:105: passed as `tools` to `CustomAgent.__init__`",
+              "src/ai_studio_agent_builder/builder/agents/base_agent.py:32: operand of `tools or []`",
+              "src/ai_studio_agent_builder/builder/agents/base_agent.py:32: assigned to `self.tools`",
+              "src/ai_studio_agent_builder/builder/agents/base_agent.py:54: `tools=`"
+            ],
+            "conditions": [],
+            "other_side": "no constructor of this identity was read",
+            "not_read": []
+          }
+        ],
+        "id": "krevetka-is-afk_llm-agent-for-ai-studio-23#6"
+      },
+      {
+        "kind": "element",
+        "change": "adds",
+        "side": "head",
+        "element": "update_agent_specification",
+        "path": "src/ai_studio_agent_builder/builder/agents/rag_agent.py",
+        "line": 95,
+        "reaches": [
+          {
+            "constructor": "agents.Agent",
+            "argument": "tools",
+            "at": "src/ai_studio_agent_builder/builder/agents/base_agent.py:50",
+            "agent": "name=self.name",
+            "via": [
+              "src/ai_studio_agent_builder/builder/agents/rag_agent.py:93: assigned to `RAG_TOOLS_SETUP`",
+              "src/ai_studio_agent_builder/builder/agents/rag_agent.py:105: passed as `tools` to `CustomAgent.__init__`",
+              "src/ai_studio_agent_builder/builder/agents/base_agent.py:32: operand of `tools or []`",
+              "src/ai_studio_agent_builder/builder/agents/base_agent.py:32: assigned to `self.tools`",
+              "src/ai_studio_agent_builder/builder/agents/base_agent.py:54: `tools=`"
+            ],
+            "conditions": [],
+            "other_side": "no constructor of this identity was read",
+            "not_read": []
+          }
+        ],
+        "id": "krevetka-is-afk_llm-agent-for-ai-studio-23#7"
+      },
+      {
+        "kind": "element",
+        "change": "adds",
+        "side": "head",
+        "element": "finalize_agent_specification",
+        "path": "src/ai_studio_agent_builder/builder/agents/rag_agent.py",
+        "line": 96,
+        "reaches": [
+          {
+            "constructor": "agents.Agent",
+            "argument": "tools",
+            "at": "src/ai_studio_agent_builder/builder/agents/base_agent.py:50",
+            "agent": "name=self.name",
+            "via": [
+              "src/ai_studio_agent_builder/builder/agents/rag_agent.py:93: assigned to `RAG_TOOLS_SETUP`",
+              "src/ai_studio_agent_builder/builder/agents/rag_agent.py:105: passed as `tools` to `CustomAgent.__init__`",
+              "src/ai_studio_agent_builder/builder/agents/base_agent.py:32: operand of `tools or []`",
+              "src/ai_studio_agent_builder/builder/agents/base_agent.py:32: assigned to `self.tools`",
+              "src/ai_studio_agent_builder/builder/agents/base_agent.py:54: `tools=`"
+            ],
+            "conditions": [],
+            "other_side": "no constructor of this identity was read",
+            "not_read": []
+          }
+        ],
+        "id": "krevetka-is-afk_llm-agent-for-ai-studio-23#8"
+      },
+      {
+        "kind": "element",
+        "change": "adds",
+        "side": "head",
+        "element": "finish_dialog",
+        "path": "src/ai_studio_agent_builder/builder/agents/rag_agent.py",
+        "line": 97,
+        "reaches": [
+          {
+            "constructor": "agents.Agent",
+            "argument": "tools",
+            "at": "src/ai_studio_agent_builder/builder/agents/base_agent.py:50",
+            "agent": "name=self.name",
+            "via": [
+              "src/ai_studio_agent_builder/builder/agents/rag_agent.py:93: assigned to `RAG_TOOLS_SETUP`",
+              "src/ai_studio_agent_builder/builder/agents/rag_agent.py:105: passed as `tools` to `CustomAgent.__init__`",
+              "src/ai_studio_agent_builder/builder/agents/base_agent.py:32: operand of `tools or []`",
+              "src/ai_studio_agent_builder/builder/agents/base_agent.py:32: assigned to `self.tools`",
+              "src/ai_studio_agent_builder/builder/agents/base_agent.py:54: `tools=`"
+            ],
+            "conditions": [],
+            "other_side": "no constructor of this identity was read",
+            "not_read": []
+          }
+        ],
+        "id": "krevetka-is-afk_llm-agent-for-ai-studio-23#9"
+      },
+      {
+        "kind": "element",
+        "change": "removes",
+        "side": "base",
+        "element": "delegate_rag",
+        "path": "src/custom_agents/coordinator_agent.py",
+        "line": 81,
+        "reaches": [
+          {
+            "constructor": "agents.Agent",
+            "argument": "tools",
+            "at": "src/custom_agents/base_agent.py:49",
+            "agent": "name=self.name",
+            "via": [
+              "src/custom_agents/coordinator_agent.py:80: assigned to `COORDINATOR_TOOLS_SETUP`",
+              "src/custom_agents/coordinator_agent.py:87: passed as `tools` to `CustomAgent.__init__`",
+              "src/custom_agents/base_agent.py:30: operand of `tools or []`",
+              "src/custom_agents/base_agent.py:30: assigned to `self.tools`",
+              "src/custom_agents/base_agent.py:53: `tools=`"
+            ],
+            "conditions": [],
+            "other_side": "no constructor of this identity was read",
+            "not_read": []
+          }
+        ],
+        "id": "krevetka-is-afk_llm-agent-for-ai-studio-23#10"
+      },
+      {
+        "kind": "element",
+        "change": "removes",
+        "side": "base",
+        "element": "delegate_one_prompt",
+        "path": "src/custom_agents/coordinator_agent.py",
+        "line": 82,
+        "reaches": [
+          {
+            "constructor": "agents.Agent",
+            "argument": "tools",
+            "at": "src/custom_agents/base_agent.py:49",
+            "agent": "name=self.name",
+            "via": [
+              "src/custom_agents/coordinator_agent.py:80: assigned to `COORDINATOR_TOOLS_SETUP`",
+              "src/custom_agents/coordinator_agent.py:87: passed as `tools` to `CustomAgent.__init__`",
+              "src/custom_agents/base_agent.py:30: operand of `tools or []`",
+              "src/custom_agents/base_agent.py:30: assigned to `self.tools`",
+              "src/custom_agents/base_agent.py:53: `tools=`"
+            ],
+            "conditions": [],
+            "other_side": "no constructor of this identity was read",
+            "not_read": []
+          }
+        ],
+        "id": "krevetka-is-afk_llm-agent-for-ai-studio-23#11"
+      },
+      {
+        "kind": "element",
+        "change": "removes",
+        "side": "base",
+        "element": "update_agent_specification",
+        "path": "src/custom_agents/one_prompt_agent.py",
+        "line": 58,
+        "reaches": [
+          {
+            "constructor": "agents.Agent",
+            "argument": "tools",
+            "at": "src/custom_agents/base_agent.py:49",
+            "agent": "name=self.name",
+            "via": [
+              "src/custom_agents/one_prompt_agent.py:57: assigned to `ONE_PROMPT_TOOLS_SETUP`",
+              "src/custom_agents/one_prompt_agent.py:65: passed as `tools` to `CustomAgent.__init__`",
+              "src/custom_agents/base_agent.py:30: operand of `tools or []`",
+              "src/custom_agents/base_agent.py:30: assigned to `self.tools`",
+              "src/custom_agents/base_agent.py:53: `tools=`"
+            ],
+            "conditions": [],
+            "other_side": "no constructor of this identity was read",
+            "not_read": []
+          }
+        ],
+        "id": "krevetka-is-afk_llm-agent-for-ai-studio-23#12"
+      },
+      {
+        "kind": "element",
+        "change": "removes",
+        "side": "base",
+        "element": "finalize_agent_specification",
+        "path": "src/custom_agents/one_prompt_agent.py",
+        "line": 59,
+        "reaches": [
+          {
+            "constructor": "agents.Agent",
+            "argument": "tools",
+            "at": "src/custom_agents/base_agent.py:49",
+            "agent": "name=self.name",
+            "via": [
+              "src/custom_agents/one_prompt_agent.py:57: assigned to `ONE_PROMPT_TOOLS_SETUP`",
+              "src/custom_agents/one_prompt_agent.py:65: passed as `tools` to `CustomAgent.__init__`",
+              "src/custom_agents/base_agent.py:30: operand of `tools or []`",
+              "src/custom_agents/base_agent.py:30: assigned to `self.tools`",
+              "src/custom_agents/base_agent.py:53: `tools=`"
+            ],
+            "conditions": [],
+            "other_side": "no constructor of this identity was read",
+            "not_read": []
+          }
+        ],
+        "id": "krevetka-is-afk_llm-agent-for-ai-studio-23#13"
+      },
+      {
+        "kind": "element",
+        "change": "removes",
+        "side": "base",
+        "element": "finish_dialog",
+        "path": "src/custom_agents/one_prompt_agent.py",
+        "line": 60,
+        "reaches": [
+          {
+            "constructor": "agents.Agent",
+            "argument": "tools",
+            "at": "src/custom_agents/base_agent.py:49",
+            "agent": "name=self.name",
+            "via": [
+              "src/custom_agents/one_prompt_agent.py:57: assigned to `ONE_PROMPT_TOOLS_SETUP`",
+              "src/custom_agents/one_prompt_agent.py:65: passed as `tools` to `CustomAgent.__init__`",
+              "src/custom_agents/base_agent.py:30: operand of `tools or []`",
+              "src/custom_agents/base_agent.py:30: assigned to `self.tools`",
+              "src/custom_agents/base_agent.py:53: `tools=`"
+            ],
+            "conditions": [],
+            "other_side": "no constructor of this identity was read",
+            "not_read": []
+          }
+        ],
+        "id": "krevetka-is-afk_llm-agent-for-ai-studio-23#14"
+      },
+      {
+        "kind": "element",
+        "change": "removes",
+        "side": "base",
+        "element": "create_search_index",
+        "path": "src/custom_agents/rag_agent.py",
+        "line": 83,
+        "reaches": [
+          {
+            "constructor": "agents.Agent",
+            "argument": "tools",
+            "at": "src/custom_agents/base_agent.py:49",
+            "agent": "name=self.name",
+            "via": [
+              "src/custom_agents/rag_agent.py:82: assigned to `RAG_TOOLS_SETUP`",
+              "src/custom_agents/rag_agent.py:91: passed as `tools` to `CustomAgent.__init__`",
+              "src/custom_agents/base_agent.py:30: operand of `tools or []`",
+              "src/custom_agents/base_agent.py:30: assigned to `self.tools`",
+              "src/custom_agents/base_agent.py:53: `tools=`"
+            ],
+            "conditions": [],
+            "other_side": "no constructor of this identity was read",
+            "not_read": []
+          }
+        ],
+        "id": "krevetka-is-afk_llm-agent-for-ai-studio-23#15"
+      },
+      {
+        "kind": "element",
+        "change": "removes",
+        "side": "base",
+        "element": "update_agent_specification",
+        "path": "src/custom_agents/rag_agent.py",
+        "line": 84,
+        "reaches": [
+          {
+            "constructor": "agents.Agent",
+            "argument": "tools",
+            "at": "src/custom_agents/base_agent.py:49",
+            "agent": "name=self.name",
+            "via": [
+              "src/custom_agents/rag_agent.py:82: assigned to `RAG_TOOLS_SETUP`",
+              "src/custom_agents/rag_agent.py:91: passed as `tools` to `CustomAgent.__init__`",
+              "src/custom_agents/base_agent.py:30: operand of `tools or []`",
+              "src/custom_agents/base_agent.py:30: assigned to `self.tools`",
+              "src/custom_agents/base_agent.py:53: `tools=`"
+            ],
+            "conditions": [],
+            "other_side": "no constructor of this identity was read",
+            "not_read": []
+          }
+        ],
+        "id": "krevetka-is-afk_llm-agent-for-ai-studio-23#16"
+      },
+      {
+        "kind": "element",
+        "change": "removes",
+        "side": "base",
+        "element": "finalize_agent_specification",
+        "path": "src/custom_agents/rag_agent.py",
+        "line": 85,
+        "reaches": [
+          {
+            "constructor": "agents.Agent",
+            "argument": "tools",
+            "at": "src/custom_agents/base_agent.py:49",
+            "agent": "name=self.name",
+            "via": [
+              "src/custom_agents/rag_agent.py:82: assigned to `RAG_TOOLS_SETUP`",
+              "src/custom_agents/rag_agent.py:91: passed as `tools` to `CustomAgent.__init__`",
+              "src/custom_agents/base_agent.py:30: operand of `tools or []`",
+              "src/custom_agents/base_agent.py:30: assigned to `self.tools`",
+              "src/custom_agents/base_agent.py:53: `tools=`"
+            ],
+            "conditions": [],
+            "other_side": "no constructor of this identity was read",
+            "not_read": []
+          }
+        ],
+        "id": "krevetka-is-afk_llm-agent-for-ai-studio-23#17"
+      },
+      {
+        "kind": "element",
+        "change": "removes",
+        "side": "base",
+        "element": "finish_dialog",
+        "path": "src/custom_agents/rag_agent.py",
+        "line": 86,
+        "reaches": [
+          {
+            "constructor": "agents.Agent",
+            "argument": "tools",
+            "at": "src/custom_agents/base_agent.py:49",
+            "agent": "name=self.name",
+            "via": [
+              "src/custom_agents/rag_agent.py:82: assigned to `RAG_TOOLS_SETUP`",
+              "src/custom_agents/rag_agent.py:91: passed as `tools` to `CustomAgent.__init__`",
+              "src/custom_agents/base_agent.py:30: operand of `tools or []`",
+              "src/custom_agents/base_agent.py:30: assigned to `self.tools`",
+              "src/custom_agents/base_agent.py:53: `tools=`"
+            ],
+            "conditions": [],
+            "other_side": "no constructor of this identity was read",
+            "not_read": []
+          }
+        ],
+        "id": "krevetka-is-afk_llm-agent-for-ai-studio-23#18"
+      }
+    ],
+    "withheld": [],
+    "unread": [],
+    "status": "read"
+  },
+  {
+    "slug": "liauto-siada_siada-cli-6",
+    "merge_base": "df883407eeab38e19207033fb02d4043909ee62e",
+    "head": "3c594a03f82a22d89a394e5668dbfca15eb788b9",
+    "statements": [
+      {
+        "kind": "element",
+        "change": "adds",
+        "side": "head",
+        "element": "web_search",
+        "path": "siada/agent_hub/coder/sub_task_agent.py",
+        "line": 144,
+        "reaches": [
+          {
+            "constructor": "agents.Agent subclass SubTaskAgent",
+            "argument": "tools",
+            "at": "siada/agent_hub/coder/sub_task_agent.py:163",
+            "agent": "'SubTaskAgent'",
+            "via": [
+              "siada/agent_hub/coder/sub_task_agent.py:144: added by `tools.append(...)`",
+              "siada/agent_hub/coder/sub_task_agent.py:150: returned by `_build_default_tools`",
+              "siada/agent_hub/coder/sub_task_agent.py:166: `tools=`"
+            ],
+            "conditions": [
+              "if web_tools_enabled",
+              "if web_search is not None"
+            ],
+            "other_side": "every list reaching this constructor was read",
+            "not_read": []
+          }
+        ],
+        "id": "liauto-siada_siada-cli-6#1"
+      },
+      {
+        "kind": "element",
+        "change": "adds",
+        "side": "head",
+        "element": "web_fetch",
+        "path": "siada/agent_hub/coder/sub_task_agent.py",
+        "line": 146,
+        "reaches": [
+          {
+            "constructor": "agents.Agent subclass SubTaskAgent",
+            "argument": "tools",
+            "at": "siada/agent_hub/coder/sub_task_agent.py:163",
+            "agent": "'SubTaskAgent'",
+            "via": [
+              "siada/agent_hub/coder/sub_task_agent.py:146: added by `tools.append(...)`",
+              "siada/agent_hub/coder/sub_task_agent.py:150: returned by `_build_default_tools`",
+              "siada/agent_hub/coder/sub_task_agent.py:166: `tools=`"
+            ],
+            "conditions": [
+              "if web_tools_enabled",
+              "if web_fetch is not None"
+            ],
+            "other_side": "every list reaching this constructor was read",
+            "not_read": []
+          }
+        ],
+        "id": "liauto-siada_siada-cli-6#2"
+      },
+      {
+        "kind": "element",
+        "change": "adds",
+        "side": "head",
+        "element": "pwsh",
+        "path": "siada/agent_hub/coder/sub_task_agent.py",
+        "line": 149,
+        "reaches": [
+          {
+            "constructor": "agents.Agent subclass SubTaskAgent",
+            "argument": "tools",
+            "at": "siada/agent_hub/coder/sub_task_agent.py:163",
+            "agent": "'SubTaskAgent'",
+            "via": [
+              "siada/agent_hub/coder/sub_task_agent.py:149: added by `tools.append(...)`",
+              "siada/agent_hub/coder/sub_task_agent.py:150: returned by `_build_default_tools`",
+              "siada/agent_hub/coder/sub_task_agent.py:166: `tools=`"
+            ],
+            "conditions": [
+              "if pwsh is not None"
+            ],
+            "other_side": "every list reaching this constructor was read",
+            "not_read": []
+          }
+        ],
+        "id": "liauto-siada_siada-cli-6#3"
+      },
+      {
+        "kind": "element",
+        "change": "adds",
+        "side": "head",
+        "element": "memory_write_tool",
+        "path": "siada/services/memory/memory_review_agent.py",
+        "line": 76,
+        "reaches": [
+          {
+            "constructor": "agents.Agent",
+            "argument": "tools",
+            "at": "siada/services/memory/memory_review_agent.py:80",
+            "agent": "'MemoryReviewAgent'",
+            "via": [
+              "siada/services/memory/memory_review_agent.py:76: assigned to `tools`",
+              "siada/services/memory/memory_review_agent.py:83: `tools=`"
+            ],
+            "conditions": [],
+            "other_side": "no constructor of this identity was read",
+            "not_read": []
+          }
+        ],
+        "id": "liauto-siada_siada-cli-6#4"
+      },
+      {
+        "kind": "element",
+        "change": "adds",
+        "side": "head",
+        "element": "fact_store_tool",
+        "path": "siada/services/memory/memory_review_agent.py",
+        "line": 78,
+        "reaches": [
+          {
+            "constructor": "agents.Agent",
+            "argument": "tools",
+            "at": "siada/services/memory/memory_review_agent.py:80",
+            "agent": "'MemoryReviewAgent'",
+            "via": [
+              "siada/services/memory/memory_review_agent.py:78: added by `tools.append(...)`",
+              "siada/services/memory/memory_review_agent.py:83: `tools=`"
+            ],
+            "conditions": [
+              "if with_fact_store"
+            ],
+            "other_side": "no constructor of this identity was read",
+            "not_read": []
+          }
+        ],
+        "id": "liauto-siada_siada-cli-6#5"
+      },
+      {
+        "kind": "body",
+        "change": "changes",
+        "side": "head",
+        "tool": "run_cmd",
+        "path": "siada/tools/coder/run_cmd.py",
+        "line": 227,
+        "def_line": 227,
+        "tool_by": [
+          "decorated",
+          "named in a list"
+        ],
+        "reaches": [
+          {
+            "constructor": "agents.Agent subclass SubTaskAgent",
+            "argument": "tools",
+            "at": "siada/agent_hub/coder/sub_task_agent.py:163",
+            "agent": "'SubTaskAgent'"
+          }
+        ],
+        "not_read": [],
+        "id": "liauto-siada_siada-cli-6#6"
+      },
+      {
+        "kind": "body",
+        "change": "changes",
+        "side": "head",
+        "tool": "search_memory",
+        "path": "siada/tools/memory/memory_tool.py",
+        "line": 539,
+        "def_line": 542,
+        "tool_by": [
+          "decorated"
+        ],
+        "reaches": [],
+        "not_read": [
+          "the agents that bind `search_memory` were not read"
+        ],
+        "id": "liauto-siada_siada-cli-6#7"
+      }
+    ],
+    "withheld": [],
+    "unread": [],
+    "status": "read"
+  },
+  {
+    "slug": "lifenyan_agent-desk-8",
+    "merge_base": "bda66ec745ce4f5ad74cb8bbc113501c8c33e8d9",
+    "head": "cb6e8a901aa548b9fc569a9fb3ac1220f6ec19c6",
+    "statements": [
+      {
+        "kind": "element",
+        "change": "adds",
+        "side": "head",
+        "element": "search_knowledge_articles_tool",
+        "path": "app/agents/incident.py",
+        "line": 135,
+        "reaches": [
+          {
+            "constructor": "agents.Agent",
+            "argument": "tools",
+            "at": "app/agents/incident.py:118",
+            "agent": "'incident'",
+            "via": [
+              "app/agents/incident.py:125: `tools=`"
+            ],
+            "conditions": [],
+            "other_side": "the same list was read",
+            "not_read": []
+          }
+        ],
+        "id": "lifenyan_agent-desk-8#1"
+      },
+      {
+        "kind": "element",
+        "change": "adds",
+        "side": "head",
+        "element": "post_slack_message_tool",
+        "path": "app/agents/incident.py",
+        "line": 136,
+        "reaches": [
+          {
+            "constructor": "agents.Agent",
+            "argument": "tools",
+            "at": "app/agents/incident.py:118",
+            "agent": "'incident'",
+            "via": [
+              "app/agents/incident.py:125: `tools=`"
+            ],
+            "conditions": [],
+            "other_side": "the same list was read",
+            "not_read": []
+          }
+        ],
+        "id": "lifenyan_agent-desk-8#2"
+      }
+    ],
+    "withheld": [],
+    "unread": [],
+    "status": "read"
+  },
+  {
+    "slug": "mezgoodle_Vesta-53",
+    "merge_base": "fcf86c953a128de6f2fd2dfe9b4fed495b90285d",
+    "head": "e5095d3d5779f6827787086088c2cb56302f04d6",
+    "statements": [],
+    "withheld": [],
+    "unread": [],
+    "status": "read"
+  },
+  {
+    "slug": "mezgoodle_Vesta-58",
+    "merge_base": "96f08d6041ded0a5661e15424c0f005d2ae29ae9",
+    "head": "8626cba5bd1584eec6f804040139747deb44bf7c",
+    "statements": [
+      {
+        "kind": "element",
+        "change": "adds",
+        "side": "head",
+        "element": "secretary",
+        "path": "backend/app/services/adk_service.py",
+        "line": 137,
+        "reaches": [
+          {
+            "constructor": "google.adk.agents.LlmAgent",
+            "argument": "sub_agents",
+            "at": "backend/app/agents/root_agent.py:37",
+            "agent": "'VestaRootAgent'",
+            "via": [
+              "backend/app/services/adk_service.py:136: passed as `sub_agents` to `create_root_agent`",
+              "backend/app/agents/root_agent.py:42: `sub_agents=`"
+            ],
+            "conditions": [
+              "inside try"
+            ],
+            "other_side": "the same list was read",
+            "not_read": []
+          }
+        ],
+        "id": "mezgoodle_Vesta-58#1"
+      },
+      {
+        "kind": "element",
+        "change": "removes",
+        "side": "base",
+        "element": "calendar",
+        "path": "backend/app/services/adk_service.py",
+        "line": 138,
+        "reaches": [
+          {
+            "constructor": "google.adk.agents.LlmAgent",
+            "argument": "sub_agents",
+            "at": "backend/app/agents/root_agent.py:37",
+            "agent": "'VestaRootAgent'",
+            "via": [
+              "backend/app/services/adk_service.py:137: passed as `sub_agents` to `create_root_agent`",
+              "backend/app/agents/root_agent.py:42: `sub_agents=`"
+            ],
+            "conditions": [
+              "inside try"
+            ],
+            "other_side": "the same list was read",
+            "not_read": []
+          }
+        ],
+        "id": "mezgoodle_Vesta-58#2"
+      }
+    ],
+    "withheld": [],
+    "unread": [],
+    "status": "read"
+  },
+  {
+    "slug": "mezgoodle_Vesta-70",
+    "merge_base": "c19704f95563bdf21db71b77ab9265e2f9559749",
+    "head": "e15e6a7bc31789297a6aac301878eb39ed927931",
+    "statements": [],
+    "withheld": [],
+    "unread": [],
+    "status": "read"
+  },
+  {
+    "slug": "mosnin_realestatecrm-612",
+    "merge_base": "75113c0d68f40df0999d2dd470b831ffde3c3665",
+    "head": "051114d8e419144b02325362b54746d7a6330866",
+    "statements": [],
+    "withheld": [],
+    "unread": [],
+    "status": "read"
+  },
+  {
+    "slug": "rustic-ai_rustic-ai-419",
+    "merge_base": "f83e63bcdb5fefa68d1012a640b850753f73ca53",
+    "head": "a849e819e6548f3c725f8b563977dde17432c8e0",
+    "statements": [],
+    "withheld": [],
+    "unread": [],
+    "status": "read"
+  },
+  {
+    "slug": "surrealdb_agent-memory-openai-agents-sdk-1",
+    "merge_base": "6b79ad32efdfd7b95f737cb6968d7008def081f9",
+    "head": "8b2e269d4d321ca1050939c3d99cf37dd81f0033",
+    "statements": [],
+    "withheld": [],
+    "unread": [],
+    "status": "read"
+  },
+  {
+    "slug": "xju2_hepagent-72",
+    "merge_base": "1dcbe43111313278fefbab36508c0236b8a5f163",
+    "head": "ab189e95c240b3dee942625d67dc516bdf41c385",
+    "statements": [
+      {
+        "kind": "body",
+        "change": "changes",
+        "side": "head",
+        "tool": "request_slurm_interactive",
+        "path": "src/hepagent/tools/tmux.py",
+        "line": 245,
+        "def_line": 203,
+        "tool_by": [
+          "decorated",
+          "named in a list"
+        ],
+        "reaches": [
+          {
+            "constructor": "agents.Agent",
+            "argument": "tools",
+            "at": "src/hepagent/agents/skilled.py:32",
+            "agent": "'Skilled Agent'"
+          }
+        ],
+        "not_read": [],
+        "id": "xju2_hepagent-72#1"
+      }
+    ],
+    "withheld": [],
+    "unread": [],
+    "status": "read"
+  },
+  {
+    "slug": "xju2_hepagent-74",
+    "merge_base": "e2357b40e7461f5cd792aa8193523b4f578c9eef",
+    "head": "8d52e281145435aabf357b0c8540864319d25934",
+    "statements": [
+      {
+        "kind": "element",
+        "change": "adds",
+        "side": "head",
+        "element": "graph_query",
+        "path": "src/hepagent/agents/jfc/executor.py",
+        "line": 349,
+        "reaches": [
+          {
+            "constructor": "agents.Agent",
+            "argument": "tools",
+            "at": "src/hepagent/agents/jfc/executor.py:343",
+            "agent": "name=f'JFC Note Writer ({node.label})'",
+            "via": [
+              "src/hepagent/agents/jfc/executor.py:349: `tools=`"
+            ],
+            "conditions": [],
+            "other_side": "the same list was read",
+            "not_read": []
+          }
+        ],
+        "id": "xju2_hepagent-74#1"
+      },
+      {
+        "kind": "element",
+        "change": "adds",
+        "side": "head",
+        "element": "graph_add_node",
+        "path": "src/hepagent/tools/jfc/__init__.py",
+        "line": 33,
+        "reaches": [
+          {
+            "constructor": "agents.Agent",
+            "argument": "tools",
+            "at": "src/hepagent/agents/jfc/executor.py:241",
+            "agent": "name=f'JFC Executor ({node.label})'",
+            "via": [
+              "src/hepagent/tools/jfc/__init__.py:21: returned by `get_jfc_tools`",
+              "src/hepagent/agents/jfc/executor.py:251: unpacked into the list",
+              "src/hepagent/agents/jfc/executor.py:245: `tools=`"
+            ],
+            "conditions": [],
+            "other_side": "the same list was read",
+            "not_read": []
+          },
+          {
+            "constructor": "agents.Agent",
+            "argument": "tools",
+            "at": "src/hepagent/agents/jfc/executor.py:397",
+            "agent": "'JFC Typesetter'",
+            "via": [
+              "src/hepagent/tools/jfc/__init__.py:21: returned by `get_jfc_tools`",
+              "src/hepagent/agents/jfc/executor.py:401: unpacked into the list",
+              "src/hepagent/agents/jfc/executor.py:401: `tools=`"
+            ],
+            "conditions": [],
+            "other_side": "the same list was read",
+            "not_read": []
+          },
+          {
+            "constructor": "agents.Agent",
+            "argument": "tools",
+            "at": "src/hepagent/agents/jfc/fixer.py:54",
+            "agent": "name=f'JFC Fixer ({node.label})'",
+            "via": [
+              "src/hepagent/tools/jfc/__init__.py:21: returned by `get_jfc_tools`",
+              "src/hepagent/agents/jfc/fixer.py:63: unpacked into the list",
+              "src/hepagent/agents/jfc/fixer.py:58: `tools=`"
+            ],
+            "conditions": [],
+            "other_side": "the same list was read",
+            "not_read": []
+          },
+          {
+            "constructor": "agents.Agent",
+            "argument": "tools",
+            "at": "src/hepagent/agents/jfc/investigator.py:133",
+            "agent": "'JFC Investigator'",
+            "via": [
+              "src/hepagent/tools/jfc/__init__.py:21: returned by `get_jfc_tools`",
+              "src/hepagent/agents/jfc/investigator.py:142: unpacked into the list",
+              "src/hepagent/agents/jfc/investigator.py:137: `tools=`"
+            ],
+            "conditions": [],
+            "other_side": "the same list was read",
+            "not_read": []
+          }
+        ],
+        "id": "xju2_hepagent-74#2"
+      },
+      {
+        "kind": "element",
+        "change": "adds",
+        "side": "head",
+        "element": "graph_add_edge",
+        "path": "src/hepagent/tools/jfc/__init__.py",
+        "line": 34,
+        "reaches": [
+          {
+            "constructor": "agents.Agent",
+            "argument": "tools",
+            "at": "src/hepagent/agents/jfc/executor.py:241",
+            "agent": "name=f'JFC Executor ({node.label})'",
+            "via": [
+              "src/hepagent/tools/jfc/__init__.py:21: returned by `get_jfc_tools`",
+              "src/hepagent/agents/jfc/executor.py:251: unpacked into the list",
+              "src/hepagent/agents/jfc/executor.py:245: `tools=`"
+            ],
+            "conditions": [],
+            "other_side": "the same list was read",
+            "not_read": []
+          },
+          {
+            "constructor": "agents.Agent",
+            "argument": "tools",
+            "at": "src/hepagent/agents/jfc/executor.py:397",
+            "agent": "'JFC Typesetter'",
+            "via": [
+              "src/hepagent/tools/jfc/__init__.py:21: returned by `get_jfc_tools`",
+              "src/hepagent/agents/jfc/executor.py:401: unpacked into the list",
+              "src/hepagent/agents/jfc/executor.py:401: `tools=`"
+            ],
+            "conditions": [],
+            "other_side": "the same list was read",
+            "not_read": []
+          },
+          {
+            "constructor": "agents.Agent",
+            "argument": "tools",
+            "at": "src/hepagent/agents/jfc/fixer.py:54",
+            "agent": "name=f'JFC Fixer ({node.label})'",
+            "via": [
+              "src/hepagent/tools/jfc/__init__.py:21: returned by `get_jfc_tools`",
+              "src/hepagent/agents/jfc/fixer.py:63: unpacked into the list",
+              "src/hepagent/agents/jfc/fixer.py:58: `tools=`"
+            ],
+            "conditions": [],
+            "other_side": "the same list was read",
+            "not_read": []
+          },
+          {
+            "constructor": "agents.Agent",
+            "argument": "tools",
+            "at": "src/hepagent/agents/jfc/investigator.py:133",
+            "agent": "'JFC Investigator'",
+            "via": [
+              "src/hepagent/tools/jfc/__init__.py:21: returned by `get_jfc_tools`",
+              "src/hepagent/agents/jfc/investigator.py:142: unpacked into the list",
+              "src/hepagent/agents/jfc/investigator.py:137: `tools=`"
+            ],
+            "conditions": [],
+            "other_side": "the same list was read",
+            "not_read": []
+          }
+        ],
+        "id": "xju2_hepagent-74#3"
+      },
+      {
+        "kind": "element",
+        "change": "adds",
+        "side": "head",
+        "element": "graph_query",
+        "path": "src/hepagent/tools/jfc/__init__.py",
+        "line": 35,
+        "reaches": [
+          {
+            "constructor": "agents.Agent",
+            "argument": "tools",
+            "at": "src/hepagent/agents/jfc/executor.py:241",
+            "agent": "name=f'JFC Executor ({node.label})'",
+            "via": [
+              "src/hepagent/tools/jfc/__init__.py:21: returned by `get_jfc_tools`",
+              "src/hepagent/agents/jfc/executor.py:251: unpacked into the list",
+              "src/hepagent/agents/jfc/executor.py:245: `tools=`"
+            ],
+            "conditions": [],
+            "other_side": "the same list was read",
+            "not_read": []
+          },
+          {
+            "constructor": "agents.Agent",
+            "argument": "tools",
+            "at": "src/hepagent/agents/jfc/executor.py:397",
+            "agent": "'JFC Typesetter'",
+            "via": [
+              "src/hepagent/tools/jfc/__init__.py:21: returned by `get_jfc_tools`",
+              "src/hepagent/agents/jfc/executor.py:401: unpacked into the list",
+              "src/hepagent/agents/jfc/executor.py:401: `tools=`"
+            ],
+            "conditions": [],
+            "other_side": "the same list was read",
+            "not_read": []
+          },
+          {
+            "constructor": "agents.Agent",
+            "argument": "tools",
+            "at": "src/hepagent/agents/jfc/fixer.py:54",
+            "agent": "name=f'JFC Fixer ({node.label})'",
+            "via": [
+              "src/hepagent/tools/jfc/__init__.py:21: returned by `get_jfc_tools`",
+              "src/hepagent/agents/jfc/fixer.py:63: unpacked into the list",
+              "src/hepagent/agents/jfc/fixer.py:58: `tools=`"
+            ],
+            "conditions": [],
+            "other_side": "the same list was read",
+            "not_read": []
+          },
+          {
+            "constructor": "agents.Agent",
+            "argument": "tools",
+            "at": "src/hepagent/agents/jfc/investigator.py:133",
+            "agent": "'JFC Investigator'",
+            "via": [
+              "src/hepagent/tools/jfc/__init__.py:21: returned by `get_jfc_tools`",
+              "src/hepagent/agents/jfc/investigator.py:142: unpacked into the list",
+              "src/hepagent/agents/jfc/investigator.py:137: `tools=`"
+            ],
+            "conditions": [],
+            "other_side": "the same list was read",
+            "not_read": []
+          }
+        ],
+        "id": "xju2_hepagent-74#4"
+      },
+      {
+        "kind": "body",
+        "change": "changes",
+        "side": "head",
+        "tool": "read_phase_artifact",
+        "path": "src/hepagent/tools/jfc/artifacts.py",
+        "line": 17,
+        "def_line": 17,
+        "tool_by": [
+          "decorated",
+          "named in a list"
+        ],
+        "reaches": [
+          {
+            "constructor": "agents.Agent",
+            "argument": "tools",
+            "at": "src/hepagent/agents/jfc/investigator.py:133",
+            "agent": "'JFC Investigator'"
+          },
+          {
+            "constructor": "agents.Agent",
+            "argument": "tools",
+            "at": "src/hepagent/agents/jfc/executor.py:397",
+            "agent": "'JFC Typesetter'"
+          },
+          {
+            "constructor": "agents.Agent",
+            "argument": "tools",
+            "at": "src/hepagent/agents/jfc/executor.py:241",
+            "agent": "name=f'JFC Executor ({node.label})'"
+          },
+          {
+            "constructor": "agents.Agent",
+            "argument": "tools",
+            "at": "src/hepagent/agents/jfc/fixer.py:54",
+            "agent": "name=f'JFC Fixer ({node.label})'"
+          }
+        ],
+        "not_read": [],
+        "id": "xju2_hepagent-74#5"
+      },
+      {
+        "kind": "body",
+        "change": "changes",
+        "side": "head",
+        "tool": "write_phase_artifact",
+        "path": "src/hepagent/tools/jfc/artifacts.py",
+        "line": 45,
+        "def_line": 45,
+        "tool_by": [
+          "decorated",
+          "named in a list"
+        ],
+        "reaches": [
+          {
+            "constructor": "agents.Agent",
+            "argument": "tools",
+            "at": "src/hepagent/agents/jfc/investigator.py:133",
+            "agent": "'JFC Investigator'"
+          },
+          {
+            "constructor": "agents.Agent",
+            "argument": "tools",
+            "at": "src/hepagent/agents/jfc/executor.py:397",
+            "agent": "'JFC Typesetter'"
+          },
+          {
+            "constructor": "agents.Agent",
+            "argument": "tools",
+            "at": "src/hepagent/agents/jfc/executor.py:241",
+            "agent": "name=f'JFC Executor ({node.label})'"
+          },
+          {
+            "constructor": "agents.Agent",
+            "argument": "tools",
+            "at": "src/hepagent/agents/jfc/fixer.py:54",
+            "agent": "name=f'JFC Fixer ({node.label})'"
+          }
+        ],
+        "not_read": [],
+        "id": "xju2_hepagent-74#6"
+      },
+      {
+        "kind": "body",
+        "change": "changes",
+        "side": "head",
+        "tool": "read_commitments",
+        "path": "src/hepagent/tools/jfc/artifacts.py",
+        "line": 93,
+        "def_line": 91,
+        "tool_by": [
+          "decorated",
+          "named in a list"
+        ],
+        "reaches": [
+          {
+            "constructor": "agents.Agent",
+            "argument": "tools",
+            "at": "src/hepagent/agents/jfc/investigator.py:133",
+            "agent": "'JFC Investigator'"
+          },
+          {
+            "constructor": "agents.Agent",
+            "argument": "tools",
+            "at": "src/hepagent/agents/jfc/executor.py:397",
+            "agent": "'JFC Typesetter'"
+          },
+          {
+            "constructor": "agents.Agent",
+            "argument": "tools",
+            "at": "src/hepagent/agents/jfc/executor.py:241",
+            "agent": "name=f'JFC Executor ({node.label})'"
+          },
+          {
+            "constructor": "agents.Agent",
+            "argument": "tools",
+            "at": "src/hepagent/agents/jfc/fixer.py:54",
+            "agent": "name=f'JFC Fixer ({node.label})'"
+          }
+        ],
+        "not_read": [],
+        "id": "xju2_hepagent-74#7"
+      },
+      {
+        "kind": "body",
+        "change": "changes",
+        "side": "head",
+        "tool": "update_commitments",
+        "path": "src/hepagent/tools/jfc/artifacts.py",
+        "line": 113,
+        "def_line": 106,
+        "tool_by": [
+          "decorated",
+          "named in a list"
+        ],
+        "reaches": [
+          {
+            "constructor": "agents.Agent",
+            "argument": "tools",
+            "at": "src/hepagent/agents/jfc/investigator.py:133",
+            "agent": "'JFC Investigator'"
+          },
+          {
+            "constructor": "agents.Agent",
+            "argument": "tools",
+            "at": "src/hepagent/agents/jfc/executor.py:397",
+            "agent": "'JFC Typesetter'"
+          },
+          {
+            "constructor": "agents.Agent",
+            "argument": "tools",
+            "at": "src/hepagent/agents/jfc/executor.py:241",
+            "agent": "name=f'JFC Executor ({node.label})'"
+          },
+          {
+            "constructor": "agents.Agent",
+            "argument": "tools",
+            "at": "src/hepagent/agents/jfc/fixer.py:54",
+            "agent": "name=f'JFC Fixer ({node.label})'"
+          }
+        ],
+        "not_read": [],
+        "id": "xju2_hepagent-74#8"
+      },
+      {
+        "kind": "body",
+        "change": "changes",
+        "side": "head",
+        "tool": "validate_figures",
+        "path": "src/hepagent/tools/jfc/figures.py",
+        "line": 14,
+        "def_line": 14,
+        "tool_by": [
+          "decorated",
+          "named in a list"
+        ],
+        "reaches": [
+          {
+            "constructor": "agents.Agent",
+            "argument": "tools",
+            "at": "src/hepagent/agents/jfc/investigator.py:133",
+            "agent": "'JFC Investigator'"
+          },
+          {
+            "constructor": "agents.Agent",
+            "argument": "tools",
+            "at": "src/hepagent/agents/jfc/executor.py:397",
+            "agent": "'JFC Typesetter'"
+          },
+          {
+            "constructor": "agents.Agent",
+            "argument": "tools",
+            "at": "src/hepagent/agents/jfc/executor.py:241",
+            "agent": "name=f'JFC Executor ({node.label})'"
+          },
+          {
+            "constructor": "agents.Agent",
+            "argument": "tools",
+            "at": "src/hepagent/agents/jfc/fixer.py:54",
+            "agent": "name=f'JFC Fixer ({node.label})'"
+          }
+        ],
+        "not_read": [],
+        "id": "xju2_hepagent-74#9"
+      },
+      {
+        "kind": "body",
+        "change": "changes",
+        "side": "head",
+        "tool": "list_phase_figures",
+        "path": "src/hepagent/tools/jfc/figures.py",
+        "line": 54,
+        "def_line": 54,
+        "tool_by": [
+          "decorated",
+          "named in a list"
+        ],
+        "reaches": [
+          {
+            "constructor": "agents.Agent",
+            "argument": "tools",
+            "at": "src/hepagent/agents/jfc/investigator.py:133",
+            "agent": "'JFC Investigator'"
+          },
+          {
+            "constructor": "agents.Agent",
+            "argument": "tools",
+            "at": "src/hepagent/agents/jfc/executor.py:397",
+            "agent": "'JFC Typesetter'"
+          },
+          {
+            "constructor": "agents.Agent",
+            "argument": "tools",
+            "at": "src/hepagent/agents/jfc/executor.py:241",
+            "agent": "name=f'JFC Executor ({node.label})'"
+          },
+          {
+            "constructor": "agents.Agent",
+            "argument": "tools",
+            "at": "src/hepagent/agents/jfc/fixer.py:54",
+            "agent": "name=f'JFC Fixer ({node.label})'"
+          }
+        ],
+        "not_read": [],
+        "id": "xju2_hepagent-74#10"
+      },
+      {
+        "kind": "body",
+        "change": "changes",
+        "side": "head",
+        "tool": "scaffold_jfc_analysis",
+        "path": "src/hepagent/tools/jfc/scaffold.py",
+        "line": 231,
+        "def_line": 226,
+        "tool_by": [
+          "decorated",
+          "named in a list"
+        ],
+        "reaches": [
+          {
+            "constructor": "agents.Agent",
+            "argument": "tools",
+            "at": "src/hepagent/agents/jfc/investigator.py:133",
+            "agent": "'JFC Investigator'"
+          },
+          {
+            "constructor": "agents.Agent",
+            "argument": "tools",
+            "at": "src/hepagent/agents/jfc/executor.py:397",
+            "agent": "'JFC Typesetter'"
+          },
+          {
+            "constructor": "agents.Agent",
+            "argument": "tools",
+            "at": "src/hepagent/agents/jfc/executor.py:241",
+            "agent": "name=f'JFC Executor ({node.label})'"
+          },
+          {
+            "constructor": "agents.Agent",
+            "argument": "tools",
+            "at": "src/hepagent/agents/jfc/fixer.py:54",
+            "agent": "name=f'JFC Fixer ({node.label})'"
+          }
+        ],
+        "not_read": [],
+        "id": "xju2_hepagent-74#11"
+      }
+    ],
+    "withheld": [],
+    "unread": [],
+    "status": "read"
+  }
+]

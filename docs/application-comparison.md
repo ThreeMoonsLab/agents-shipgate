@@ -221,9 +221,29 @@ decides, as it does for a reason no reader classified:
 
 | Kind | What it says | The row |
 | --- | --- | --- |
-| Not read | The list, the tool or the construction was not read: a dynamic tools expression, an unresolved tool, an ambiguous structural match, a wrapper with no resolvable function, no supported construction, more than one construction, a list changed in place or passed in as a parameter, an unreadable implementation, a changed agent identity, a tool object or a factory value read only in part. A reason that names what it did not read (`… Not read: …`: a tools list, MCP servers or sub-agents read in part) is this kind whatever its unread part says, unless all it names is a caller's returned agent handle. A reason the comparison does not recognise is this kind. | `not_established`, with `candidate_change` |
+| Not read | The list, the tool or the construction was not read: a dynamic tools expression, an unresolved tool, an ambiguous structural match, a wrapper with no resolvable function, no supported construction, more than one construction, a list changed in place or passed in as a parameter, an unreadable implementation, a changed agent identity, a tool object or a factory value read only in part, an agent copy (`clone`) whose source's lists are not established. A reason that names what it did not read (`… Not read: …`: a tools list, MCP servers or sub-agents read in part) is this kind whatever its unread part says, unless all it names is a caller's returned agent handle. A reason the comparison does not recognise is this kind. | `not_established`, with `candidate_change` |
 | A caller might change the list | The list was read, but a caller's returned agent handle may change it, or another binding of the agent is incomplete. Whether these become caveats is not decided. | `not_established`, with `candidate_change` |
 | The rest of the program | The constructor's identity, its builder's callers (the caller census, a call in a file the comparison does not read included), the import search. | States its change, with these as `caveats` |
+
+A change to an agent's lists after construction is recorded for the agent, or
+for the module that makes it, not for each binding: `agent.tools.remove(t)`,
+`agent.tools = [...]`, `del agent.tools[0]`, a handle to `agent.tools`, a
+caller's returned handle, or an object's lists changed in a module the
+comparison does not read for that, whose reach is not established. For
+`diff --application` the readers also count as such a change the list, or the
+agent's namespace (`agent.__dict__`, `vars(agent)`), going anywhere they do not
+recognise as only reading it — a call it is handed to (`drop(agent.tools)`,
+`operator.delitem(agent.tools, 0)`, `list.remove(agent.tools, t)`), a method
+reached on it (`agent.tools.__delitem__(0)`, `agent.__dict__.update(...)`), a
+value it becomes — and the attribute set or reached by name
+(`object.__setattr__(agent, "tools", …)`, `operator.attrgetter("tools")`). A
+change on a value the reader cannot identify, or one the census records, bears
+on the agents of its file, and the census's also on an agent whose row names
+that module (the module that retains or uses it). On a side that constructs the agent and records
+one, the list was not read: the binding read from the construction may be one
+the agent no longer holds. So a row that would state its change is withheld
+there and names that change, whether its own reasons are all the rest of the
+program or it has none.
 
 A comparison with any caveat, as with any withheld candidate, is `partial`;
 `compared` keeps its meaning. The text leads with the findings that state a
@@ -295,7 +315,12 @@ stated, so a tool the other side adds or removes stays withheld:
 - **Writes to an agent's capability fields** — `x.tools = …`,
   `x.tools.append(…)`, `setattr(x, "tools", …)` — anywhere in the repository,
   asked of every agent one of whose stops was answered, on either side. One
-  that names this agent withholds its rows and names the line. One the search
+  that names this agent withholds its rows and names the line, and so does its
+  list going anywhere the readers do not recognise as only reading it
+  (`drop(agent.tools)`, `list.remove(agent.tools, t)`, `vars(agent)["tools"] =
+  …`), in any module of the repository; a list handed on that the search cannot
+  tie to an agent is a caveat in this agent's module or one that imports it, and
+  nothing elsewhere (an MCP session's `.tools`). A write the search
   cannot tie to an agent, a copy with other capabilities (`x.clone(tools=…)`),
   or the agent handed to code the repository does not hold (an import from
   outside it, a name the module never binds, a computed callee; also inside a

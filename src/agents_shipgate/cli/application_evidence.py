@@ -19,7 +19,9 @@ test code excluded):
    the import can find (at the repository root, at a compared scope's root,
    or anywhere once the repository writes ``sys.path``), and a write to an
    agent's capability fields (``x.tools = …``, ``x.tools.append(…)``,
-   ``setattr(x, "tools", …)``, ``x.clone(tools=…)``).
+   ``setattr(x, "tools", …)``, ``x.clone(tools=…)``), or one of its lists going
+   anywhere the readers do not recognise as only reading it
+   (``list.remove(x.tools, t)``, ``drop(x.tools)``; #1249 review).
 2. **Constructor identity is not escape.** What ``Agent`` names at a call site
    is a question about rebinding (item 1). Whether the constructed object is
    changed later is the capability-write search. A module that imports the
@@ -47,12 +49,14 @@ import json
 import re
 import sys
 import unicodedata
+from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import PurePosixPath
 
 from agents_shipgate.core.python_source import parse_python
 from agents_shipgate.inputs.builder_calls import census_reads
+from agents_shipgate.inputs.openai_sdk_static import _capability_changes, _touches_capabilities
 from agents_shipgate.inputs.tool_reach import _BUILTIN_NAMES as _BUILTINS
 
 SDK = "openai_agents_sdk"
@@ -347,6 +351,7 @@ def _consumed(scan: _ModuleScan, parents: dict[int, ast.AST], name: ast.Name) ->
     if not isinstance(name.ctx, ast.Load):
         return False
     current: ast.AST = name
+    # Ends, as every walk over ``parents`` does: each step climbs to the node's one parent.
     while id(current) in parents and isinstance(parents[id(current)], ast.List | ast.Tuple | ast.Starred | ast.keyword):
         current = parents[id(current)]
     call = parents.get(id(current))
@@ -435,6 +440,9 @@ class Interference:
     #: only then may a write through it be set aside as another agent's
     #: (``from m import x`` then ``x = other`` may be anything; #1250 review).
     sole_import: bool = False
+    #: A list handed on, not written (``drop(x.tools)``): evidence against the
+    #: agent it names, and where the agent's module is at hand, not elsewhere.
+    handed_on: bool = False
 
     @property
     def place(self) -> str:
@@ -467,6 +475,9 @@ class EvidenceIndex:
     #: namespace write). ``"*"`` holds writes into a module the search
     #: cannot name, which may be any module (#1250 review).
     external_bindings: dict[str, set[str | None]] = field(default_factory=dict)
+    #: ``module path -> paths its imports may load``, for a module that hands
+    #: a capability list on.
+    imports: dict[str, set[str]] = field(default_factory=dict)
     #: ``path -> text`` of every product file searched, for the questions
     #: asked of the whole repository later: who calls a builder (#1148).
     texts: dict[str, str] = field(default_factory=dict, repr=False)
@@ -556,6 +567,7 @@ class EvidenceIndex:
         """Where a compared scope's modules are imported from: its outermost enclosing non-package."""
 
         root = PurePosixPath(scope) if scope not in {"", "."} else PurePosixPath("")
+        # Ends: each step drops the last component of a relative path.
         while str(root) not in {"", "."} and f"{root.as_posix()}/__init__.py" in self.paths:
             root = root.parent
         return "" if str(root) in {"", "."} else root.as_posix()
@@ -619,9 +631,10 @@ def build_index(
         return index
     for path in index.paths:
         _note_module_name(index, path)
-    scans = _scan_modules(index, product, texts)
+    modules = _Modules(index.paths)
+    scans = _scan_modules(index, product, texts, modules)
     if scans is not None:
-        _link_modules(index, scans)
+        _link_modules(index, scans, modules)
         index.texts = {path: texts[path] for path, _, _ in product}
     return index
 
@@ -656,7 +669,7 @@ def _over_bounds(product: list[tuple[str, str, int]]) -> str | None:
 
 
 def _scan_modules(
-    index: EvidenceIndex, product: list[tuple[str, str, int]], texts: dict[str, str]
+    index: EvidenceIndex, product: list[tuple[str, str, int]], texts: dict[str, str], modules: _Modules
 ) -> dict[str, _ModuleScan] | None:
     """Parse and scan every module once; None, with ``index.incomplete`` set, when one does not parse."""
 
@@ -669,31 +682,33 @@ def _scan_modules(
         except (SyntaxError, ValueError, RecursionError):
             index.incomplete = f"{path} could not be parsed"
             return None
-        scan = _ModuleScan(path, tree, index.local_roots, frozenset(index.paths))
+        scan = _ModuleScan(path, tree, index.local_roots, modules)
         try:
             scan.run()
         except RecursionError:
             index.incomplete = f"{path} is nested too deeply to search"
             return None
+        scan.forget_tree()
         scans[path] = scan
         index.items.extend(scan.items)
         index.path_writes.extend(scan.path_writes)
     return scans
 
 
-def _link_modules(index: EvidenceIndex, scans: dict[str, _ModuleScan]) -> None:
+def _link_modules(index: EvidenceIndex, scans: dict[str, _ModuleScan], modules: _Modules) -> None:
     """What the modules do to each other: imports, writes into re-exported framework names, star imports."""
 
-    # Which names each module binds to a framework name, through any chain of
-    # repository re-exports; a write into one is a write to the framework.
-    modules = _Modules(index.paths)
     for path, scan in scans.items():
-        for module in scan.import_names:
-            index.imported_paths.update(other for other in modules(module, path) if other != path)
+        imported = {other for module in scan.import_names for other in modules(module, path) if other != path}
+        index.imported_paths |= imported
+        if any(item.handed_on for item in scan.items):
+            index.imports[path] = imported
     for path, scan in scans.items():
         for module, name in scan.module_writes:
             for written in ["*"] if module is None else modules(module, path):
                 index.external_bindings.setdefault(written, set()).add(name)
+    # Which names each module binds to a framework name, through any chain of
+    # repository re-exports; a write into one is a write to the framework.
     reexported = _reexported_names(scans, modules)
     for path, scan in scans.items():
         for module, name, line, text in scan.reexport_writes:
@@ -708,7 +723,7 @@ def _reexported_names(scans: dict[str, _ModuleScan], modules: _Modules) -> dict[
 
     reexported = {path: set(scan.framework) for path, scan in scans.items()}
     grown = True
-    while grown:
+    while grown:  # Ends: a round that continues adds a name some import statement binds, once per module.
         grown = False
         for path, scan in scans.items():
             for bound, module, name in scan.local_imports:
@@ -737,9 +752,14 @@ def _star_exports(index: EvidenceIndex, scans: dict[str, _ModuleScan]) -> None:
 
 
 class _Modules:
-    """The repository files an import may name, by path suffix: generous, never exact."""
+    """The repository files an import may name, by path suffix: generous, never exact.
+
+    Built once per search and shared by every module's scan: a copy per module
+    grows with the square of the repository (#1250 review).
+    """
 
     def __init__(self, paths: list[str]) -> None:
+        self.paths = frozenset(paths)
         self.by_suffix: dict[str, list[str]] = {}
         for path in paths:
             parts = path.split("/")
@@ -752,6 +772,12 @@ class _Modules:
             return self.by_suffix.get(str(package / "__init__.py") if str(package) != "." else "__init__.py", [])
         stem = module.replace(".", "/")
         return [*self.by_suffix.get(f"{stem}.py", []), *self.by_suffix.get(f"{stem}/__init__.py", [])]
+
+    def holds(self, dotted: str) -> bool:
+        """Whether the repository holds ``dotted`` as a module or a package."""
+
+        stem = dotted.replace(".", "/")
+        return f"{stem}.py" in self.by_suffix or f"{stem}/__init__.py" in self.by_suffix
 
 
 def _module_tail(path: str) -> str:
@@ -799,6 +825,16 @@ def _root_name(node: ast.AST) -> str | None:
     return node.id if isinstance(node, ast.Name) else None
 
 
+def _attribute_chain(value: ast.expr) -> tuple[str | None, list[str]]:
+    """``("a", ["b", "c"])`` for ``a.b.c``; the name is None when the chain starts at anything else."""
+
+    chain: list[str] = []
+    while isinstance(value, ast.Attribute):
+        chain.append(value.attr)
+        value = value.value
+    return (value.id if isinstance(value, ast.Name) else None), chain[::-1]
+
+
 def _short(node: ast.AST) -> str:
     try:
         text = ast.unparse(node)
@@ -811,14 +847,14 @@ class _ModuleScan:
     """One module's evidence; names resolve through this module's own imports only."""
 
     def __init__(
-        self, path: str, tree: ast.Module, local_roots: set[str], module_paths: frozenset[str] = frozenset()
+        self, path: str, tree: ast.Module, local_roots: set[str], modules: _Modules | None = None
     ) -> None:
         self.path = path
         self.tree = tree
         self.local_roots = local_roots
-        #: Every ``.py`` path of the repository, to tell ``from pkg import mod``
-        #: (a module) from ``from pkg import value``.
-        self.module_paths = module_paths
+        #: The repository's modules, to tell ``from pkg import mod`` (a module)
+        #: from ``from pkg import value``; shared by every scan of a search.
+        self.modules = _Modules([]) if modules is None else modules
         #: Names this module binds to a module, by the dotted module they name
         #: (``import a.b`` binds ``a``; ``from pkg import mod`` binds ``pkg.mod``).
         self.module_names: dict[str, str] = {}
@@ -855,14 +891,13 @@ class _ModuleScan:
         #: Writes into a module's namespace from here: ``(dotted module or
         #: None if it cannot be named, name or None for any)``.
         self.module_writes: list[tuple[str | None, str | None]] = []
-        #: Names bound to a module looked up at run time (``m =
-        #: importlib.import_module(…)``, ``m = sys.modules[…]``), with the
-        #: dotted module when the lookup names it, else None.
-        self.dynamic_modules: dict[str, str | None] = {}
-        #: Names an assignment binds to a module (``m = other``), by the dotted
-        #: modules they may name (#1217's module-alias form; #1250 review).
-        self.module_aliases: dict[str, set[str]] = {}
-        self._repo_module_cache: dict[str, bool] = {}
+        #: For each name an import binds, the module of every such import, None
+        #: for one that binds no repository-style module.
+        self.import_targets: dict[str, set[str | None]] = {}
+        #: The one module a name is surely bound to, or None (``_module_bound``),
+        #: and whether a name is surely bound to none (``_not_a_module``).
+        self._module_of_name: dict[str, str | None] = {}
+        self._no_module_names: dict[str, bool] = {}
 
     # -- bindings -------------------------------------------------------
     def _bind_imports(self) -> None:
@@ -877,6 +912,7 @@ class _ModuleScan:
         for alias in node.names:
             top = alias.name.split(".", 1)[0]
             bound = alias.asname or top
+            named = None
             if top in _FRAMEWORK_ROOTS:
                 self.framework[bound] = (_FRAMEWORK_ROOTS[top], alias.name if alias.asname else top)
             elif alias.name.startswith("google.adk") or (top == "google" and not alias.asname):
@@ -887,7 +923,8 @@ class _ModuleScan:
                 self.builtins_names.add(bound)
             else:
                 self.imported[bound] = (alias.name, "", top in self.local_roots)
-                self.module_names[bound] = alias.name if alias.asname else top
+                self.module_names[bound] = named = alias.name if alias.asname else top
+            self.import_targets.setdefault(bound, set()).add(named)
 
     def _bind_import_from(self, node: ast.ImportFrom) -> None:
         module = node.module or ""
@@ -900,6 +937,7 @@ class _ModuleScan:
                 self.star_imports.add(module.rsplit(".", 1)[-1] if module else "")
                 continue
             bound = alias.asname or alias.name
+            named = None
             if not node.level and top in _FRAMEWORK_ROOTS:
                 self.framework[bound] = (_FRAMEWORK_ROOTS[top], f"{module}.{alias.name}")
             elif not node.level and module.startswith("google.adk"):
@@ -909,9 +947,10 @@ class _ModuleScan:
             else:
                 self.imported[bound] = (module, alias.name, local)
                 self.local_imports.append((bound, module, alias.name))
-                dotted = self._imported_module(node, module, alias.name)
-                if dotted is not None:
-                    self.module_names[bound] = dotted
+                named = self._imported_module(node, module, alias.name)
+                if named is not None:
+                    self.module_names[bound] = named
+            self.import_targets.setdefault(bound, set()).add(named)
 
     def _imported_module(self, node: ast.ImportFrom, module: str, name: str) -> str | None:
         """The dotted module ``from module import name`` binds, when the repository holds it as a module."""
@@ -922,16 +961,11 @@ class _ModuleScan:
                 base = base.parent
             stem = (base / module.replace(".", "/") / name) if module else base / name
             candidates = {f"{stem.as_posix()}.py", f"{stem.as_posix()}/__init__.py"}
-            if candidates & self.module_paths:
+            if candidates & self.modules.paths:
                 return f"{module}.{name}" if module else name
             return None
-        stem = f"{module}.{name}".replace(".", "/") if module else name
-        for path in self.module_paths:
-            if path == f"{stem}.py" or path.endswith(f"/{stem}.py") or path == f"{stem}/__init__.py" or path.endswith(
-                f"/{stem}/__init__.py"
-            ):
-                return f"{module}.{name}" if module else name
-        return None
+        dotted = f"{module}.{name}" if module else name
+        return dotted if self.modules.holds(dotted) else None
 
     def _family_of(self, name: str | None) -> frozenset[str] | None:
         if name in self.framework:
@@ -989,22 +1023,15 @@ class _ModuleScan:
     def run(self) -> None:
         self._bind_imports()
         self._bind_values()
-        self.dynamic_modules = {
-            target.id: self._looked_up(node.value)
-            for node in ast.walk(self.tree)
-            if isinstance(node, ast.Assign | ast.AnnAssign | ast.NamedExpr) and node.value is not None
-            and self._dynamic_module(node.value)
-            for target in (node.targets if isinstance(node, ast.Assign) else [node.target])
-            if isinstance(target, ast.Name)
-        }
-        self._bind_module_aliases()
         if any(self._reaches_exec(node) for node in ast.walk(self.tree)):
             # Code run from a string may bind any name in any module
             # (``exec("other.x = app.support_agent")``; #1250 review).
             self.module_writes.append((None, None))
         self._local_exports()
         classes = self._enclosing_classes()
+        touched = False
         for node in ast.walk(self.tree):
+            touched = touched or _touches_capabilities(node)
             if isinstance(node, ast.Assign | ast.AugAssign | ast.AnnAssign | ast.Delete):
                 if isinstance(node, ast.AnnAssign) and node.value is None:
                     continue
@@ -1014,6 +1041,17 @@ class _ModuleScan:
                         self._target(node, item, classes)
             elif isinstance(node, ast.Call):
                 self._call(node, classes)
+        if touched:
+            self._handed_on(classes)
+
+    def forget_tree(self) -> None:
+        """Drop the syntax tree once scanned: linking the modules reads only what the scan recorded.
+
+        One tree is most of a module's memory, and a search holds every scan.
+        """
+
+        self.tree = ast.Module(body=[], type_ignores=[])
+        self._binding_sites = None
 
     def _local_exports(self) -> None:
         for node in self.tree.body:
@@ -1058,11 +1096,7 @@ class _ModuleScan:
         # write through a namespace package is found too (#1250 review).
         module, name, _ = self.imported[root]
         if not name:
-            chain: list[str] = []
-            current: ast.expr = receiver
-            while isinstance(current, ast.Attribute):
-                chain.insert(0, current.attr)
-                current = current.value
+            _, chain = _attribute_chain(receiver)
             member = chain[0] if chain else attr
             if member is None or "." in module:
                 return
@@ -1285,34 +1319,48 @@ class _ModuleScan:
     ) -> None:
         """A write to (or copy of) capability fields, unless its receiver is proven no agent."""
 
+        tie = self._tie(node, receiver, classes)
+        if tie is not None:
+            self._add("capability", node, text, copy=copy, **tie)
+
+    def _handed_on(self, classes: dict[int, str]) -> None:
+        """Each capability list this module sends where the readers do not model it as only read (#1249 review).
+
+        The readers' own rule, for the modules they do not read:
+        ``list.remove(x.tools, t)``, ``drop(x.tools)``, ``t = x.tools`` changed
+        later, ``vars(x)["tools"] = …``, ``object.__setattr__(x, "tools", …)``.
+        """
+
+        written = {(item.line, item.target, item.module) for item in self.items if item.kind == "capability"}
+        for receiver, site in _capability_changes(self.tree, _CAPABILITIES, escapes=True):
+            tie = self._tie(site, receiver, classes)
+            # What the search already recorded as a write at that line is not said twice.
+            if tie is not None and (site.lineno, tie.get("target"), tie.get("module")) not in written:
+                verb = "calls" if isinstance(site, ast.Call) else "runs"
+                self._add("capability", site, f"{verb} {_short(site).splitlines()[0]}", handed_on=True, **tie)
+
+    def _tie(self, node: ast.AST, receiver: ast.expr, classes: dict[int, str]) -> dict[str, object] | None:
+        """The name and module a capability write's receiver is, as far as the search can tell; None when no agent."""
+
         root = _root_name(receiver)
         if isinstance(receiver, ast.Name) and root in {"self", "cls"} and classes.get(id(node)) in self.plain_classes:
             # The instance itself, of a class this module defines that derives
             # from no agent class; ``self.agent`` may be an agent.
-            return
+            return None
         if isinstance(receiver, ast.Name) and root in self.plain_values and root not in self.agents:
-            return  # Every value this name is given is a literal or a plain class's instance.
+            return None  # Every value this name is given is a literal or a plain class's instance.
         if isinstance(receiver, ast.Name) and root is not None:
             if root in self.imported:
                 module, name, _local = self.imported[root]
-                self._add(
-                    "capability", node, text, target=name or root, module=module, copy=copy,
-                    sole_import=self._only_imported(root),
-                )
-                return
+                return {"target": name or root, "module": module, "sole_import": self._only_imported(root)}
             if root in self.agents:
-                self._add("capability", node, text, target=root, copy=copy)
-                return
+                return {"target": root}
         held = self._module_attribute(receiver)
         if held is not None:
             # ``app.support_agent.tools = …`` after ``import app``: the agent the
             # imported module holds under that name.
-            self._add(
-                "capability", node, text, target=held[1], module=held[0], copy=copy,
-                sole_import=self._only_imported(_root_name(receiver)),
-            )
-            return
-        self._add("capability", node, text, copy=copy)
+            return {"target": held[1], "module": held[0], "sole_import": self._only_imported(_root_name(receiver))}
+        return {}
 
     def _only_imported(self, name: str | None) -> bool:
         """Whether ``name``'s one binding in this module is an import."""
@@ -1327,11 +1375,12 @@ class _ModuleScan:
         in ``other``, also through ``m = other``; a computed ``setattr`` or a
         namespace write (``vars(other)[k] = …``) may bind any name (``name`` is
         None). A module looked up at run time binds in the module the lookup
-        names, or else in any module. A receiver the search cannot resolve to
-        repository modules, and does not prove to be no module (``self``,
-        ``cls``, a plain value, an agent, a ``def`` or a ``class``), may be any
-        module: ``m = [other][0]``, ``getattr(svc, "other")``, a parameter;
-        its name (any name, if computed) is taken as bound in every module.
+        names, or else in any module. A receiver the search does not tie to one
+        module (``_module_named``), and does not prove to be no module
+        (``self``, ``cls``, a plain value, an agent, a ``def`` or a ``class``),
+        may be any module: ``m = [other][0]``, ``getattr(svc, "other")``, a
+        parameter; its name (any name, if computed) is taken as bound in every
+        module: fail closed, whatever it costs.
         """
 
         if receiver is None:
@@ -1339,18 +1388,9 @@ class _ModuleScan:
         if self._dynamic_module(receiver):
             self.module_writes.append((self._looked_up(receiver), name))
             return
-        if isinstance(receiver, ast.Name) and receiver.id in self.dynamic_modules:
-            self.module_writes.append((self.dynamic_modules[receiver.id], name))
-            return
-        modules = self._modules_of(receiver)
-        self.module_writes.extend((dotted, name) for dotted in modules)
-        resolved = bool(modules) and self._only_modules(receiver) and (
-            isinstance(receiver, ast.Name) or all(self._repo_module(dotted) for dotted in modules)
-        )
-        if not resolved and not self._not_a_module(receiver):
-            # A computed name (``setattr(mod, name, …)`` on a parameter) may
-            # be any name in any module: fail closed, whatever it costs.
-            self.module_writes.append((None, name))
+        dotted = self._module_named(receiver)
+        if dotted is not None or not self._not_a_module(receiver):
+            self.module_writes.append((dotted, name))
 
     def _reaches_exec(self, node: ast.AST) -> bool:
         """Whether ``node`` may reach ``exec`` or ``eval``: any load of either name (``e = exec``
@@ -1391,84 +1431,82 @@ class _ModuleScan:
         for each in stored if not node.keywords else [None]:
             self._replaced_module(each)
 
-    def _modules_of(self, receiver: ast.expr) -> list[str]:
-        """The dotted modules ``receiver`` may name: a name bound to a module by an import or an
-        assignment (``m = other``), or an attribute chain of one."""
+    def _module_named(self, value: ast.expr) -> str | None:
+        """The one module ``value`` surely names, or None: ``other``, ``m`` after ``m = other``, ``svc.other``."""
 
-        chain: list[str] = []
-        current = receiver
-        while isinstance(current, ast.Attribute):
-            chain.insert(0, current.attr)
-            current = current.value
-        if not isinstance(current, ast.Name):
-            return []
-        roots = [self.module_names[current.id]] if current.id in self.module_names else []
-        roots += sorted(self.module_aliases.get(current.id, ()))
-        return [".".join([root, *chain]) for root in roots]
+        root, chain = _attribute_chain(value)
+        return None if root is None else self._member(self._module_bound(root), chain)
 
-    def _bind_module_aliases(self) -> None:
-        """``self.module_aliases``: names an assignment binds to a module, through chains of them."""
+    def _member(self, dotted: str | None, chain: list[str]) -> str | None:
+        """The module ``dotted.<chain>`` names, or None; an attribute counts only as a module the repository holds."""
 
-        assignments = [
-            (node.value, [target.id for target in (node.targets if isinstance(node, ast.Assign) else [node.target]) if isinstance(target, ast.Name)])
-            for node in ast.walk(self.tree)
-            if isinstance(node, ast.Assign | ast.AnnAssign | ast.NamedExpr) and node.value is not None
-        ]
-        grown = True
-        while grown:
-            grown = False
-            for value, names in assignments:
-                found = set(self._modules_of(value))
-                for name in names:
-                    if found - self.module_aliases.get(name, set()):
-                        self.module_aliases.setdefault(name, set()).update(found)
-                        grown = True
+        if dotted is None or not chain:
+            return dotted
+        member = ".".join([dotted, *chain])
+        return member if self.modules.holds(member) else None
 
-    def _only_modules(self, receiver: ast.expr) -> bool:
-        """Whether ``receiver`` is rooted in a name every binding of which here is a module."""
+    def _module_bound(self, name: str) -> str | None:
+        """The one module every binding of ``name`` in this file agrees on, or None.
 
-        root = receiver
-        while isinstance(root, ast.Attribute):
-            root = root.value
-        if not isinstance(root, ast.Name):
-            return False
-        sites = self._bindings(root.id)
-        return bool(sites) and all(
-            (isinstance(site, ast.alias) and root.id in self.module_names)
-            or (isinstance(site, ast.Assign | ast.AnnAssign) and site.value is not None and bool(self._modules_of(site.value)))
-            for site in sites
-        )
+        Imports that all name one module, or one assignment: of a run-time
+        lookup, or of another such name (``m = other``; #1217's module-alias
+        form). So a name has at most one module, and what it may name cannot
+        grow: one bound twice (``import tqdm`` then ``tqdm = tqdm.tqdm``) and
+        one assigned from itself (``a = b.x`` then ``b = a``) have none, and a
+        write through either may be to any module (#1250 review).
+        """
+
+        trail: list[tuple[str, list[str]]] = []
+        current: str | None = name
+        # Ends: each step enters a name this file binds that has no entry yet,
+        # or finds one; a name met again is entered as None, so a cycle has none.
+        while current is not None and current not in self._module_of_name:
+            self._module_of_name[current] = None
+            sites = self._bindings(current)
+            value = sites[0].value if len(sites) == 1 and isinstance(sites[0], ast.Assign | ast.AnnAssign) else None
+            if sites and all(isinstance(site, ast.alias) for site in sites):
+                targets = self.import_targets.get(current, set())
+                self._module_of_name[current] = next(iter(targets)) if len(targets) == 1 else None
+            elif value is not None and self._dynamic_module(value):
+                self._module_of_name[current] = self._looked_up(value)
+            elif value is not None:
+                root, chain = _attribute_chain(value)
+                trail.append((current, chain))
+                current = root
+        dotted = None if current is None else self._module_of_name[current]
+        for alias, chain in reversed(trail):
+            dotted = self._module_of_name[alias] = self._member(dotted, chain)
+        return dotted
 
     def _not_a_module(self, receiver: ast.expr) -> bool:
         """``self`` or ``cls``, or a name every binding of which here is a plain value, an agent, a ``def`` or a ``class``."""
 
         if not isinstance(receiver, ast.Name):
             return False
-        if receiver.id in {"self", "cls"}:
+        name = receiver.id
+        if name not in self._no_module_names:
+            sites = self._bindings(name)
+            if name in {"self", "cls"}:
+                self._no_module_names[name] = not any(self._binds_module(site) for site in sites)
+            else:
+                self._no_module_names[name] = bool(sites) and all(self._binds_no_module(site) for site in sites)
+        return self._no_module_names[name]
+
+    def _binds_module(self, site: ast.AST) -> bool:
+        """An assignment of a module or of a run-time lookup (``self = sys.modules[__name__]``)."""
+
+        value = site.value if isinstance(site, ast.Assign | ast.AnnAssign) else None
+        return value is not None and (self._dynamic_module(value) or self._module_named(value) is not None)
+
+    def _binds_no_module(self, site: ast.AST) -> bool:
+        """A ``def``, a ``class``, or an assignment of a plain value or an agent."""
+
+        if isinstance(site, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
             return True
-        sites = self._bindings(receiver.id)
-        return bool(sites) and all(
-            isinstance(site, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef)
-            or (
-                isinstance(site, ast.Assign | ast.AnnAssign) and site.value is not None
-                and (
-                    self._builds_plain_value(site.value)
-                    or (isinstance(site.value, ast.Call) and self._is_constructor(site.value.func))
-                )
-            )
-            for site in sites
+        value = site.value if isinstance(site, ast.Assign | ast.AnnAssign) else None
+        return value is not None and (
+            self._builds_plain_value(value) or (isinstance(value, ast.Call) and self._is_constructor(value.func))
         )
-
-    def _repo_module(self, dotted: str) -> bool:
-        """Whether the repository holds ``dotted`` as a module or a package."""
-
-        if dotted not in self._repo_module_cache:
-            stem = dotted.replace(".", "/")
-            self._repo_module_cache[dotted] = any(
-                path in {f"{stem}.py", f"{stem}/__init__.py"} or path.endswith((f"/{stem}.py", f"/{stem}/__init__.py"))
-                for path in self.module_paths
-            )
-        return self._repo_module_cache[dotted]
 
     def _looked_up(self, node: ast.expr) -> str | None:
         """The dotted module a run-time lookup names, or None: ``sys.modules[__name__]`` is this
@@ -1507,14 +1545,10 @@ class _ModuleScan:
         of a value, which the search does not follow (#1250 review).
         """
 
-        chain: list[str] = []
-        current = value
-        while isinstance(current, ast.Attribute):
-            chain.insert(0, current.attr)
-            current = current.value
-        if not chain or not isinstance(current, ast.Name) or current.id not in self.module_names:
+        root, chain = _attribute_chain(value)
+        if not chain or root is None or root not in self.module_names:
             return None
-        return ".".join([self.module_names[current.id], *chain[:-1]]), chain[-1]
+        return ".".join([self.module_names[root], *chain[:-1]]), chain[-1]
 
     def _escapes(self, node: ast.Call) -> None:
         """An agent handed to code the repository does not hold, other than a known consumer."""
@@ -1574,9 +1608,9 @@ def _handed_values(values: list[ast.expr]) -> list[ast.expr]:
     """Every value an argument list hands on: inside lists, tuples, sets, dict values and ``*``/``**``."""
 
     out: list[ast.expr] = []
-    pending = list(values)
-    while pending:
-        value = pending.pop(0)
+    pending = deque(values)
+    while pending:  # Ends: each step replaces a value by its own parts, and the tree is finite.
+        value = pending.popleft()
         if isinstance(value, ast.Starred):
             pending.append(value.value)
         elif isinstance(value, ast.List | ast.Tuple | ast.Set):

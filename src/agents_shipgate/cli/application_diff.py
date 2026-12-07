@@ -26,7 +26,9 @@ from agents_shipgate.cli.application_caveats import (
     ELSEWHERE,
     UNCLASSIFIED,
     WRITE_ELSEWHERE_MARKER,
+    changes_a_list,
     only_caveats,
+    reach_unknown,
     reason_class,
 )
 from agents_shipgate.cli.application_evidence import (
@@ -250,6 +252,36 @@ class Observations:
             if tool in (None, key[2]) and agent in (None, key[1]):
                 found[reason] = found.get(reason, frozenset()) | (kinds or frozenset({UNCLASSIFIED}))
         return found
+
+    def list_changes(self, key: tuple[str, str, str], named: frozenset[str] = frozenset()) -> list[str]:
+        """Each recorded change to this agent's capability lists after construction (#1249 review).
+
+        Only where this side constructs an agent of that name: one recorded
+        for the agent, and one recorded for no agent in a file it is
+        constructed in. The census's names no agent and its reach is not
+        established: it also bears where the row's own reasons name its file
+        (``named``), the module that retains or uses the agent.
+        """
+
+        paths = {path for path, name in self.agents if name == key[1]}
+
+        def bears(gap: dict[str, Any]) -> bool:
+            if gap["agent"] is not None:
+                return gap["agent"] == key[1]
+            source = gap["source"]
+            return (
+                source is None
+                or any(path == source or path.startswith(source + "/") for path in paths)
+                or (reach_unknown(gap["reason"]) and source in named)
+            )
+
+        return sorted(
+            {
+                gap["reason"]
+                for gap in self.coverage_gaps
+                if paths and gap["tool"] in (None, key[2]) and changes_a_list(gap["reason"]) and bears(gap)
+            }
+        )
 
     def summary(self) -> dict[str, Any]:
         return {
@@ -529,7 +561,7 @@ class _HeadStream:
 
     def feed(self, data: bytes) -> None:
         at = 0
-        while at < len(data) and not self.failed:
+        while at < len(data) and not self.failed:  # Ends: either read takes at least one byte.
             at = self._read_header(data, at) if self._left < 0 else self._read_blob(data, at)
 
     def _read_header(self, data: bytes, at: int) -> int:
@@ -1728,7 +1760,11 @@ def _settle_row(
 
     A row that carries a difference and whose every reason is a whole-program
     doubt (``application_caveats``) states ``kind`` and carries those reasons
-    as caveats; any other reason withholds it as ``not_established``.
+    as caveats; any other reason withholds it as ``not_established``. So does
+    a change to the agent's lists after construction that a side records for
+    the agent rather than for the binding, which the row then names, whether
+    or not the row has a reason of its own (``main`` stated such a row with
+    none, #1249 review).
     """
 
     # Only a row that carries a difference states it: two sides that read
@@ -1739,12 +1775,40 @@ def _settle_row(
     # namespace write, #1217) and only a constructor doubt at the head.
     sides = {"base": base, "head": head}
     stated = [(reasons, sides[side].reason_doubts(key)) for side, reasons in uncertainty.items() if reasons]
-    if difference and stated and all(only_caveats(reasons, doubts) for reasons, doubts in stated):
+    caveated = difference and stated and all(only_caveats(reasons, doubts) for reasons, doubts in stated)
+    if caveated or not uncertainty:
+        # A list changed after construction (``agent.tools.remove(t)``,
+        # ``agent.tools = [...]``) was not read where it is changed: a row
+        # that would state its change is withheld and names it (#1249 review).
+        changed = {
+            side: observed.list_changes(key, _named_files(uncertainty.get(side, [])))
+            for side, observed in sides.items()
+        }
+        if any(changed.values()):
+            return "not_established", _with_reasons(uncertainty, changed), []
+    if caveated:
         # The list and the tool were read on both sides; what is not
         # established is only what the rest of the program might do. The
         # row states its change and carries those reasons (#1147, D1).
         return kind, {}, _caveats(uncertainty, key, before, after, base, head)
     return ("not_established" if uncertainty else kind), uncertainty, []
+
+
+def _named_files(reasons: list[str]) -> frozenset[str]:
+    """Every file a side's reasons name (``main.py`` of ``an import at main.py:1 retains …``)."""
+
+    return frozenset(place.rsplit(":", 1)[0] for reason in reasons for place in _REASON_PLACE.findall(reason))
+
+
+def _with_reasons(uncertainty: dict[str, list[str]], more: dict[str, list[str]]) -> dict[str, list[str]]:
+    """``uncertainty`` with each side's ``more`` reasons after its own, each once."""
+
+    held = {side: list(reasons) for side, reasons in uncertainty.items()}
+    for side in ("base", "head"):
+        for reason in more.get(side, []):
+            if reason not in held.setdefault(side, []):
+                held[side].append(reason)
+    return held
 
 
 def compare(
@@ -2296,7 +2360,7 @@ def _agent_names(root: Path, source: str, location: str | None, name: str) -> tu
     # `global` name; #1250 review).
     aliases = _module_aliases(tree)
     grown = True
-    while grown:
+    while grown:  # Ends: a round that continues adds one of the file's assigned names.
         grown = False
         for value, target in aliases:
             if value in names and target not in names:
@@ -2333,6 +2397,7 @@ def _module_scope_nodes(tree: ast.Module, kinds: Any) -> Iterable[tuple[Any, set
         if not isinstance(node, kinds):
             continue
         scope = parents.get(id(node))
+        # Ends: each step climbs to the node's one parent.
         while scope is not None and not isinstance(scope, ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda | ast.ClassDef):
             scope = parents.get(id(scope))
         if isinstance(scope, ast.ClassDef | ast.Lambda):
@@ -2427,6 +2492,7 @@ def _bindings_by_scope(tree: ast.Module) -> Iterable[tuple[ast.AST, ast.AST | No
         if not isinstance(node, _BINDING_NODES):
             continue
         scope = parents.get(id(node))
+        # Ends: each step climbs to the node's one parent.
         while scope is not None and not isinstance(scope, ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda | ast.ClassDef):
             scope = parents.get(id(scope))
         if not isinstance(scope, ast.ClassDef):
@@ -2443,7 +2509,7 @@ def _settle(bindings: dict[str, list[tuple[str | None, int, int]]], names: set[s
     """Those of ``names`` every binding of which in ``bindings`` is the construction at ``line`` or an alias of another."""
 
     settled = {name for name in names if name in bindings}
-    while unsettled := {
+    while unsettled := {  # Ends: a round that continues removes a name.
         name for name in settled
         if not all(alias in settled if alias else first <= line <= last for alias, first, last in bindings[name])
     }:
@@ -2795,10 +2861,13 @@ def _raise_writes(
 
     The answered doubt stood in for the question whether other code changes
     the agent after construction; the write search answers it now. A write to
-    this agent by name withholds its rows and names the line; a write the
-    search cannot tie to an agent, a copy of it with other capabilities, or a
-    hand-off to code the repository does not hold is a caveat naming the
-    line. A doubt stated for a whole file stood for every agent it builds.
+    this agent by name withholds its rows and names the line, as does one of
+    its lists handed on to code that may change it (``drop(agent.tools)``); a
+    write the search cannot tie to an agent, a copy of it with other
+    capabilities, or a hand-off to code the repository does not hold is a
+    caveat naming the line. A list handed on that the search cannot tie to an
+    agent is a caveat only beside the agent: in its module, or in one that
+    imports it. A doubt stated for a whole file stood for every agent it builds.
     """
 
     if not touched:
@@ -2837,12 +2906,15 @@ def _raise_writes(
             about = _reaches(item, names, module, others)
             if about is False or (about is None and item.kind == "escape"):
                 continue
+            beside = item.path == module or module in evidence.imports.get(item.path, ())
+            if item.handed_on and not beside and item.target not in names:
+                continue
             (withheld if about and item.kind == "capability" and not item.copy else caveats).append(item)
         bindings = [key[2] for key in side.bindings if key[:2] == (source, agent)]
         if withheld:
             message = (
-                f"Agent {agent!r}: its tools, handoffs, MCP servers or sub-agents are changed outside the "
-                f"construction the comparison read: {_places(withheld, scope)}; the list it holds may be "
+                f"Agent {agent!r}: its tools, handoffs, MCP servers or sub-agents are changed or handed on outside "
+                f"the construction the comparison read: {_places(withheld, scope)}; the list it holds may be "
                 "changed in place."
             )
             for tool in [None, *bindings]:
