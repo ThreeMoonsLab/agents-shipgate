@@ -213,9 +213,13 @@ LOCK_TARGETS: tuple[LockTarget, ...] = (
 # versions means the second `pip install` moves what the first one placed, so
 # the closure that was tested is not the closure that ends up installed. The
 # first group is what CI installs for tests and builds (the dependency audit's
-# `test-build` subject); the adoption harness installs the second.
+# `test-build` subject); the adoption harness installs the last.
 CO_INSTALLED: tuple[tuple[str, ...], ...] = (
     ("constraints/dev.txt", "constraints/build-backend.txt"),
+    # ci.yml's `dependency-floors` job installs both into one tools environment,
+    # and both pin `packaging` since the publication toolchain gained
+    # pypi-attestations (#573).
+    ("constraints/release-publish.txt", "constraints/build-backend.txt"),
     ("constraints/dev.txt", "constraints/build-backend.txt", "constraints/harness.txt"),
 )
 
