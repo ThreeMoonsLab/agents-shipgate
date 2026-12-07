@@ -142,6 +142,8 @@ interpreter's environment markers. The evidence directory includes the lock
 snapshots, sorted audited pins, pip-audit output, and `evidence.json` with
 their provenance and coverage. Exit `1` means the complete audit found known
 advisories. Exit `2` means the audit could not establish complete coverage.
+CI's `test` job and release verification's `tests` job run both commands and
+upload the evidence, as `dependency-audit` and `release-dependency-audit`.
 
 ### Runtime floors
 
@@ -210,6 +212,11 @@ before pushing. One that moves ruff in `constraints/dev.txt` also needs the
 after either of them, in the same command:
 `python scripts/update_locks.py constraints/dev.txt constraints/harness.txt`.
 `scripts/verify_dependency_lock.py` fails while the three disagree.
+When `dev.txt` moves a runtime dependency, recompile
+`constraints/action-runtime.txt` after it: the GitHub Action installs that lock,
+it is compiled with `dev.txt` as a constraint, and
+`scripts/verify_dependency_lock.py` fails while the two pin a distribution at
+different versions (#1032).
 
 ## Changing the CHANGELOG
 

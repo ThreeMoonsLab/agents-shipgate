@@ -131,6 +131,10 @@ LIST_CHANGE_MARKERS = (
     "may change its capability lists",
     "returned agent handle may change",
 )
+#: The census's change to an object's lists in a module the comparison does not
+#: read for that: which agents it reaches is not established, so beside the
+#: agents of its own file it bears on any agent whose row names that module.
+REACH_UNKNOWN_MARKER = "agents it reaches are not established"
 #: A recording of a reason with no kind (``Observations.gap`` keeps it so):
 #: joined with another recording's kinds it keeps the reason unclassified,
 #: so no kind can promote it (#1147 review).
@@ -183,4 +187,10 @@ def changes_a_list(reason: str) -> bool:
     """Whether a reason records that an agent's capability lists are changed after construction."""
 
     return any(marker in reason for marker in LIST_CHANGE_MARKERS)
+
+
+def reach_unknown(reason: str) -> bool:
+    """Whether a change names no agent it reaches (the census's)."""
+
+    return REACH_UNKNOWN_MARKER in reason
 

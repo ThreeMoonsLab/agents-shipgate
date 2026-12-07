@@ -21,13 +21,14 @@
 # would silently move the first one's closure;
 # scripts/verify_dependency_lock.py enforces that. The same holds for
 # constraints/release-publish.txt, which CI's `dependency-floors` job installs
-# beside this file and which also pins `packaging`, so refresh the three
+# beside this file, and for constraints/action-runtime.txt, which the GitHub
+# Action's source route does (#1032). All four pin `packaging`, so refresh them
 # together. constraints/harness.txt is compiled against this file and dev.txt
 # and installed beside them, so the same command recompiles it after them.
 #
 # Regenerate with:
 #
-#     python scripts/update_locks.py constraints/build-backend.txt constraints/dev.txt constraints/release-publish.txt constraints/harness.txt
+#     python scripts/update_locks.py constraints/build-backend.txt constraints/dev.txt constraints/release-publish.txt constraints/action-runtime.txt constraints/harness.txt
 #     python scripts/verify_dependency_lock.py
 #
 # (that runs `uv pip compile --universal --generate-hashes` and restores this

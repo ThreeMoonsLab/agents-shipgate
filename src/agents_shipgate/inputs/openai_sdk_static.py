@@ -1074,7 +1074,7 @@ def _extract_agent_bindings(
         # one it can prove is not an agent is nothing (#876 review).
         unattributed = False
         limited: set[str] = set()
-        for receiver, site in _capability_changes(tree, scopes=scopes):
+        for receiver, site in _capability_changes(tree, scopes=scopes, escapes=object_rule is not None):
             owner = values.owner(receiver, site)
             # One limit per agent, and one for the file: the first site names it.
             if owner is None or (owner is True and unattributed) or owner in limited:
@@ -1540,6 +1540,7 @@ def _capability_changes(
     capabilities: frozenset[str] = _CAPABILITY_KEYWORDS,
     *,
     scopes: ScopeIndex | None = None,
+    escapes: bool = False,
 ) -> list[tuple[ast.expr, ast.stmt | ast.Call]]:
     """``(receiver, site)`` wherever a module changes an object's capability list.
 
@@ -1548,6 +1549,10 @@ def _capability_changes(
     (``t = x.tools``, ``t = getattr(x, "tools")``) that is itself changed
     later in its scope. A plain read — ``len(request.tools)``,
     ``tools = request.tools`` that is only read — changes nothing (#876 review).
+
+    With ``escapes`` (``diff --application`` only, #1249 review), also where
+    the list escapes into something this reader does not model as reading it
+    (:func:`_capability_escapes`).
     """
 
     scopes = scopes or ScopeIndex(tree)
@@ -1605,7 +1610,207 @@ def _capability_changes(
                 changes.append((func.value.value, node))
             elif reflective(node, frozenset({"setattr", "delattr"})):
                 changes.append((node.args[0], node))
-    return changes
+    return changes + (_capability_escapes(tree, capabilities, scopes, bindings_at) if escapes else [])
+
+
+#: Methods that set or delete an attribute by name, called on the object
+#: (``x.__setattr__("tools", v)``) or through a class (``object.__setattr__(x, "tools", v)``).
+_BY_NAME_SETTERS = frozenset({"__setattr__", "__delattr__"})
+#: Calls the reader models when they name a capability attribute: ``getattr``
+#: reaches the list (followed like any other spelling of it), ``hasattr`` only
+#: asks, and ``setattr`` / ``delattr`` are changes :func:`_capability_changes` records.
+_NAMING_CALLS = frozenset({"getattr", "hasattr", "setattr", "delattr"})
+#: Mapping methods that hand out the value stored under their first argument.
+_ENTRY_METHODS = frozenset({"get", "pop", "setdefault"})
+
+
+def _namespace_of(node: ast.AST) -> ast.expr | None:
+    """The object whose attribute namespace ``node`` is (``x.__dict__``, ``vars(x)``); else None."""
+
+    if isinstance(node, ast.Attribute) and node.attr == "__dict__":
+        return node.value
+    if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "vars" and len(node.args) == 1:
+        return node.args[0]
+    return None
+
+
+def _capability_list(node: ast.AST, capabilities: frozenset[str]) -> ast.expr | None:
+    """The object whose capability list ``node`` reaches, however it is spelled; else None.
+
+    ``x.tools``, ``getattr(x, "tools")``, and an entry of ``x.__dict__`` or
+    ``vars(x)`` (a subscript, ``.get``, ``.pop``, ``.setdefault``) under any
+    key but a constant naming another attribute.
+    """
+
+    if isinstance(node, ast.Attribute) and node.attr in capabilities:
+        return node.value
+    if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "getattr":
+        named = len(node.args) >= 2 and isinstance(node.args[1], ast.Constant)
+        return node.args[0] if named and node.args[1].value in capabilities else None
+    if isinstance(node, ast.Subscript):
+        namespace, key = node.value, node.slice
+    elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in _ENTRY_METHODS:
+        namespace, key = node.func.value, node.args[0] if node.args else None
+    else:
+        return None
+    other = key is None or (isinstance(key, ast.Constant) and key.value not in capabilities)
+    return None if other else _namespace_of(namespace)
+
+
+def _capability_escapes(
+    tree: ast.Module,
+    capabilities: frozenset[str],
+    scopes: ScopeIndex,
+    bindings_at: Any,
+) -> list[tuple[ast.expr, ast.stmt | ast.Call]]:
+    """``(receiver, site)`` wherever a capability list escapes what the reader models (#1249 review).
+
+    One rule: the list (:func:`_capability_list`, every spelling of it) or the
+    object's attribute namespace (``x.__dict__``, ``vars(x)``) going anywhere
+    the reader does not recognise as only reading it — a call it is handed to
+    (``operator.delitem(x.tools, 0)``, ``list.remove(x.tools, t)``,
+    ``drop(x.tools)``), a method reached on it (``x.tools.__delitem__(0)``,
+    ``x.__dict__.update(...)``), a store through the namespace, a value it
+    becomes — and a capability attribute set by name (``__setattr__``) or named
+    as data to a call the reader does not model (``operator.attrgetter("tools")``).
+    What :func:`_capability_changes` already follows — a list method on
+    ``x.tools``, a handle ``t = x.tools`` — is left to it.
+    """
+
+    def call_reads(call: ast.Call, *_: object) -> bool:
+        return _string_method(call) or _leaves_arguments_alone(call, bindings_at)
+
+    # ``import svc.app.tools`` makes ``svc.app.tools`` a module, not a list.
+    modules = {
+        ".".join(alias.name.split(".")[: depth + 1])
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Import)
+        for alias in node.names
+        if alias.asname is None
+        for depth in range(alias.name.count(".") + 1)
+    }
+    found: list[tuple[ast.expr, ast.stmt | ast.Call]] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assign | ast.AugAssign | ast.AnnAssign | ast.Delete):
+            targets = node.targets if isinstance(node, ast.Assign | ast.Delete) else [node.target]
+            found.extend((receiver, node) for receiver in _namespace_targets(targets, capabilities)[:1])
+            continue
+        if isinstance(node, ast.Call):
+            receiver = _named_capability(node, capabilities, scopes.parents, call_reads)
+            if receiver is not None:
+                found.append((receiver, node))
+                continue
+        if isinstance(node, ast.Attribute) and dotted_name(node) in modules:
+            continue
+        receiver = _capability_list(node, capabilities)
+        if receiver is None:
+            receiver = _namespace_of(node)
+        if receiver is not None and _escapes(node, capabilities, scopes.parents, call_reads):
+            found.append((receiver, _statement_of(node, scopes.parents)))
+    return found
+
+
+def _named_capability(
+    call: ast.Call, capabilities: frozenset[str], parents: dict[ast.AST, ast.AST], call_reads: Any
+) -> ast.expr | None:
+    """What a call that names a capability attribute as data may change; else None.
+
+    ``x.__setattr__("tools", v)`` and ``object.__setattr__(x, "tools", v)``
+    change ``x``'s; any other call the reader does not model that is handed the
+    name (``operator.attrgetter("tools")(x)``) may reach the list of what it is
+    applied to, or of its receiver, or of a value this read cannot name.
+    """
+
+    func = call.func
+    if isinstance(func, ast.Attribute) and func.attr in _BY_NAME_SETTERS:
+        return _set_by_name(call, capabilities)
+    values = [*call.args, *(keyword.value for keyword in call.keywords)]
+    if not any(isinstance(value, ast.Constant) and value.value in capabilities for value in values):
+        return None
+    modelled = isinstance(func, ast.Name) and func.id in _NAMING_CALLS
+    if modelled or _capability_list(call, capabilities) is not None or call_reads(call):
+        return None
+    applied = parents.get(call)
+    if isinstance(applied, ast.Call) and applied.func is call and applied.args:
+        return applied.args[0]
+    return func.value if isinstance(func, ast.Attribute) else call
+
+
+def _set_by_name(call: ast.Call, capabilities: frozenset[str]) -> ast.expr | None:
+    """The object whose capability list ``x.__setattr__("tools", v)`` or ``object.__setattr__(x, "tools", v)`` sets."""
+
+    args = call.args
+
+    def names(index: int) -> bool:
+        return len(args) > index and isinstance(args[index], ast.Constant) and args[index].value in capabilities
+
+    if names(0):
+        return call.func.value if isinstance(call.func, ast.Attribute) else None
+    return args[0] if names(1) else None
+
+
+def _namespace_targets(targets: list[ast.expr], capabilities: frozenset[str]) -> list[ast.expr]:
+    """The objects whose capability list an assignment or ``del`` reaches through ``__dict__`` or ``vars``."""
+
+    found: list[ast.expr] = []
+    for target in targets:
+        for spelled in (target, target.value if isinstance(target, ast.Subscript) else None):
+            receiver = _capability_list(spelled, capabilities) if isinstance(spelled, ast.Subscript) else None
+            if receiver is not None:
+                found.append(receiver)
+                break
+    return found
+
+
+def _escapes(node: ast.expr, capabilities: frozenset[str], parents: dict[ast.AST, ast.AST], call_reads: Any) -> bool:
+    """Whether this load of a capability list or namespace goes anywhere the reader does not recognise as reading it.
+
+    A list method on ``x.tools`` and a handle ``t = x.tools`` or
+    ``t = getattr(x, "tools")`` are followed by :func:`_capability_changes`;
+    a namespace entry is a capability list of its own (:func:`_capability_list`).
+    """
+
+    if not isinstance(getattr(node, "ctx", ast.Load()), ast.Load):
+        return False
+    parent = parents.get(node)
+    reached = _capability_list(node, capabilities) is not None
+    attribute = isinstance(node, ast.Attribute)
+    getter = isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "getattr"
+    if reached and (attribute or getter) and isinstance(parent, ast.Assign | ast.AnnAssign) and parent.value is node:
+        return False
+    if (
+        reached
+        and attribute
+        and isinstance(parent, ast.Attribute)
+        and parent.attr in _LIST_MUTATORS
+        and isinstance(parents.get(parent), ast.Call)
+    ):
+        return False
+    if _capability_list(parent, capabilities) is not None and getattr(parent, "value", None) is node:
+        return False  # ``x.__dict__["tools"]``: the entry is the list, judged on its own
+    if isinstance(parent, ast.Call) and parent.func is node:
+        return False
+    return not _read_only_use(node, parents, call_reads)
+
+
+def _string_method(call: ast.Call) -> bool:
+    """A method of a string literal (``", ".join(x.tools)``): it only reads what it is handed."""
+
+    receiver = call.func.value if isinstance(call.func, ast.Attribute) else None
+    return isinstance(receiver, ast.JoinedStr) or (isinstance(receiver, ast.Constant) and isinstance(receiver.value, str))
+
+
+def _statement_of(node: ast.AST, parents: dict[ast.AST, ast.AST]) -> ast.stmt | ast.Call:
+    """The call that consumes ``node``, else the statement it is in.
+
+    Every expression of a parsed module is inside a statement, and
+    ``parents`` maps every node of it.
+    """
+
+    current = parents[node]
+    while not isinstance(current, ast.Call | ast.stmt):
+        current = parents[current]
+    return current
 
 
 #: Constructors whose result is never an agent.
@@ -1799,6 +2004,9 @@ class _AgentValues:
 
 #: Capability attributes of either supported framework's agents.
 _CENSUS_CAPABILITIES = frozenset({"tools", "handoffs", "mcp_servers", "sub_agents"})
+#: Attribute names whose use makes a module worth reading for capability changes:
+#: a list reached through ``__dict__`` or set by name counts too (#1249 review).
+_CENSUS_TOUCHES = _CENSUS_CAPABILITIES | _BY_NAME_SETTERS | {"__dict__"}
 
 
 @dataclass(frozen=True)
@@ -1845,6 +2053,25 @@ def _module_tail(path: str) -> str:
     return posix.parent.name if posix.name == "__init__.py" else posix.stem
 
 
+def _touches_capabilities(node: ast.AST) -> bool:
+    """Whether ``node`` may reach an object's capability list, so its module is read for changes.
+
+    ``x.tools``, ``x.__dict__``, ``x.__setattr__``, a capability named as data
+    (``operator.attrgetter("tools")``, #1249 review), and ``setattr`` /
+    ``delattr`` / ``getattr`` / ``vars``.
+    """
+
+    if isinstance(node, ast.Attribute):
+        return node.attr in _CENSUS_TOUCHES
+    if isinstance(node, ast.Constant):
+        return isinstance(node.value, str) and node.value in _CENSUS_CAPABILITIES
+    return (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id in {"setattr", "delattr", "getattr", "vars"}
+    )
+
+
 def census_module(
     tree: ast.Module,
     text: str,
@@ -1873,11 +2100,11 @@ def census_module(
     imports_scope = False
     touches_capabilities = False
     for node in ast.walk(tree):
+        touches_capabilities = touches_capabilities or _touches_capabilities(node)
         if isinstance(node, ast.Name):
             names.add(node.id)
         elif isinstance(node, ast.Attribute):
             names.add(node.attr)
-            touches_capabilities = touches_capabilities or node.attr in _CENSUS_CAPABILITIES
         elif isinstance(node, ast.ImportFrom):
             # Only an import from the scope can name the scope's classes: a
             # vendor module of the same stem is not ``app/core.py``.
@@ -1896,12 +2123,6 @@ def census_module(
                 if alias.name.split(".", 1)[0] in local_modules:
                     imports_scope = True
                     modules.add(alias.name.rsplit(".", 1)[-1])
-        elif (
-            isinstance(node, ast.Call)
-            and isinstance(node.func, ast.Name)
-            and node.func.id in {"setattr", "delattr", "getattr"}
-        ):
-            touches_capabilities = True
     identifiers_of = {
         "identifiers": frozenset(names),
         "imported": frozenset(imported),
@@ -1959,7 +2180,7 @@ def census_module(
         changes = sorted(
             {
                 (site.lineno, constructor(receiver, site))
-                for receiver, site in _capability_changes(tree, _CENSUS_CAPABILITIES, scopes=scopes)
+                for receiver, site in _capability_changes(tree, _CENSUS_CAPABILITIES, scopes=scopes, escapes=True)
                 if values.owner(receiver, site) is not None
             },
             key=lambda item: item[0],

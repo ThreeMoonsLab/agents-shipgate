@@ -160,10 +160,10 @@ class LockTarget:
     """A committed lock and the declarations it must satisfy.
 
     ``constraints`` names locks this one is installed after, in the same
-    environment. They are passed to the compiler as constraints, so a
-    distribution both pin resolves to the version already installed rather
-    than to whatever the index offers on the day; ``CO_INSTALLED`` then checks
-    that they still agree.
+    environment, or whose tested versions it ships (the Action's runtime). They
+    are passed to the compiler as constraints, so a distribution both pin
+    resolves to that version rather than to whatever the index offers on the
+    day; ``CO_INSTALLED`` then checks that they still agree.
     """
 
     lock: str
@@ -199,6 +199,12 @@ LOCK_TARGETS: tuple[LockTarget, ...] = (
         source="constraints/release-publish.in",
         purpose="the publication jobs' toolchain",
     ),
+    LockTarget(
+        lock="constraints/action-runtime.txt",
+        source="pyproject.toml",
+        purpose="the GitHub Action's engine runtime (#1032)",
+        constraints=("constraints/dev.txt",),
+    ),
     # After the two locks it is installed beside, so a full regeneration
     # compiles it against their fresh versions.
     LockTarget(
@@ -220,6 +226,12 @@ CO_INSTALLED: tuple[tuple[str, ...], ...] = (
     # and both pin `packaging` since the publication toolchain gained
     # pypi-attestations (#573).
     ("constraints/release-publish.txt", "constraints/build-backend.txt"),
+    # The Action's source route installs both into its own environment.
+    ("constraints/action-runtime.txt", "constraints/build-backend.txt"),
+    # Not installed together any more (the Action installs into an environment
+    # of its own), but held to the same versions: the Action must run what the
+    # suite ran.
+    ("constraints/dev.txt", "constraints/action-runtime.txt"),
     ("constraints/dev.txt", "constraints/build-backend.txt", "constraints/harness.txt"),
 )
 
