@@ -45,12 +45,13 @@ a per-row doubt. Nothing here imports or runs repository code.
 from __future__ import annotations
 
 import ast
+import heapq
 import json
 import re
 import sys
 import unicodedata
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from pathlib import PurePosixPath
 
@@ -1762,8 +1763,12 @@ MAX_TEXT_FILE_BYTES = 16 * 1024 * 1024
 _SPELLING = re.compile(r"([./\\:]?)([A-Za-z_]\w*(?:[./\\:][A-Za-z_]\w*)*)([./\\:]?)")
 #: The placeholders a ``str.format`` or ``%`` template's computed parts fill.
 _FORMAT_FIELD = re.compile(r"\{[^{}]*\}")
-_PERCENT_FIELD = re.compile(r"%(?:\([^)]*\))?[-#0 +]*(?:\*|\d+)?(?:\.(?:\*|\d+))?[a-zA-Z]")
-_URL = re.compile(r"[A-Za-z][\w+.\-]*://\S*")
+_PERCENT_FIELD = re.compile(r"%(?:\([^()]*\))?[-#0 +]*(?:\*|[1-9]\d*)?(?:\.(?:\*|\d+))?[a-zA-Z]")
+#: A URL. Tried only where a run of its scheme's characters starts: tried at
+#: each of them, a long run that is no URL (committed hex, a token) costs the
+#: square of its length.
+_URL = re.compile(r"(?<![\w+.\-])[\w+.\-]+://\S*")
+_WORD = re.compile(r"\w+")
 #: Lines of a notebook cell that IPython runs as a magic or a shell command.
 _MAGIC = re.compile(r"^\s*[%!]")
 #: Cell magics whose cell is still Python.
@@ -1931,9 +1936,9 @@ def _module_level(tree: ast.Module) -> list[ast.stmt]:
     """Every statement that runs at module scope: inside ``if``, ``try``, ``with`` and loops too."""
 
     found: list[ast.stmt] = []
-    pending: list[ast.stmt] = list(tree.body)
-    while pending:
-        node = pending.pop(0)
+    pending: deque[ast.stmt] = deque(tree.body)
+    while pending:  # Ends: each step replaces a statement by those inside it.
+        node = pending.popleft()
         found.append(node)
         if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
             continue
@@ -1961,17 +1966,69 @@ def _target_names(target: ast.expr) -> set[str]:
     return {root} if root is not None else set()
 
 
-def _holds(value: ast.expr, names: set[str]) -> bool:
-    """Whether ``value`` holds one of ``names`` itself, not only what calling it returns."""
+def _held_names(value: ast.expr) -> frozenset[str]:
+    """The names ``value`` holds the value of, not only what calling it returns."""
 
-    parents = {id(child): parent for parent in ast.walk(value) for child in ast.iter_child_nodes(parent)}
-    for node in ast.walk(value):
-        if not (isinstance(node, ast.Name) and node.id in names and isinstance(node.ctx, ast.Load)):
-            continue
-        parent = parents.get(id(node))
-        if not (isinstance(parent, ast.Call) and parent.func is node):
-            return True
-    return False
+    called = {id(node.func) for node in ast.walk(value) if isinstance(node, ast.Call)}
+    return frozenset(
+        node.id
+        for node in ast.walk(value)
+        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load) and id(node) not in called
+    )
+
+
+@dataclass
+class _Exports:
+    """What a module's module-level statements bind: its imports, and each assignment's
+    ``(names its value holds, names it binds)``. All the carrier search reads of a module, so
+    its syntax tree, most of its memory, is not kept."""
+
+    imports: list[ast.Import | ast.ImportFrom] = field(default_factory=list)
+    assigned: list[tuple[frozenset[str], frozenset[str]]] = field(default_factory=list)
+
+
+def _exports(tree: ast.Module) -> _Exports:
+    exports = _Exports()
+    for node in _module_level(tree):
+        if isinstance(node, ast.Import | ast.ImportFrom):
+            exports.imports.append(node)
+        elif isinstance(node, ast.Assign | ast.AnnAssign | ast.AugAssign) and node.value is not None:
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            held = _held_names(node.value)
+            bound = frozenset().union(*(_target_names(target) for target in targets))
+            if held and bound:
+                exports.assigned.append((held, bound))
+    return exports
+
+
+class _Words:
+    """Words to find in a text, each whole.
+
+    Looked up a word of the text at a time: one pattern of them all would try
+    each of them at every character, and a repository can hold thousands.
+    """
+
+    def __init__(self, words: set[str]) -> None:
+        self.plain = frozenset(word for word in words if _WORD.fullmatch(word))
+        # A directory's name that no import spells (``my-app``).
+        odd = sorted((re.escape(word) for word in words - self.plain if word), key=len, reverse=True)
+        self.odd = re.compile(r"(?<!\w)(?:" + "|".join(odd) + r")(?!\w)") if odd else None
+
+    def finditer(self, text: str) -> Iterator[re.Match[str]]:
+        plain = (word for word in _WORD.finditer(text) if word.group() in self.plain)
+        return plain if self.odd is None else heapq.merge(plain, self.odd.finditer(text), key=re.Match.start)
+
+    def search(self, text: str) -> re.Match[str] | None:
+        return next(self.finditer(text), None)
+
+
+def _normalized(text: str) -> str:
+    """``text`` as Python reads names (NFKC), a thousand characters at a time: the cost of one
+    run of combining marks is the square of its length, and no name is that long."""
+
+    if text.isascii():
+        return text
+    return "".join(unicodedata.normalize("NFKC", part) for part in re.findall(r"\s+|\S{1,1000}", text))
 
 
 class _CallerSearch:
@@ -2014,27 +2071,72 @@ class _CallerSearch:
     def __init__(self, index: EvidenceIndex, builders: list[tuple[str, str]]) -> None:
         self.index = index
         self.paths = set(index.paths)
-        self.by_suffix = _Modules(index.paths).by_suffix
         #: The repository's top-level names: an import that starts with one
         #: is the repository's own, never a package installed under a prefix.
         self.top_names = {PurePosixPath(path).parts[0].removesuffix(".py") for path in index.paths}
+        #: The most components a module's path has. A name with more can match
+        #: one only by its last ``depth``, so no more of it is compared
+        #: (:meth:`ending`): a long one costs its length, not its square.
+        self.depth = max((path.count("/") + 1 for path in index.paths), default=1)
         #: ``module path -> names it binds to a builder``.
         self.names: dict[str, set[str]] = {}
         #: ``module path -> {name: (stem, relative)}``: names it binds, at
         #: module level, to a module that reaches a builder.
         self.module_refs: dict[str, dict[str, tuple[str, bool]]] = {}
+        #: Of the modules in either: each by every end of its path; every run of
+        #: directories above one; and every directory above one, from the root.
+        #: So a name is looked up, not compared with each of them.
+        self.by_suffix: dict[str, list[str]] = {}
+        self.runs: set[str] = set()
+        self.ancestors: set[str] = set()
+        #: What the two say that is asked often, until either grows.
+        self._held: frozenset[str] | None = None
+        self._all_names: frozenset[str] | None = None
+        self._words: dict[bool, _Words] = {}
         for path, name in builders:
-            self.names.setdefault(path, set()).add(name)
-        self.trees: dict[str, ast.Module] = {}
+            self._hold(path, self.names.get(path, set()) | {name}, {})
+        self._exports: dict[str, _Exports] = {}
         self.incomplete: str | None = None
         #: Settled with the carriers: every attribute that may lead to a
         #: builder, and ``module name -> builder names``.
         self._reaching: set[str] = set()
         self._tails: dict[str, set[str]] = {}
 
+    def _hold(self, path: str, names: set[str], refs: dict[str, tuple[str, bool]]) -> bool:
+        """Record what ``path`` binds to a builder, and to a module that reaches one; whether it is news."""
+
+        if names == self.names.get(path, set()) and refs == self.module_refs.get(path, {}):
+            return False
+        if path not in self.names and path not in self.module_refs:
+            parts = path.split("/")
+            above = parts[:-1]
+            for start in range(len(parts)):
+                self.by_suffix.setdefault("/".join(parts[start:]), []).append(path)
+                self.runs.update("/".join(above[start:end]) for end in range(start + 1, len(above) + 1))
+                self.ancestors.add("/".join(above[: start + 1]))
+        if names:
+            self.names[path] = names
+        if refs:
+            self.module_refs[path] = refs
+        self._held = self._all_names = None
+        self._words.clear()
+        return True
+
     # -- resolution ---------------------------------------------------------
+    def ending(self, stem: str) -> str:
+        """``stem``, or the first component and the last ``depth`` of one longer than any module's path."""
+
+        parts = stem.split("/")
+        return stem if len(parts) <= self.depth + 1 else "/".join([parts[0], *parts[-self.depth :]])
+
+    def _named(self, stem: str) -> list[str]:
+        """The modules that bind a builder, or a module on the way to one, whose path ends in ``stem``."""
+
+        return [*sorted(self.by_suffix.get(f"{stem}.py", [])), *sorted(self.by_suffix.get(f"{stem}/__init__.py", []))]
+
     def targets(self, stem: str, relative: bool, *, tail: int = 1) -> list[str]:
-        """The repository modules an import of ``stem`` may load: exactly when relative, else by path suffix.
+        """The modules that bind a builder, or a module on the way to one, that an import of ``stem``
+        may load: exactly when relative, else by path suffix.
 
         An absolute import matches a module whose path ends in it (``svc.builders``
         is ``src/svc/builders.py``), and one whose whole path ends it, for a
@@ -2049,11 +2151,11 @@ class _CallerSearch:
         if relative:
             spelled = [f"{stem}.py", f"{stem}/__init__.py"] if stem else ["__init__.py"]
             return [path for path in spelled if path in self.paths]
-        found = [*self.by_suffix.get(f"{stem}.py", []), *self.by_suffix.get(f"{stem}/__init__.py", [])]
+        found = self._named(stem)
         for kept in self._remapped(stem, tail):
             # Matched by suffix too: ``mypkg.builders`` is ``src/builders.py``
             # when ``package_dir={"mypkg": "src"}`` installs it.
-            found.extend([*self.by_suffix.get(f"{kept}.py", []), *self.by_suffix.get(f"{kept}/__init__.py", [])])
+            found.extend(self._named(kept))
         return list(dict.fromkeys(found))
 
     def _remapped(self, stem: str, tail: int = 1) -> list[str]:
@@ -2063,7 +2165,7 @@ class _CallerSearch:
         with one of the repository's own top-level names is never remapped.
         """
 
-        parts = stem.split("/")
+        parts = self.ending(stem).split("/")
         if parts[0] in self.top_names:
             return []
         return ["/".join(parts[start:]) for start in range(1, len(parts) - tail + 1)]
@@ -2089,17 +2191,16 @@ class _CallerSearch:
 
         if self.carried(stem, relative, tail=tail) or self.refs(stem, relative, tail=tail):
             return True
-        holders = [*self.names, *self.module_refs]
         if relative:
-            return any(path.startswith(stem + "/") for path in holders) if stem else bool(holders)
-        if any(f"/{stem}/" in f"/{path}" for path in holders):
+            return stem in self.ancestors if stem else bool(self.names or self.module_refs)
+        if stem in self.runs:
             return True
         # A package installed under another prefix: ``mypkg.app.svc`` above
         # ``app/svc/builders.py``. A directory matched on one component is a
         # coincidence of names (``from agents import Agent`` and the
         # repository's ``app/Agent/``), so a package above a builder's module
         # remaps only on two; one that binds a builder itself matched above.
-        return any(f"/{kept}/" in f"/{path}" for kept in self._remapped(stem, max(tail, 2)) for path in holders)
+        return any(kept in self.runs for kept in self._remapped(stem, max(tail, 2)))
 
     def import_binding(self, alias: ast.alias) -> tuple[str | None, str, bool]:
         """The name ``import a.b.c [as m]`` binds to a module that reaches a builder, that module's stem,
@@ -2134,7 +2235,7 @@ class _CallerSearch:
         parts = stem.split("/")
         if len(parts) < 2 or parts[0] in self.top_names:
             return False
-        return any(f"/{parts[-1]}/" in f"/{path}" for path in [*self.names, *self.module_refs])
+        return parts[-1] in self.runs
 
     def from_stem(self, path: str, node: ast.ImportFrom) -> tuple[str, bool]:
         """The module ``from … import`` at ``path`` names: ``(stem, relative)``."""
@@ -2160,22 +2261,33 @@ class _CallerSearch:
         return self.reaches(text.split(":", 1)[0].replace(".", "/"), False) or self.spelled_module(text) is not None
 
     @property
-    def all_names(self) -> set[str]:
-        found: set[str] = set()
-        for names in self.names.values():
-            found |= names
-        return found
+    def all_names(self) -> frozenset[str]:
+        """Every name any module binds to a builder."""
 
-    def words(self, *, dynamic: bool) -> re.Pattern[str]:
+        if self._all_names is None:
+            self._all_names = frozenset().union(*self.names.values())
+        return self._all_names
+
+    @property
+    def held(self) -> frozenset[str]:
+        """Every name any module binds to a builder, or to a module that reaches one."""
+
+        if self._held is None:
+            self._held = self.all_names.union(*self.module_refs.values())
+        return self._held
+
+    def words(self, *, dynamic: bool) -> _Words:
         """What a file must spell to reach a builder: its names, its modules' and, for a caller, run-time lookup."""
 
+        if dynamic in self._words:
+            return self._words[dynamic]
         words = set(_DYNAMIC_WORDS) if dynamic else set()
         for path, names in self.names.items():
             words |= names | _segments(path)
         for path, refs in self.module_refs.items():
             words |= set(refs) | _segments(path)
-        ordered = sorted((re.escape(word) for word in words if word), key=len, reverse=True)
-        return re.compile(r"(?<!\w)(?:" + "|".join(ordered) + r")(?!\w)")
+        self._words[dynamic] = _Words(words)
+        return self._words[dynamic]
 
     def reaching_words(self) -> set[str]:
         """Every attribute that may lead to a builder: its names, a namespace, a module on the way to one."""
@@ -2208,6 +2320,8 @@ class _CallerSearch:
         text = _URL.sub(lambda found: " " * len(found.group(0)), text)
         for match in _SPELLING.finditer(text):
             leading, body, trailing = match.groups()
+            if not piece and body.isidentifier():
+                continue  # A lone word.
             if not paths and ("/" in body or "\\" in body):
                 continue
             comps = re.split(r"[./\\:]", re.sub(r"\.py[cw]?(?=:|$)", "", body))
@@ -2228,29 +2342,31 @@ class _CallerSearch:
 
         if comps[0] in self.all_names:
             return True
-        for path in [*self.names, *self.module_refs]:
-            parts = [part for part in PurePosixPath(path).with_suffix("").parts if part != "__init__"]
-            holds = self.names.get(path, set()) | set(self.module_refs.get(path, {}))
-            for cut in range(1, min(len(comps), len(parts)) + 1):
-                if parts[-cut:] == comps[:cut] and (cut == len(comps) or comps[cut] in holds):
+        for cut in range(1, min(len(comps), self.depth) + 1):
+            for path in self._named("/".join(comps[:cut])):
+                if cut == len(comps) or comps[cut] in self.names.get(path, ()) or comps[cut] in self.module_refs.get(path, ()):
                     return True
         return False
 
     def _spelling_reaches(self, comps: list[str], *, open_end: bool) -> bool:
-        stem = ""
-        for k, comp in enumerate(comps):
-            stem = _join(stem, comp)
-            if k + 1 < len(comps):
-                holds = self.carried(stem, False) | set(self.refs(stem, False))
-                if comps[k + 1] in holds:
-                    return True  # ``svc.builders.build``, ``svc.builders:build``, ``x.builders.build``.
-                continue
-            # The module alone is a module of the repository's only when a
-            # remapped spelling keeps two components (not ``x.builders``).
-            if k >= 1 and (self.carried(stem, False, tail=2) or self.refs(stem, False, tail=2)):
-                return True  # The module itself: ``svc.builders``, ``mypkg.svc.builders``.
-            return open_end and self.reaches(stem, False, tail=2)  # ``svc.``, and a computed rest.
-        return False
+        def stem(end: int) -> str:
+            """The module the first ``end`` components spell, as :meth:`ending` shortens it."""
+
+            return "/".join(comps[:end] if end <= self.depth + 1 else [comps[0], *comps[end - self.depth : end]])
+
+        for end in range(1, len(comps)):
+            # A module, and after it a name it binds: ``svc.builders.build``,
+            # ``svc.builders:build``, ``x.builders.build``.
+            if comps[end] in self.held and (
+                comps[end] in self.carried(stem(end), False) or comps[end] in self.refs(stem(end), False)
+            ):
+                return True
+        whole = stem(len(comps))
+        # The module alone is a module of the repository's only when a
+        # remapped spelling keeps two components (not ``x.builders``).
+        if len(comps) >= 2 and (self.carried(whole, False, tail=2) or self.refs(whole, False, tail=2)):
+            return True  # The module itself: ``svc.builders``, ``mypkg.svc.builders``.
+        return open_end and self.reaches(whole, False, tail=2)  # ``svc.``, and a computed rest.
 
     def module_tails(self) -> dict[str, set[str]]:
         """``module name -> builder names``: ``x.builders.build`` names one, whatever ``x`` is."""
@@ -2261,19 +2377,31 @@ class _CallerSearch:
         return tails
 
     # -- the search -----------------------------------------------------------
-    def _candidate(self, path: str, pattern: re.Pattern[str]) -> bool:
+    def _candidate(self, path: str, pattern: _Words) -> bool:
         text = self.index.texts[path]
         # An identifier is read normalized (NFKC): non-ASCII text is always read.
         return not text.isascii() or pattern.search(text) is not None or _STAR_IMPORT.search(text) is not None
 
     def _tree(self, path: str) -> ast.Module | None:
-        if path not in self.trees:
-            try:
-                self.trees[path] = parse_python(self.index.texts[path], filename=path)
-            except (SyntaxError, ValueError, RecursionError):
-                self.incomplete = f"{path} could not be parsed"
+        """``path``'s syntax tree, not kept: one is a hundred times its file's size."""
+
+        try:
+            return parse_python(self.index.texts[path], filename=path)
+        except (SyntaxError, ValueError, RecursionError):
+            self.incomplete = f"{path} could not be parsed"
+            return None
+
+    def _exported(self, path: str) -> _Exports | None:
+        if path not in self._exports:
+            tree = self._tree(path)
+            if tree is None:
                 return None
-        return self.trees[path]
+            try:
+                self._exports[path] = _exports(tree)
+            except RecursionError:
+                self.incomplete = f"{path} is nested too deeply to search"
+                return None
+        return self._exports[path]
 
     def _settle_carriers(self) -> None:
         """Every module that re-exports a builder, or a module on the way to one, through any chain."""
@@ -2284,39 +2412,28 @@ class _CallerSearch:
             for path in sorted(self.paths):
                 if not self._candidate(path, pattern):
                     continue
-                tree = self._tree(path)
-                if tree is None:
+                exports = self._exported(path)
+                if exports is None:
                     return
-                try:
-                    names, refs = self._module_bindings(path, tree)
-                except RecursionError:
-                    self.incomplete = f"{path} is nested too deeply to search"
-                    return
-                if names != self.names.get(path, set()) or refs != self.module_refs.get(path, {}):
-                    grown = True
-                if names:
-                    self.names[path] = names
-                if refs:
-                    self.module_refs[path] = refs
+                grown = self._hold(path, *self._module_bindings(path, exports)) or grown
             if not grown:
                 return
         self.incomplete = f"re-exports of the builder pass through more than {MAX_CARRIER_ROUNDS} rounds"
 
-    def _module_bindings(self, path: str, tree: ast.Module) -> tuple[set[str], dict[str, tuple[str, bool]]]:
+    def _module_bindings(self, path: str, exports: _Exports) -> tuple[set[str], dict[str, tuple[str, bool]]]:
         """The names ``path`` binds at module level to a builder, and to a module that reaches one."""
 
         names = set(self.names.get(path, set()))
         refs = dict(self.module_refs.get(path, {}))
-        statements = _module_level(tree)
-        for node in statements:
+        for node in exports.imports:
             if isinstance(node, ast.ImportFrom):
                 self._imported_from(path, node, names, refs)
-            elif isinstance(node, ast.Import):
-                for alias in node.names:
-                    bound, stem, settled = self.import_binding(alias)
-                    if bound is not None and settled:
-                        refs[bound] = (stem, False)
-        self._aliased(statements, names)
+                continue
+            for alias in node.names:
+                bound, stem, settled = self.import_binding(alias)
+                if bound is not None and settled:
+                    refs[bound] = (stem, False)
+        self._aliased(exports.assigned, names)
         return names, refs
 
     def _imported_from(
@@ -2340,22 +2457,21 @@ class _CallerSearch:
                 refs[bound] = (_join(stem, alias.name), relative)
 
     @staticmethod
-    def _aliased(statements: list[ast.stmt], names: set[str]) -> None:
+    def _aliased(assigned: list[tuple[frozenset[str], frozenset[str]]], names: set[str]) -> None:
         """Add to ``names`` every module name an assignment gives one of them (``make = build``)."""
 
-        grown = True
-        while grown:
-            grown = False
-            for node in statements:
-                if not (isinstance(node, ast.Assign | ast.AnnAssign | ast.AugAssign) and node.value is not None):
-                    continue
-                if not _holds(node.value, names):
-                    continue
-                for target in node.targets if isinstance(node, ast.Assign) else [node.target]:
-                    added = _target_names(target) - names
-                    if added:
-                        names |= added
-                        grown = True
+        givers: dict[str, list[int]] = {}
+        for number, (held, _bound) in enumerate(assigned if names else []):
+            for name in held:
+                givers.setdefault(name, []).append(number)
+        pending = list(names)
+        followed: set[int] = set()
+        while pending:  # Ends: each name is pended once, and each assignment followed once.
+            for number in givers.get(pending.pop(), []):
+                if number not in followed:
+                    followed.add(number)
+                    pending.extend(assigned[number][1] - names)
+                    names |= assigned[number][1]
 
     def outside(self, scope: str) -> tuple[list[Interference], str | None]:
         """Each file the comparison of ``scope`` does not read that may call a builder, at its first
@@ -2392,7 +2508,7 @@ class _CallerSearch:
                 found.append(Interference("caller", path, place[0], place[1]))
         return found, next((other.skipped[path] for path in sorted(other.skipped)), None)
 
-    def _python_places(self, scope: str, pattern: re.Pattern[str]) -> tuple[list[Interference], str | None]:
+    def _python_places(self, scope: str, pattern: _Words) -> tuple[list[Interference], str | None]:
         """Each Python file the comparison of ``scope`` does not read that may call a builder, at its first such place."""
 
         found: list[Interference] = []
@@ -2410,10 +2526,10 @@ class _CallerSearch:
                 found.append(Interference("caller", path, place[0], place[1]))
         return found, None
 
-    def _scan(self, path: str, tree: ast.Module, pattern: re.Pattern[str]) -> _CallerScan:
+    def _scan(self, path: str, tree: ast.Module, pattern: _Words) -> _CallerScan:
         return _CallerScan(self, path, tree, pattern=pattern, reaching=self._reaching, tails=self._tails)
 
-    def _text_place(self, path: str, text: str, pattern: re.Pattern[str]) -> tuple[int, str] | None:
+    def _text_place(self, path: str, text: str, pattern: _Words) -> tuple[int, str] | None:
         """Where a config file names a builder's module, or a notebook's code may call a builder (#1148)."""
 
         if not path.lower().endswith(".ipynb"):
@@ -2437,7 +2553,7 @@ class _CallerSearch:
         (``!pip install openai-agents``).
         """
 
-        text = unicodedata.normalize("NFKC", text)
+        text = _normalized(text)
         for word in self.words(dynamic=False).finditer(text):
             joined = text[word.start() - 1 : word.start()] == "-" or text[word.end() : word.end() + 1] == "-"
             if not (shell and joined):
@@ -2445,7 +2561,7 @@ class _CallerSearch:
         star = _STAR_IMPORT.search(text)
         return None if star is None else star.group(0)
 
-    def _notebook_place(self, path: str, notebook: _Notebook, pattern: re.Pattern[str]) -> tuple[int, str] | None:
+    def _notebook_place(self, path: str, notebook: _Notebook, pattern: _Words) -> tuple[int, str] | None:
         """Where a notebook's code cells may call a builder, read as one module.
 
         What IPython runs that is not Python (a magic or shell line, a cell
@@ -2481,21 +2597,23 @@ class _CallerSearch:
         return 1, f"{place[1]} (code cell {cell}, line {line})"
 
 
-def _pieces(node: ast.Constant, parent: ast.AST | None) -> list[tuple[str, bool]]:
+def _pieces(node: ast.Constant, parent: ast.AST | None, messages: dict[int, bool]) -> list[tuple[str, bool]]:
     """A string, and each piece of a name built at run time from it: ``(text, is a piece)``.
 
     A piece is an f-string's text, an operand of ``+`` or ``%``, or the text
     between a ``.format`` or ``%`` template's placeholders. A string with
-    spaces in its text is a message, not a name (``f"backend.{key} is required"``).
+    spaces in its text is a message, not a name (``f"backend.{key} is required"``):
+    ``messages`` holds that of each f-string, once asked.
     """
 
     text = node.value
     if isinstance(parent, ast.JoinedStr):
-        prose = any(
-            isinstance(value, ast.Constant) and isinstance(value.value, str) and re.search(r"\s", value.value)
-            for value in parent.values
-        )
-        return [(text, not prose)]
+        if id(parent) not in messages:
+            messages[id(parent)] = any(
+                isinstance(value, ast.Constant) and isinstance(value.value, str) and re.search(r"\s", value.value)
+                for value in parent.values
+            )
+        return [(text, not messages[id(parent)])]
     if isinstance(parent, ast.Attribute) and parent.attr == "format" and parent.value is node:
         fields = _FORMAT_FIELD
     elif isinstance(parent, ast.BinOp) and isinstance(parent.op, ast.Mod) and parent.left is node:
@@ -2516,7 +2634,7 @@ class _CallerScan:
         path: str,
         tree: ast.Module,
         *,
-        pattern: re.Pattern[str],
+        pattern: _Words,
         reaching: set[str],
         tails: dict[str, set[str]],
     ) -> None:
@@ -2544,6 +2662,10 @@ class _CallerScan:
         self.sys_modules: set[str] = set()
         self.builtins_names: set[str] = {"__builtins__"}
         self.places: list[tuple[int, str]] = []
+        #: Asked of many nodes, and answered once: whether an f-string is a
+        #: message, and whether a name is only read for other attributes.
+        self.messages: dict[int, bool] = {}
+        self.plain: dict[str, bool] | None = None
 
     def first(self) -> tuple[int, str] | None:
         self._bind()
@@ -2634,7 +2756,7 @@ class _CallerScan:
             spelled = next(
                 (
                     found
-                    for text, piece in _pieces(node, parent)
+                    for text, piece in _pieces(node, parent, self.messages)
                     if (found := self.search.spelled_module(text, piece=piece)) is not None
                 ),
                 None,
@@ -2722,7 +2844,7 @@ class _CallerScan:
         settled = name.id not in self.unsettled
         current: ast.expr = name
         spelled = [name.id]
-        while True:
+        while True:  # Ends: each step climbs to the node's one parent.
             parent = self.parents.get(id(current))
             if not (isinstance(parent, ast.Attribute) and parent.value is current):
                 if settled or self._looked_up_on(parent, current, stem, relative):
@@ -2746,6 +2868,8 @@ class _CallerScan:
         if attr in held:
             return (*held[attr], True)
         joined = _join(stem, attr)
+        if not relative:
+            joined = self.search.ending(joined)
         if self.search.reaches(joined, relative):
             return joined, relative, True
         if not relative and self.search.above(joined):
@@ -2820,16 +2944,19 @@ class _CallerScan:
         if not (isinstance(parent, ast.Assign | ast.AnnAssign) and parent.value is node):
             return False
         targets = parent.targets if isinstance(parent, ast.Assign) else [parent.target]
-        if not all(isinstance(target, ast.Name) for target in targets):
-            return False
-        bound = {target.id for target in targets if isinstance(target, ast.Name)}
-        for use in ast.walk(self.tree):
-            if not (isinstance(use, ast.Name) and use.id in bound and isinstance(use.ctx, ast.Load)):
-                continue
-            holder = self.parents.get(id(use))
-            if not (isinstance(holder, ast.Attribute) and holder.value is use and self._plain_attributes(holder)):
-                return False
-        return True
+        return all(isinstance(target, ast.Name) and self._plain_name(target.id) for target in targets)
+
+    def _plain_name(self, name: str) -> bool:
+        """Every use of ``name`` in the file only reads attributes that reach no builder."""
+
+        if self.plain is None:
+            self.plain = {}
+            for use in ast.walk(self.tree):
+                if isinstance(use, ast.Name) and isinstance(use.ctx, ast.Load):
+                    holder = self.parents.get(id(use))
+                    read = isinstance(holder, ast.Attribute) and holder.value is use and self._plain_attributes(holder)
+                    self.plain[use.id] = read and self.plain.get(use.id, True)
+        return self.plain.get(name, True)
 
     def _plain_attributes(self, attribute: ast.Attribute) -> bool:
         """Every attribute of the chain that starts at ``attribute`` reaches no builder."""

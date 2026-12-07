@@ -24,11 +24,15 @@ unobservable, so:
 
 from __future__ import annotations
 
+import gc
 import json
+import time
+import weakref
 
 import pytest
 from test_application_diff import commit, run
 from test_application_diff import repo as repo
+from test_application_evidence import _steps
 from typer.testing import CliRunner
 
 from agents_shipgate.cli import application_evidence
@@ -877,6 +881,139 @@ def test_a_script_uv_runs_is_a_python_script(repo):
 )
 def test_a_shebang_that_runs_python(first, python):
     assert application_evidence._python_script(f"{first}\nrun --script\n".encode()) is python
+
+
+def _searchable(python: dict[str, str], texts: dict[str, str] | None = None):
+    """An index of ``python`` beside the issue's builder, and of the config and notebook files ``texts``."""
+
+    files = {"svc/__init__.py": "", "svc/builders.py": SDK_BUILDERS, **python}
+    index = build_index(
+        [(path, path, len(content)) for path, content in files.items()],
+        lambda pending: {path: files[path] for path, _, _ in pending},
+        is_test=lambda path: False,
+        read_heads=lambda pending: {},
+    )
+    assert index.incomplete is None
+    index.text_files = [(path, path, len(content)) for path, content in (texts or {}).items()]
+    index.read_texts = lambda pending: {path: (texts or {})[path] for path, _, _ in pending}
+    return index
+
+
+#: Code that made a loop of the caller search cost the square of what it read,
+#: or more: ``n -> (Python files, config and notebook files)``.
+GROWING = {
+    "aliases_last_to_first": lambda n: (
+        {"lib.py": "from svc.builders import build as x0\n" + "".join(f"x{i + 1} = x{i}\n" for i in reversed(range(n)))}, {}
+    ),
+    "a_long_dotted_string": lambda n: ({"main.py": "svc = '" + "a." * n + "b'\n"}, {}),
+    "a_long_dotted_string_of_the_builder_s_name": lambda n: ({"main.py": "x = '" + "a.build." * n + "b'\n"}, {}),
+    "a_long_dotted_word_in_a_config_file": lambda n: ({}, {"c.yaml": "a." * n + "b\n"}),
+    "a_long_dotted_import": lambda n: ({"main.py": "import " + "a." * n + "svc\n"}, {}),
+    "a_long_attribute_chain": lambda n: ({"main.py": "import mypkg.svc as s\n\nx = s" + ".svc" * n + "\n"}, {}),
+    "an_f_string_of_many_parts": lambda n: ({"main.py": "svc = 1\nx = f'" + "a{svc}" * n + "'\n"}, {}),
+    "many_modules_loaded_by_a_computed_name": lambda n: (
+        {"main.py": "import importlib\n" + "".join(f"m{i} = importlib.import_module(str({i}))\nm{i}.setup()\n" for i in range(n))}, {}
+    ),
+    "many_modules_on_the_way": lambda n: (
+        {f"app/m{i}.py": f"import svc.builders\nimport app.m{(i + 1) % n}\nimport other.thing\n" for i in range(n)}, {}
+    ),
+    "many_magic_lines": lambda n: ({}, {"n.ipynb": _notebook("!echo hi there\n" * n)}),
+}
+
+
+@pytest.mark.parametrize("case", sorted(GROWING))
+def test_the_search_costs_what_it_reads_once(case):
+    def steps(n: int) -> int:
+        index = _searchable(*GROWING[case](n))
+        with _steps(5_000_000) as ran:
+            _found, incomplete = index.outside_callers([("svc/builders.py", "build")], "svc")
+            assert incomplete is None
+            return ran()
+
+    assert steps(160) < 2.4 * steps(80)
+
+
+@pytest.mark.parametrize(
+    ("pattern", "run"),
+    [
+        # Committed data: a hex dump, a token. Not a URL, but made of a scheme's characters.
+        ("_URL", "deadbeef" * 5_000),
+        ("_URL", "aB3-_x9Z" * 5_000),
+        ("_PERCENT_FIELD", "%" + "0" * 40_000),
+        ("_PERCENT_FIELD", "%(" * 20_000),
+    ],
+)
+def test_a_long_run_costs_a_pattern_its_length(pattern, run):
+    # A millisecond; each took seconds, and a megabyte of it most of an hour.
+    started = time.process_time()
+    assert getattr(application_evidence, pattern).search(run) is None
+    assert time.process_time() - started < 1
+
+
+def test_a_run_of_combining_marks_costs_its_length():
+    run = "e" + "\u0301\u0316" * 60_000
+    started = time.process_time()
+    application_evidence._normalized(run)
+    assert time.process_time() - started < 1
+    # Each name is still read as Python reads it.
+    assert application_evidence._normalized("\uff53vc.builders caf\u0065\u0301") == "svc.builders caf\u00e9"
+
+
+def test_a_url_is_set_aside_and_what_follows_it_is_read():
+    search = application_evidence._CallerSearch(_searchable({}), [("svc/builders.py", "build")])
+    assert search.spelled_module("see https://svc.builders/build, git+ssh://svc.builders:build") is None
+    assert search.spelled_module("see https://example.com then svc.builders:build") is not None
+
+
+def test_the_search_keeps_no_syntax_tree(monkeypatch):
+    # One tree is a hundred times its file's size, and every file that spells
+    # a word on the way to a builder is parsed.
+    index = _searchable({f"app/m{n}.py": f"import svc.builders\n\nx{n} = svc\n" for n in range(30)})
+    alive: list[int] = []
+    trees: list[weakref.ref] = []
+    parse = application_evidence.parse_python
+
+    def parsed(*args, **kwargs):
+        tree = parse(*args, **kwargs)
+        trees.append(weakref.ref(tree))
+        gc.collect()
+        alive.append(sum(ref() is not None for ref in trees))
+        return tree
+
+    monkeypatch.setattr(application_evidence, "parse_python", parsed)
+    found, incomplete = index.outside_callers([("svc/builders.py", "build")], "svc")
+    assert len(found) == 30 and incomplete is None
+    assert len(trees) >= 60 and max(alive) <= 2
+
+
+#: #1250 review round 5: ordinary code an alias search that repeats until
+#: nothing is new never finished on, in files that spell the builder.
+ENDLESS = {
+    "a_module_bound_to_its_own_attribute": "import svc\n\nsvc = svc.builders\n",
+    "two_names_in_a_cycle": "import svc.builders as a\n\nb = a\na = b.builders\n",
+    "a_loop_over_its_own_attribute": "from svc import builders\n\ndef up(builders):\n    while builders:\n        builders = builders.parent\n",
+    "a_name_reassigned_from_itself": "from svc.builders import build\n\nbuild = build or build\nmake = build\nbuild = make\n",
+}
+
+
+@pytest.mark.parametrize("case", sorted(ENDLESS))
+def test_the_search_ends_on_names_bound_to_themselves(case):
+    index = _searchable({"main.py": ENDLESS[case]})
+    with _steps(200_000):
+        found, incomplete = index.outside_callers([("svc/builders.py", "build")], "svc")
+    assert [item.path for item in found] == ["main.py"] and incomplete is None
+
+
+@pytest.mark.parametrize(("bound", "value"), [("MAX_FILES", 1), ("MAX_BYTES", 10), ("MAX_FILE_BYTES", 10)])
+@pytest.mark.parametrize("args", [(), ("--scope", ".")])
+def test_an_index_past_its_bounds_leaves_the_census_open(repo, monkeypatch, bound, value, args):
+    monkeypatch.setattr(application_evidence, bound, value)
+    base = commit(repo, _base("sdk"))
+    head = commit(repo, {"svc/default_agent.py": AFTER})
+    result = run(repo, base, head, *args)
+    assert result["comparison_status"] == "partial"
+    reasons = [caveat["reason"] for caveat in _removed(result)["caveats"]]
+    assert any("constructor caller census is not established" in reason and "the search did not finish" in reason for reason in reasons)
 
 
 def test_a_re_export_chain_past_the_round_bound_leaves_the_census_open(repo):
