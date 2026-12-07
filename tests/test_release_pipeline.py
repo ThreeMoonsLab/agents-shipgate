@@ -2902,7 +2902,13 @@ def _checked_audit(step: dict[str, Any], install: str) -> str | None:
     assert "--subject" in argv[:-1], (where, argv)
     subject = argv[argv.index("--subject") + 1]
     assert subject in AUDIT_SUBJECTS, (where, subject)
-    assert argv == _expected_audit_argv(subject, install), (where, argv)
+    expected = _expected_audit_argv(subject, install)
+    assert argv == expected, (where, argv)
+    # The quoting too, which `shlex` discards: a single-quoted or escaped
+    # `${RUNNER_TEMP}` parses to the same arguments, but bash leaves it
+    # unexpanded and writes the evidence under the workspace, where the upload
+    # step does not look.
+    assert lines[0].split() == [*expected[:-1], f'"{expected[-1]}"'], (where, lines[0])
     extra = sorted(set(step) - {"name", "run"})
     assert not extra, f"audit step {where!r} may hold only `name` and `run`, not {extra}"
     return subject
@@ -2930,8 +2936,9 @@ def _audit_steps(workflow: str, job: str) -> dict[str, dict[str, Any]]:
 
 #: Edits to an audit step the check refuses. Most would let a failed audit
 #: pass. A redirect would only hide its output, dropping `--check-installed`
-#: would stop comparing the pins with what ran, and an `env:` or
-#: `working-directory:` could move the evidence away from the upload.
+#: would stop comparing the pins with what ran, and an `env:`, a
+#: `working-directory:` or an `--out` whose `${RUNNER_TEMP}` bash does not
+#: expand could move the evidence away from the upload.
 _FAIL_OPEN_AUDITS: tuple[tuple[str, Any], ...] = (
     ("or-true", lambda step: {**step, "run": step["run"] + " || true"}),
     ("tee", lambda step: {**step, "run": step["run"] + " | tee audit.log"}),
@@ -2947,6 +2954,14 @@ _FAIL_OPEN_AUDITS: tuple[tuple[str, Any], ...] = (
     ("if", lambda step: {**step, "if": "github.event_name == 'push'"}),
     ("env", lambda step: {**step, "env": {"RUNNER_TEMP": "/tmp/not-uploaded"}}),
     ("working-directory", lambda step: {**step, "working-directory": "docs"}),
+    ("single-quoted-out", lambda step: {**step, "run": step["run"].replace('"', "'")}),
+    (
+        "escaped-out",
+        lambda step: {
+            **step,
+            "run": step["run"].replace('"${RUNNER_TEMP}', "\\${RUNNER_TEMP}").removesuffix('"'),
+        },
+    ),
 )
 
 
