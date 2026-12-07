@@ -26,6 +26,9 @@ and stays as read.
 from __future__ import annotations
 
 import ast
+import contextlib
+import sys
+from pathlib import Path
 
 import pytest
 from test_application_diff import commit, run
@@ -40,6 +43,7 @@ from test_application_read_same import (
 )
 from typer.testing import CliRunner
 
+from agents_shipgate.cli import application_evidence
 from agents_shipgate.cli.application_caveats import CALLER, reason_class
 from agents_shipgate.cli.application_evidence import (
     MAX_FILE_BYTES,
@@ -1087,6 +1091,20 @@ _UNRESOLVED = {
         "from svc import app, other\n\n\ndef patch(mod, name, value):\n    setattr(mod, name, value)\n\n\n"
         "patch(other, 'x', app.support_agent)\n"
     ),
+    # A name is tied to a module only when all it is bound to is that one
+    # module: here the search read one of two, and missed svc/other.py.
+    "attribute-of-a-module": "import hub\n\nfrom svc import app\n\nm = hub.sub\nm.x = app.support_agent\n",
+    "two-imports": (
+        "if FLAG:\n    from svc import other as m\nelse:\n    from svc import app as m\n\n"
+        "from svc import app\n\nm.x = app.support_agent\n"
+    ),
+    "lookup-then-rebound": (
+        "import importlib\n\nfrom svc import app, other\n\nm = importlib.import_module('svc.app')\nm = other\n"
+        "m.x = app.support_agent\n"
+    ),
+    "alias-of-a-rebound-name": (
+        "from svc import app, other\n\nhandle = app\nhandle = [other][0]\nm = handle\nm.x = app.support_agent\n"
+    ),
 }
 
 
@@ -1098,6 +1116,8 @@ def test_a_write_through_a_receiver_the_search_cannot_resolve_sets_nothing_aside
         "svc/__init__.py": "", "svc/other.py": _OTHER_AGENT_X, "third.py": _UNRESOLVED[form],
         "main.py": "from svc.other import x\n\nx.tools.clear()\n",
     }
+    if "hub" in _UNRESOLVED[form]:
+        files["hub.py"] = "from svc import other as sub\n"
     base = commit(repo, {**files, "svc/app.py": _readme(BASE_TOOLS)})
     head = commit(repo, {**files, "svc/app.py": _readme()})
 
@@ -1118,12 +1138,13 @@ def test_a_receiver_is_resolved_to_modules_or_taken_for_any_module():
         "d.py": "from svc import other\n\n\ndef f(mod):\n    mod.r = 1\n\n\nf(other)\n",
         "e.py": "class C:\n    def go(self):\n        self.s = 1\n        self.inner.t = 1\n\n\nthing = Thing()\nthing.u = 1\n",
         "f.py": "def load(settings, name):\n    setattr(settings, name, 1)\n",
+        "g.py": "from svc import other\n\n\ndef go(self):\n    self = other\n    self.v = 1\n",
     })
     assert index.external_bindings["svc/other.py"] == {"x"}
     # A list item, getattr, a parameter and what `self.inner` holds may be any
-    # module; `self` itself and a plain object are not. A computed name on
-    # such a receiver may be any name.
-    assert index.external_bindings["*"] == {"p", "q", "r", "t", None}
+    # module; `self` itself and a plain object are not, unless `self` is
+    # assigned a module. A computed name on such a receiver may be any name.
+    assert index.external_bindings["*"] == {"p", "q", "r", "t", "v", None}
     # A module built with types.ModuleType is a module, not a plain value; a
     # sys.modules entry stored replaces every name of that module.
     proxy = _index({
@@ -1329,3 +1350,143 @@ def test_a_caller_reason_is_never_answered_or_dropped():
     assert _stops(side) == {}
     _settle_answered(side, list(side.coverage_gaps), [], {("app.py", "a")}, set())
     assert [gap["reason"] for gap in side.coverage_gaps] == [joined, derived]
+
+
+# -- the search ends, in work and memory that follow the repository ----------
+
+
+class _OverBudget(BaseException):
+    """The step budget is spent; no ``except Exception`` in the code under test hides it."""
+
+
+@contextlib.contextmanager
+def _steps(limit: int):
+    """Count the lines and jumps the evidence search runs and stop it past ``limit``: a bound on work, never on time.
+
+    ``sys.monitoring``, not ``sys.settrace``: coverage keeps its own trace function.
+    """
+
+    monitoring, ran = sys.monitoring, 0
+    tool, events = monitoring.PROFILER_ID, (monitoring.events.LINE, monitoring.events.JUMP)
+
+    def step(code, *_):
+        nonlocal ran
+        if code.co_filename != application_evidence.__file__:
+            return monitoring.DISABLE
+        ran += 1
+        if ran > limit:
+            raise _OverBudget(f"the evidence search ran more than {limit} steps")
+        return None
+
+    monitoring.use_tool_id(tool, "evidence-search-steps")
+    try:
+        for event in events:
+            monitoring.register_callback(tool, event, step)
+        monitoring.set_events(tool, events[0] | events[1])
+        yield lambda: ran
+    finally:
+        monitoring.set_events(tool, monitoring.events.NO_EVENTS)
+        for event in events:
+            monitoring.register_callback(tool, event, None)
+        monitoring.free_tool_id(tool)
+
+
+#: Ordinary Python that gives a name bound to a module a value read from that
+#: name. Each made the search for module aliases run without end: the name
+#: gained a longer dotted module every round (`tqdm.tqdm`, `tqdm.tqdm.tqdm`, …).
+_SELF_ASSIGNED = {
+    "class-of-its-module": ("import tqdm\n\ntqdm = tqdm.tqdm\n", "tqdm"),
+    "standard-library": ("import datetime\n\ndatetime = datetime.datetime\n", "datetime"),
+    "two-targets": ("import StringIO\n\nStringIO = BytesIO = StringIO.StringIO\n", "StringIO"),
+    "two-name-cycle": ("import lib\n\na = lib.x\nb = a\na = b.y\n", "a"),
+    "cycle-of-single-bindings": ("a = b.x\nb = a.y\n", "a"),
+    "climbing-loop": ("import node\n\n\ndef root(node):\n    while node:\n        node = node.parent\n", "node"),
+    "module-the-repository-holds": ("import pkg\n\npkg = pkg.pkg\n", "pkg"),
+}
+
+
+@pytest.mark.parametrize("form", list(_SELF_ASSIGNED))
+def test_a_name_assigned_from_itself_ends_the_search_and_may_be_any_module(form):
+    source, name = _SELF_ASSIGNED[form]
+    with _steps(5_000):
+        index = _index({
+            "pkg/__init__.py": "", "pkg/pkg.py": "x = 1\n", "util.py": source + f"\n{name}.mark = 1\n",
+        })
+
+    assert index.incomplete is None
+    assert index.external_bindings == {"*": {"mark"}}
+
+
+@pytest.mark.parametrize("form", list(_SELF_ASSIGNED))
+def test_a_name_assigned_from_itself_elsewhere_leaves_the_readme_answer_as_it_is(repo, form):
+    base = commit(repo, {"app.py": _readme(BASE_TOOLS), "lib/util.py": _SELF_ASSIGNED[form][0]})
+    head = commit(repo, {"app.py": _readme()})
+
+    with _steps(50_000):
+        result = run(repo, base, head)
+
+    [row] = result["rows"]
+    assert (row["tool"], row["change"], row["caveats"]) == ("issue_refund", "added", [])
+    assert result["comparison_status"] == "compared" and len(result["assumptions"]) == 1
+
+
+def test_a_vendored_six_ends_the_search_and_its_import_hooks_keep_the_doubt(repo):
+    six = pytest.importorskip("six")
+    base = commit(repo, {"app.py": _readme(BASE_TOOLS), "lib/six.py": Path(six.__file__).read_text(encoding="utf-8")})
+    head = commit(repo, {"app.py": _readme()})
+
+    with _steps(2_000_000):
+        result = run(repo, base, head)
+
+    [row] = result["rows"]
+    assert row["change"] == "not_established"
+    assert any("sys.meta_path.append" in reason for reason in _reasons(row))
+
+
+def _steps_to_index(texts: dict[str, str]) -> int:
+    with _steps(5_000_000) as ran:
+        assert _index(texts).incomplete is None
+        return ran()
+
+
+def test_following_module_aliases_costs_a_step_a_name_in_any_order():
+    # `a9 = a8` … `a1 = a0`, `a0 = other`: last name first, so a search that
+    # repeats until nothing is new would need a round for every name.
+    def chain(length: int) -> dict[str, str]:
+        names = "".join(f"a{n} = a{n - 1}\n" for n in range(length - 1, 0, -1))
+        writes = "".join(f"a{n}.mark = 1\n" for n in range(length))
+        return {"other.py": "", "util.py": f"import other\n\n{names}a0 = other\n{writes}"}
+
+    assert _index(chain(50)).external_bindings == {"other.py": {"mark"}}
+    assert _steps_to_index(chain(200)) < 2.2 * _steps_to_index(chain(100))
+
+
+def test_the_search_costs_a_step_a_module_however_many_the_repository_holds():
+    def repository(files: int) -> dict[str, str]:
+        return {
+            f"svc/p{n}/mod{n}.py": "from vendor.thing import a, b\nfrom . import c\nimport vendor.other as m\n\nm.part.x = 1\n"
+            for n in range(files)
+        }
+
+    assert _steps_to_index(repository(200)) < 2.2 * _steps_to_index(repository(100))
+
+
+def test_no_scan_keeps_its_syntax_tree_or_its_own_copy_of_what_the_repository_holds(monkeypatch):
+    # 5,000 tiny files reached 2.7 GB: every module's scan kept its own set of
+    # every path. Whatever a scan holds that is as large as the repository is
+    # one object, shared by all of them; and no scan keeps its syntax tree.
+    scans = []
+    run_scan = application_evidence._ModuleScan.run
+    monkeypatch.setattr(application_evidence._ModuleScan, "run", lambda scan: (scans.append(scan), run_scan(scan)))
+    files = {f"svc/p{n}/mod{n}.py": "x = 1\n" for n in range(40)}
+
+    _index(files)
+
+    def size(value: object) -> int:
+        parts = [value, *vars(value).values()] if type(value).__module__ == application_evidence.__name__ else [value]
+        return max((len(part) for part in parts if isinstance(part, dict | list | set | frozenset)), default=0)
+
+    assert len(scans) == len(files) and not any(scan.tree.body for scan in scans)
+    large = {name for scan in scans for name, value in vars(scan).items() if size(value) >= len(files)}
+    assert large, "a scan reads the repository's modules through something it holds"
+    assert {name: len({id(getattr(scan, name)) for scan in scans}) for name in large} == dict.fromkeys(large, 1)

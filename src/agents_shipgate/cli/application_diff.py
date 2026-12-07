@@ -540,7 +540,7 @@ class _HeadStream:
 
     def feed(self, data: bytes) -> None:
         at = 0
-        while at < len(data) and not self.failed:
+        while at < len(data) and not self.failed:  # Ends: either read takes at least one byte.
             at = self._read_header(data, at) if self._left < 0 else self._read_blob(data, at)
 
     def _read_header(self, data: bytes, at: int) -> int:
@@ -2232,7 +2232,7 @@ def _agent_names(root: Path, source: str, location: str | None, name: str) -> tu
     # `global` name; #1250 review).
     aliases = _module_aliases(tree)
     grown = True
-    while grown:
+    while grown:  # Ends: a round that continues adds one of the file's assigned names.
         grown = False
         for value, target in aliases:
             if value in names and target not in names:
@@ -2269,6 +2269,7 @@ def _module_scope_nodes(tree: ast.Module, kinds: Any) -> Iterable[tuple[Any, set
         if not isinstance(node, kinds):
             continue
         scope = parents.get(id(node))
+        # Ends: each step climbs to the node's one parent.
         while scope is not None and not isinstance(scope, ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda | ast.ClassDef):
             scope = parents.get(id(scope))
         if isinstance(scope, ast.ClassDef | ast.Lambda):
@@ -2363,6 +2364,7 @@ def _bindings_by_scope(tree: ast.Module) -> Iterable[tuple[ast.AST, ast.AST | No
         if not isinstance(node, _BINDING_NODES):
             continue
         scope = parents.get(id(node))
+        # Ends: each step climbs to the node's one parent.
         while scope is not None and not isinstance(scope, ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda | ast.ClassDef):
             scope = parents.get(id(scope))
         if not isinstance(scope, ast.ClassDef):
@@ -2379,7 +2381,7 @@ def _settle(bindings: dict[str, list[tuple[str | None, int, int]]], names: set[s
     """Those of ``names`` every binding of which in ``bindings`` is the construction at ``line`` or an alias of another."""
 
     settled = {name for name in names if name in bindings}
-    while unsettled := {
+    while unsettled := {  # Ends: a round that continues removes a name.
         name for name in settled
         if not all(alias in settled if alias else first <= line <= last for alias, first, last in bindings[name])
     }:
