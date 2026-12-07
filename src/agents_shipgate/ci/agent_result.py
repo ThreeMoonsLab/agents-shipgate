@@ -21,7 +21,7 @@ from agents_shipgate.schemas.agent_result_v1 import (
     AgentResultViolatedRule,
 )
 from agents_shipgate.schemas.report import Finding, ReadinessReport, ReleaseDecisionItem
-from agents_shipgate.schemas.verifier import VerifierArtifact
+from agents_shipgate.schemas.verifier import UNAVAILABLE_BASE_STATUSES, VerifierArtifact
 
 AGENT_RESULT_SCHEMA_VERSION = "agent_result_v3"
 AgentResultFile = AgentResultAffectedFile
@@ -347,7 +347,7 @@ def _diagnostics(verifier: VerifierArtifact) -> list[AgentResultDiagnostic]:
                 message=f"Head scan failed with exit code {verifier.head_exit_code}.",
             )
         )
-    if verifier.base_status in {"ref_missing", "archive_failed"}:
+    if verifier.base_status in UNAVAILABLE_BASE_STATUSES:
         diagnostics.append(
             AgentResultDiagnostic(
                 level="warning",

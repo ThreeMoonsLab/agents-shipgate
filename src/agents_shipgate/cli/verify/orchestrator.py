@@ -84,7 +84,13 @@ from agents_shipgate.core.current_control import (
     publish_current_control,
     workspace_identity_from_plan,
 )
-from agents_shipgate.core.errors import AgentsShipgateError, ConfigError, InputParseError
+from agents_shipgate.core.errors import (
+    AgentsShipgateError,
+    ConfigError,
+    InputParseError,
+    format_error_message,
+    format_exception_text,
+)
 from agents_shipgate.core.evaluation_clock import use_evaluation_date
 from agents_shipgate.core.findings.constants import SEVERITY_ORDER
 from agents_shipgate.core.human_authorization import (
@@ -197,6 +203,7 @@ from agents_shipgate.schemas.verification_identity import (
     content_id,
 )
 from agents_shipgate.schemas.verifier import (
+    UNAVAILABLE_BASE_STATUSES,
     MergeVerdict,
     VerifierArtifact,
     VerifierBaseStatus,
@@ -303,19 +310,34 @@ MAX_WORKTREE_CHANGED_FILE_BYTES = 64 * 1024 * 1024
 #: Base states in which a comparison was asked for and could not be produced.
 #: Deliberately excludes ``missing_manifest`` (first adoption: the base was
 #: read and has no gate) and the two states that never asked at all.
-_BASE_COMPARISON_FAILURES = frozenset({"ref_missing", "archive_failed", "scan_failed"})
+_BASE_COMPARISON_FAILURES = UNAVAILABLE_BASE_STATUSES | {"scan_failed"}
 
 
-def _base_unresolved_route() -> tuple[VerifierDiffStatus, str, CodingAgentFetchBaseAction]:
+@dataclasses.dataclass(frozen=True)
+class _BaseUnresolvedStop:
+    """What the no-base stop publishes, built once by :func:`_base_unresolved_route`."""
+
+    base_status: VerifierBaseStatus
+    diff_status: VerifierDiffStatus
+    headline: str
+    action: CodingAgentFetchBaseAction
+
+
+def _base_unresolved_route() -> _BaseUnresolvedStop:
     """The stop for a base that was asked for and does not exist (#1023).
 
     Without ``--base`` and without ``--no-base``, a run whose detection found
     nothing used to read no committed change, publish that empty change set as
     ``complete`` and grant merge: a pull request deleting the Shipgate workflow
     on a ``develop`` repository was ``mergeable``. It is refused instead, with
-    the two flags that resolve it. The published vocabulary already has the
-    state (``ref_missing``, ``refs_missing``); ``base_unresolved`` names which
-    one this is, as other diff headlines name their reason.
+    the two flags that resolve it.
+
+    Since verifier 0.22 the stop is typed: ``base_status: base_unresolved``
+    tells it apart from a named ref (a ``--base``, or the head) that is not
+    available, which stays ``ref_missing`` (#1071). The diff input is still
+    ``refs_missing``, and ``detail`` keeps beginning with the
+    ``base_unresolved`` token for one cycle, for consumers written against
+    0.21; nothing in this engine reads that token.
     """
 
     headline = (
@@ -348,7 +370,30 @@ def _base_unresolved_route() -> tuple[VerifierDiffStatus, str, CodingAgentFetchB
         ),
         why=headline,
     )
-    return status, headline, action
+    return _BaseUnresolvedStop(
+        base_status="base_unresolved",
+        diff_status=status,
+        headline=headline,
+        action=action,
+    )
+
+
+def _unavailable_base_action(
+    base_status: str, base_ref: str | None
+) -> CodingAgentFetchBaseAction:
+    """The ``fetch_base`` action for a base asked for and not available.
+
+    The typed no-base stop names its own repair, a base or an explicit opt-out,
+    read from ``base_status`` alone and never from ``detail`` (#1071).
+    """
+
+    if base_status == "base_unresolved":
+        return _base_unresolved_route().action
+    return CodingAgentFetchBaseAction(
+        kind="fetch_base",
+        expects=base_ref or "the requested base and head refs",
+        why="Make the requested diff refs available locally, then rerun verify.",
+    )
 
 
 @dataclasses.dataclass(frozen=True)
@@ -741,14 +786,17 @@ def run_verify(
             auto_base=auto_base,
         )
         if removal.state == "unresolved":
-            status, headline, action = _base_unresolved_route()
+            unresolved = _base_unresolved_route()
             return publish_unscanned(
                 base_ref=None,
-                base_status="ref_missing",
-                diff_status=status,
-                headline=headline,
-                action=action,
-                notes=[*removal.notes, status.detail or headline],
+                base_status=unresolved.base_status,
+                diff_status=unresolved.diff_status,
+                headline=unresolved.headline,
+                action=unresolved.action,
+                notes=[
+                    *removal.notes,
+                    unresolved.diff_status.detail or unresolved.headline,
+                ],
             )
         if removal.state == "unknown":
             assert removal.failure is not None
@@ -779,17 +827,17 @@ def run_verify(
             return publish_unscanned(
                 base_ref=removal.base,
                 base_status="skipped" if removal.base is not None else "not_requested",
-                diff_status=VerifierDiffStatus(
-                    completeness="unavailable",
-                    reason="not_attempted",
-                    detail=(
-                        "verify stopped at the removed manifest; the rest of the "
-                        "change was not read."
-                    ),
-                    remediation=(
-                        "A human decides whether Shipgate may be removed. To "
-                        "verify the change instead, restore the manifest and rerun."
-                    ),
+                diff_status=_diff_status_artifact(
+                    DiffContext(
+                        completeness="unavailable",
+                        # Typed since verifier 0.22 (#1071); 0.21 published
+                        # ``not_attempted`` and only this sentence said why.
+                        reason="manifest_removed",
+                        detail=(
+                            "verify stopped at the removed manifest; the rest "
+                            "of the change was not read."
+                        ),
+                    )
                 ),
                 headline=headline,
                 action=HumanControlAction(kind="stop", why=headline),
@@ -1034,14 +1082,14 @@ def run_verify(
             # Nothing to compare against is not an empty comparison: the
             # committed change was never read, so no diff can be published as
             # complete and no merge granted on it (#1023).
-            status, headline, action = _base_unresolved_route()
+            unresolved = _base_unresolved_route()
             return publish_unscanned(
                 base_ref=None,
-                base_status="ref_missing",
-                diff_status=status,
-                headline=headline,
-                action=action,
-                notes=[*base_notes, status.detail or headline],
+                base_status=unresolved.base_status,
+                diff_status=unresolved.diff_status,
+                headline=unresolved.headline,
+                action=unresolved.action,
+                notes=[*base_notes, unresolved.diff_status.detail or unresolved.headline],
             )
 
     base_exists = False
@@ -1779,7 +1827,9 @@ def run_verify(
                 capability_lock_diff = review_artifacts.diff
                 capability_attestation_inputs = review_artifacts.attestation
             except Exception as exc:  # noqa: BLE001 - review artifacts never gate.
-                base_notes.append(f"Capability review artifacts unavailable: {exc}")
+                base_notes.append(
+                    format_error_message(exc, label="Capability review artifacts unavailable")
+                )
     except ConfigError as exc:
         scan_error = exc
         head_exit_code = 2
@@ -4684,15 +4734,10 @@ def _derive_verifier_control(
             allowed_next_commands=commands,
         )
 
-    if execution == "failed" and base_status in {"ref_missing", "archive_failed"}:
-        expects = base_ref or "the requested base and head refs"
+    if execution == "failed" and base_status in UNAVAILABLE_BASE_STATUSES:
         return derive_agent_control(
             reason=reason,
-            next_action=CodingAgentFetchBaseAction(
-                kind="fetch_base",
-                expects=expects,
-                why="Make the requested diff refs available locally, then rerun verify.",
-            ),
+            next_action=_unavailable_base_action(base_status, base_ref),
             verify_required=True,
         )
 
@@ -4987,16 +5032,16 @@ def _build_verifier(
         report,
         manifest_introduced=manifest_introduced,
     )
-    # ``ref_missing``/``archive_failed`` are unknown-base states: the run
-    # already carries its own recovery action, and a repair task derived from a
-    # comparison that never happened would be guesswork. ``missing_manifest``
-    # is not in that class — the base was read successfully and simply has no
-    # gate yet — so a first adoption gets a real fix_task instead of nothing to
-    # act on.
-    safe_recovery = first_next_action_override is not None or base_status in {
-        "ref_missing",
-        "archive_failed",
-    }
+    # ``ref_missing``/``base_unresolved``/``archive_failed`` are unknown-base
+    # states: the run already carries its own recovery action, and a repair
+    # task derived from a comparison that never happened would be guesswork.
+    # ``missing_manifest`` is not in that class — the base was read
+    # successfully and simply has no gate yet — so a first adoption gets a real
+    # fix_task instead of nothing to act on.
+    safe_recovery = (
+        first_next_action_override is not None
+        or base_status in UNAVAILABLE_BASE_STATUSES
+    )
     # Hoisted so the fix task and the withholding note below are answered from
     # one set of values. Recomputing either beside the second caller would be a
     # second implementation of the route's own preconditions, and the failure
@@ -6501,7 +6546,9 @@ def _write_capability_delta_attestation(
         except Exception as exc:  # noqa: BLE001 - review artifacts never gate.
             label = "" if version == 1 else f" (v{version})"
             verifier.base_notes.append(
-                f"Capability delta attestation{label} unavailable: {exc}"
+                format_error_message(
+                    exc, label=f"Capability delta attestation{label} unavailable"
+                )
             )
             continue
         verifier.artifacts[artifact_key] = _display_path(path.resolve(), git_root, resolve=False)
@@ -6829,7 +6876,7 @@ def _stable_archive_error(
 ) -> str:
     """Remove random temporary-root spellings from public verifier evidence."""
 
-    detail = str(exc) or type(exc).__name__
+    detail = format_exception_text(exc, validation_label="Invalid input") or type(exc).__name__
     spellings = {str(archive_root), str(archive_root.absolute())}
     try:
         spellings.add(str(archive_root.resolve()))
@@ -7517,8 +7564,7 @@ def run_preview(
     diff_text = ""
     notes: list[str] = []
     diff_input: DiffContext | None = None
-    base_failure_status: VerifierDiffStatus | None = None
-    base_failure_action: CodingAgentFetchBaseAction | None = None
+    base_unresolved: _BaseUnresolvedStop | None = None
     compared_base = _host_comparison.base_commit if _host_comparison is not None else None
     compared_head = head or "HEAD"
     if _host_comparison is not None and compared_base is not None:
@@ -7549,13 +7595,13 @@ def run_preview(
                         "pass --base to override or --no-base to disable."
                     )
                 elif not detection.resolved:
-                    base_failure_status, headline, base_failure_action = _base_unresolved_route()
+                    base_unresolved = _base_unresolved_route()
                     diff_input = DiffContext(
                         completeness="unavailable",
-                        reason=base_failure_status.reason,
-                        detail=base_failure_status.detail or "",
+                        reason=base_unresolved.diff_status.reason,
+                        detail=base_unresolved.diff_status.detail or "",
                     )
-                    notes.append(headline)
+                    notes.append(base_unresolved.headline)
     comparison_base = compared_base or base
     if comparison_base:
         try:
@@ -7720,13 +7766,17 @@ def run_preview(
         next_action = _host_review.next_action
         headline = _host_only_comparison_headline(host_comparison)
     elif diff_input is not None:
-        next_action = base_failure_action or _diff_failure_action(
-            diff_input,
-            expects=(
-                f"{base}...{head or 'HEAD'}"
-                if base
-                else (head or "the requested base and head refs")
-            ),
+        next_action = (
+            base_unresolved.action
+            if base_unresolved is not None
+            else _diff_failure_action(
+                diff_input,
+                expects=(
+                    f"{base}...{head or 'HEAD'}"
+                    if base
+                    else (head or "the requested base and head refs")
+                ),
+            )
         )
         read = (
             "could only partly read"
@@ -7933,9 +7983,15 @@ def run_preview(
         head_ref=head or "HEAD",
         changed_files=changed_files,
         diff_text_available=bool(diff_text),
-        diff_status=base_failure_status or _diff_status_artifact(diff_input),
+        diff_status=(
+            base_unresolved.diff_status
+            if base_unresolved is not None
+            else _diff_status_artifact(diff_input)
+        ),
         trigger=_embedded_trigger(trigger),
-        base_status="not_requested",
+        base_status=(
+            base_unresolved.base_status if base_unresolved is not None else "not_requested"
+        ),
         base_notes=notes,
         execution="not_run",
         head_status="not_run",

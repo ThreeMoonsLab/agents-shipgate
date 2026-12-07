@@ -400,7 +400,7 @@ agents-shipgate self-check --json
 agents-shipgate fixture list --json
 ```
 
-When agent mode is active, a failure a command handles itself adds one JSON line to stderr, carrying a structured `next_action` (single string, back-compat) and `next_actions` (ranked list) wherever the CLI knows a recovery. `check`, `scan`, `init`, `doctor`, `detect`, `diff`, `audit --host`, `explain`, `explain-finding` and `apply-patches` do this; `verify` reports many of its failures in the `verifier.json` it prints instead, so route on that object's `control`. Not every error path emits the line yet ([#1040](https://github.com/ThreeMoonsLab/agents-shipgate/issues/1040)): Click/Typer usage errors — an unknown option, or an option value the parser rejects, such as a `diff --base` ref that is not available locally — and the failures of several supporting commands (`agent handoff`, `trigger`, `capability` and `baseline` among them) print prose only. When no JSON line appears, act on the prose message and the exit code; do not invent a `next_action`. Agent mode auto-enables inside a known coding-agent harness (Claude Code exports `CLAUDECODE=1`, Cursor `CURSOR_TRACE_ID`); set `AGENTS_SHIPGATE_AGENT_MODE=1` to force it on elsewhere, or `=0` to force it off:
+When agent mode is active, every error exit the CLI handles — exit `2`, `3`, `4` or `5` — adds exactly one JSON line to stderr, carrying the `error` kind, a structured `next_action` (single string, back-compat) and `next_actions` (ranked list). That includes usage errors — an unknown option, or an option value the parser rejects, such as a `diff --base` ref that is not available locally — and the supporting commands (`agent handoff`, `trigger`, `capability`, `baseline`, `org`, `feedback`, `skill`, `fixture`, `install-hooks`, `mcp audit` and the rest). `check`, `scan`, `init`, `doctor`, `detect`, `diff`, `audit --host`, `explain`, `explain-finding` and `apply-patches` name the recovery they know; where a command knows none, the line's one action is `kind: "review"` — read the prose message printed with it, correct the input or option it names, and re-run. Three commands answer on stdout instead. `verify` reports most of its failures in the `verifier.json` it prints and adds no line, so route on that object's `control`; a failure before it can write `verifier.json` — a usage error, a missing workspace, a workspace outside a git checkout, an unwritable `--out` — adds the line as any other command does. `verification reproduce` prints `valid: false` with the mismatch, and `self-check` reports that it is not ready; neither adds a line. Result and policy exits — `0`, `6` and `20` — add no line, because the result carries its own evidence, and neither does an uncaught internal error (a traceback and exit `1`), which is a bug to report. Agents Shipgate 1.3.0 and earlier print prose only on some of these paths; when no JSON line appears, act on the prose message and the exit code, and do not invent a `next_action`. Agent mode auto-enables inside a known coding-agent harness (Claude Code exports `CLAUDECODE=1`, Cursor `CURSOR_TRACE_ID`); set `AGENTS_SHIPGATE_AGENT_MODE=1` to force it on elsewhere, or `=0` to force it off:
 
 ```bash
 $ AGENTS_SHIPGATE_AGENT_MODE=1 agents-shipgate scan -c missing.yaml
@@ -835,7 +835,7 @@ For the short, current statement of "which fields to read", see [`docs/agent-con
 | Report schema (v0.6 frozen reference) | [`docs/report-schema.v0.6.json`](docs/report-schema.v0.6.json) | `0.6` |
 | Packet schema (Release Evidence Packet, latest) | [`docs/packet-schema.v0.18.json`](docs/packet-schema.v0.18.json) | `0.18` |
 | Agent result schema (current) | [`docs/agent-result-schema.v3.json`](docs/agent-result-schema.v3.json) | `agent_result_v3` |
-| Verifier schema (current) | [`docs/verifier-schema.v0.21.json`](docs/verifier-schema.v0.21.json) | `0.21` |
+| Verifier schema (current) | [`docs/verifier-schema.v0.22.json`](docs/verifier-schema.v0.22.json) | `0.22` |
 | Agent handoff schema (current) | [`docs/agent-handoff-schema.v9.json`](docs/agent-handoff-schema.v9.json) | `shipgate.agent_handoff/v9` |
 | Preflight schema (current) | [`docs/preflight-schema.v0.6.json`](docs/preflight-schema.v0.6.json) | `0.6` |
 | Host-grants inventory schema | [`docs/host-grants-inventory-schema.v0.7.json`](docs/host-grants-inventory-schema.v0.7.json) | `0.7` |
@@ -912,11 +912,15 @@ Exit codes (stable):
 
 | Code | Meaning |
 |---|---|
-| `0` | Pass (advisory or strict-no-blockers) |
-| `2` | Manifest config error |
+| `0` | Success; the gate did not fail (with no `fail_on` in effect, advisory mode exits `0` on every decision, `blocked` included) |
+| `2` | Configuration or usage error (manifest missing or invalid, an option or argument rejected) |
 | `3` | Input parse error (file missing, malformed, path traversal blocked, file too large) |
 | `4` | Other Agents Shipgate error |
-| `20` | Strict-mode gate failure |
+| `5` | A requested write was refused and nothing was written (`apply-patches` only) |
+| `6` | Baseline integrity failure: `baseline verify --strict` reported `SHIP-BASELINE-INTEGRITY-MISMATCH` (the baseline is not backed by its audit log); no other command exits `6` |
+| `20` | Gate failure: a blocker or finding matched `fail_on` (either mode), or strict mode saw a `blocked` or `insufficient_evidence` decision, a semantic, binding or policy evidence gap, or a `blocks_release` finding; elsewhere, `skill lint`/`security`/`review` on a `fail_on` match, `fixture verify` or `fixture run` on a fixture that differs from its golden or recorded expectation, `org status` on a governance violation, and an opt-in gate flag such as `audit --host --drift --fail-on-drift` that found a violation |
+
+Any other code is outside the contract. Exit `1` means the run ended on an uncaught internal error (a traceback, which is a bug to report) or was interrupted. The full rule for each code: [STABILITY.md § Exit codes](STABILITY.md#exit-codes).
 
 ---
 

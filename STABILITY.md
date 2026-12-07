@@ -23,10 +23,26 @@ reason is a whole-program doubt (constructor identity, caller census, import
 search) states `added`, `removed` or `changed` with those reasons as
 `caveats` (`side`, `reason`, `at`) instead of being `not_established`; any
 other reason, and any reason the comparison does not recognise, still
-withholds it. A consumer that read a stated row as established checks
-`caveats`. A comparison with a caveat is `partial`. The summary gains
+withholds it. A row with no reason at all is withheld too, and names the line,
+when its own agent's list is written to after construction
+(`agent.tools = [...]`), which earlier versions state. A consumer that read a
+stated row as established checks `caveats`. A comparison with a caveat is
+`partial`. The summary gains
 `counts.with_caveats`, `caveats[]`, `findings[].caveats` and
 `findings[].tools[].caveats`, and lists the findings that state a change first.
+
+Unreleased, runtime contract v43: `exit_code_policy` lists exit code `5`,
+which `apply-patches` already returned when it refused a requested write, and
+every published copy of the exit-code table is now one table (#1045). No
+command's exit code moves; `minimum_control_contract_version` stays `21`. See
+[the migration note](#exit-code-table-1045).
+
+Unreleased, verifier `0.22`, runtime contract v43 extended in place: the
+no-base stop
+publishes `base_status: "base_unresolved"` and the manifest-removal stop
+`diff_status.reason: "manifest_removed"` (#1071). No route, permission or exit
+code moves, and a `0.21` verifier reads as it was published. See
+[the migration note](#verifier-typed-stops-1071).
 
 What agents and CI integrations can rely on across versions of Agents Shipgate.
 
@@ -381,6 +397,106 @@ defaults. The stable/provisional inventory, the `1.x` rules and the migration
 from the shipped `v0.15.0` contract are in
 [`docs/report-1-0-contract.md`](docs/report-1-0-contract.md). Pin a version (or
 the Action tag) for reproducible CI.
+
+---
+
+<a id="verifier-typed-stops-1071"></a>
+
+## Migration Note: Unreleased — the no-base and manifest-removed stops are typed (verifier `0.22`, contract v43 extended in place, #1071)
+
+**What was wrong.** Verifier `0.21` shipped in 1.2.0 with closed enums, so the
+two fail-closed stops `verify` gained in 1.3.0
+([migration note](#verify-base-unresolved-1023)) reused existing values. A run
+with neither `--base` nor `--no-base` whose base detection found nothing
+published `base_status: "ref_missing"` and `diff_status.reason:
+"refs_missing"`, exactly as a run whose named `--head` or `--base` is not
+available locally does; only the `base_unresolved` token at the start of
+`diff_status.detail` told the two apart. A change that removes the configured
+manifest published `diff_status.reason: "not_attempted"`, the reason a run that
+never reached a diff for any other cause publishes, and only the sentence in
+`detail` said why.
+
+**What changes.**
+
+- `verifier.json` is `verifier_schema_version: "0.22"`
+  ([`docs/verifier-schema.v0.22.json`](docs/verifier-schema.v0.22.json)).
+- `base_status` gains `"base_unresolved"`. The no-base stop publishes it, on
+  `verify` and on `verify --preview` (which published `"not_requested"`). Its
+  `diff_status` stays `unavailable`/`refs_missing` with `fetch_repairable:
+  true`, and `detail` still begins with `base_unresolved` for one cycle, for
+  consumers written against `0.21`. A named ref that is not available locally
+  stays `"ref_missing"`.
+- `diff_status.reason` gains `"manifest_removed"`. The manifest-removal stop
+  publishes it in place of `"not_attempted"`, with `fetch_repairable: false`.
+- Every consumer in this engine that routes on `base_status` treats
+  `"base_unresolved"` as an unavailable base, as it treated `"ref_missing"`:
+  the `fetch_base` route, the withheld repair task and the compact agent
+  result's `verify_base_base_unresolved` diagnostic. None reads `detail`.
+- The PR comment's `Base diff:` line names `base_unresolved` for the no-base
+  stop, and a no-base preview now prints that line too.
+
+**Who must act.** A consumer that told the no-base stop apart by the
+`base_unresolved` prefix of `diff_status.detail` switches to
+`base_status == "base_unresolved"` before the prefix is dropped. A consumer
+that branches on `diff_status.reason` adds `"manifest_removed"`; until it
+does, it reads the value as it reads any unrecognized reason: the diff was not
+read in full. A consumer validating against the published `0.21` schema
+validates `0.22` artifacts against `0.22`.
+
+**What does not change.** No control state, permission, next action,
+headline, exit code or other field moves, and no other schema document
+changes. `docs/verifier-schema.v0.21.json` keeps its bytes, and a `0.21`
+artifact reads as it was published: its no-base stop keeps `"ref_missing"`
+and its removal keeps `"not_attempted"`; the reader does not parse `detail` to
+upgrade either. A `0.21` or earlier artifact that claims either new value is
+refused. The runtime contract stays v43, still unreleased, extended in place
+to advertise verifier `0.22`, and `minimum_control_contract_version` stays
+`21`.
+
+---
+
+<a id="exit-code-table-1045"></a>
+
+## Migration Note: Unreleased — one exit-code table, and exit `5` in the contract (contract v43, #1045)
+
+**What was wrong.** The exit codes were written out by hand in more than ten
+places, with three different sets of codes. `contract --json` (`exit_code_policy`) and
+`.well-known/agents-shipgate.json` listed `0`, `2`, `3`, `4`, `6` and `20`;
+`docs/errors.json` added `5`; `AGENTS.md` and the shipped skill listed `0`,
+`2`, `3`, `4` and `20` and described `20` as a strict-mode failure, though
+advisory mode exits `20` on a `fail_on` match. `apply-patches` exits `5` when
+it refuses a requested write, so a caller built from the contract had no row
+for a code a command returns.
+
+**What changes.**
+
+- `exit_code_policy` gains `"5"`: a requested write was refused and nothing
+  was written. Its `"20"` meaning now names the advisory `fail_on` match
+  and the fixture gates beside strict mode's conditions and the opt-in
+  gates. Row `20` of [§ Exit codes](#exit-codes) also names `registry report
+  --drift --fail-on-drift` and `fixture run`'s replay check, which it left
+  out, and row `2` the commands that exit `2` on an unreadable input file.
+- `.well-known/agents-shipgate.json` `exit_codes` maps each code to its
+  identifier only (`"20": "gate_failure"`, new `"5": "write_refused"`); the
+  long `20` text it carried left out the advisory case. The meaning is in
+  `exit_code_policy` beside it.
+- [`STABILITY.md` § Exit codes](#exit-codes), `docs/errors.json`, the README,
+  `AGENTS.md`, the agent guide and the skill are rendered from one table,
+  `src/agents_shipgate/schemas/exit_codes.py`, and a test checks every copy
+  against it and every exit code the CLI raises against the table.
+- Each Markdown table now says that exit `1` is outside the contract: an
+  uncaught internal error or an interrupted run.
+
+**Who must act.** A caller that switches on `exit_code_policy` can add a `5`
+row. A caller that parsed the old `.well-known` `exit_codes."20"` text must
+read `exit_code_policy."20"` instead.
+
+**What does not change.** No command's exit code moves: the commands that
+exit `2` on an input file they cannot read (`apply-patches --from`,
+`evidence-packet --from`, `mcp audit --diff`, `trigger` and the others row `2`
+names) still do, as the table now says, and `apply-patches` keeps exit `5` for
+each of its refusals. No schema, error kind or control state changes, and
+`minimum_control_contract_version` stays `21`.
 
 ---
 
@@ -1621,6 +1737,149 @@ the command.
 - A workflow that passes a `github_token` for a user or another app gets a new
   PR comment on every run, since only `github-actions[bot]`'s comment is
   updated in place.
+
+---
+
+<a id="check-run-evidence-1165"></a>
+
+## Migration Note: Unreleased — only a result this run validated is published (#1165)
+
+**What was wrong.** With `check_run: true`, the payload step read
+`verifier.json`, `report.json`, `report.sarif` and `pr-comment.md` from the
+output directory as plain JSON and text, and both it and the step that creates
+the check ran under `always()` with nothing tying them to the outputs step,
+which validates the verification receipt (#1022). A run whose CLI stopped
+before it published a verification result, or whose directory the outputs step
+refused (a receipt missing or altered, an artifact set from an earlier run),
+could still post a `success` check, `require-mergeable` included, while the job
+and the verifier's own result said otherwise. The PR comment, annotations,
+attestation and org bundle steps read the same directory with no tie to this
+run either. The check step now posts only the payload this run built.
+
+**What changes.**
+
+- **One validation.** Every step that publishes from the output directory
+  reads it through the outputs step's own validation, `validate_evidence` in
+  `scripts/github_action_outputs.py`: the receipt over every artifact it
+  binds, this run's report, verifier and verify-run identities against it, and
+  the control projection. No second version list or validator is added.
+- **Bound to this run.** A run completed when its CLI exited `0` or `20`
+  (`STABILITY.md` § Exit codes); `20` is the configured gate failing on a
+  decision the run reached. Every other code, and none, is a run that did not
+  complete. After a run that completed, a receipt counts only when the
+  verification plan it binds names the evaluated workspace's repository and
+  the commit the run step's `--head` resolves to, read with the engine's own
+  Git helpers. After a `verify_mode: scan` run, a `verifier.json` in the
+  directory is an earlier run's, since `scan` writes none, and the directory
+  is refused: a scan of several manifests writes each report beneath it and
+  leaves its top level as it found it.
+- **A run that completed:** the outputs step publishes as before when the
+  directory validates, and fails with empty outputs when it does not. Its
+  internal `evidence` output is `validated`.
+- **A run that did not complete publishes nothing read from the directory.**
+  - The outputs step fails with empty outputs when the directory holds a
+    receipt or `report.json`, or a `verifier.json` with a merge verdict other
+    than `unknown`, a decision or release decision, or merge authority,
+    whatever version it names, or one that does not validate.
+  - Otherwise it publishes fixed values, the same for every such run: an
+    empty `status`, `decision` and identities, zero counts, every artifact
+    path empty, `merge_verdict` `unknown`, `can_merge_without_human` `false`,
+    `agent_control_state` `human_review_required` with
+    `agent_controller_must_stop` `true`,
+    `agent_controller_completion_allowed` `false` and a fixed reason, and
+    `evidence` `no_result`. Its step summary is a fixed line saying the run
+    has no validated result. The engine's own reason and next step for its
+    failure are in the run step's log.
+- **The Check Run** for a run without `evidence=validated` states no merge
+  verdict: `failure` under `blocked-fails` and `require-mergeable` and
+  `neutral` under `advisory`, titled `merge_verdict: unknown (no validated
+  result)`, with the reason and nothing from the output directory. For a run
+  that did not complete the reason is a fixed sentence naming the CLI's exit
+  code. `success` also needs the terminal receipt the outputs step validated and
+  published as `receipt_id` in this job, whose own outcome passes the policy
+  too, so a verdict no receipt binds no longer passes a check.
+- **The payload** is written as a new file at its path, and its SHA-256 goes
+  to the payload step's internal `payload_sha256` output. The step that
+  creates the check runs only when that output is set and posts only a file
+  with that digest; otherwise it creates no check and fails.
+- **Annotations** are emitted only for `evidence=validated`.
+- **The PR comment** posts `pr-comment.md` only for `evidence=validated`. For
+  any other run it posts, in the same place, a short note that the run has no
+  validated verification result, so an earlier run's review does not stay up
+  as this one's. The application comment is unchanged.
+- **The files the Action's own steps write** (`attestation.json`,
+  `org-evidence-bundle.json`, `host-grants.json`, `org-status.json`,
+  `check-annotations.json` and `check-run-payload.json`) are removed from the
+  output directory by the run step before the CLI runs, as the CLI clears the
+  files it writes. Any of them there afterwards is this use's, so a second use
+  of the Action, or a reused workspace, never names, uploads or posts an
+  earlier use's.
+- **The attestation and org bundle** steps, which run before the outputs step,
+  ask the same validation (`github_action_outputs.py --check-evidence`) and
+  are skipped, with a message, unless the run completed and validated.
+- **The uploaded report artifact** is still the output directory. For a run
+  without a validated result it is kept for diagnosis only: nothing in it is
+  validated as that run's result.
+- **The output directory is checked before anything touches it.** Before the
+  run step removes the Action's own files or runs the CLI, it applies the
+  verifier's own output-directory checks (`github_action_outputs.py
+  --check-output-directory`), in `scan` mode too. An `output_dir` that is the
+  workspace root or an ancestor of it, is not a directory, is reached through
+  a link inside the checkout, overlaps the manifest, `baseline`, `diff_from`,
+  `registry_path` or a policy pack, lies inside `.git`, or holds repository
+  content by the rule `verify` refuses an output directory by (files
+  committed there, staged or untracked files that are not Shipgate artifacts,
+  a trust root; with engine `1.0.0`, which predates that rule, tracked files
+  and a trust root) is refused. The run step records `exit_code` `2` and runs no CLI, and no
+  later step reads, writes or uploads the directory: the outputs step is
+  skipped, so its outputs are empty, and no Check Run is created for that
+  run. The PR comment, when enabled, is the no-result note, and the job fails.
+
+**What does not change.** No input or Action output is added, renamed or
+removed; `evidence`, `payload_sha256` and the environment the steps read are
+internal to the composite. No schema, contract version, check ID, exit code or
+merge verdict moves, except the `exit_code` of a run whose `output_dir` is
+refused, above. A run that completes keeps its outputs, annotations,
+comment, attestation, org bundle and check conclusion under every policy:
+`mergeable` passes, `blocked` fails, and `human_review_required` is `neutral`
+under `advisory` and `blocked-fails` and `failure` under `require-mergeable`.
+The check still mirrors the verdict and never replaces the release gate.
+
+**Who must act.**
+
+- Nobody whose runs complete.
+- For a run whose CLI exited with any code other than `0` or `20`, a missing
+  manifest or a head scan that could not parse its input included:
+  - the outputs step either fails with empty outputs or publishes the fixed
+    no-result values above. It no longer publishes the verifier's own
+    `agent_control_*`, `run_id`, trigger or artifact path values for such a
+    run; read the run step's log for the failure and its fix;
+  - the check states no verdict, annotations, attestation and org bundle are
+    not produced, and the PR comment is the no-result note instead of that
+    run's `pr-comment.md`. A first run that fails on setup therefore shows
+    the note in the pull request, with the guidance in the job log;
+  - re-run once the error the run step reports is fixed.
+- A job that uses the Action twice with one `output_dir` gets, for the second
+  use, only that use's own result: if its CLI stops early, nothing the first
+  use wrote is published again, and if it completes, the first use's
+  attestation, org bundle, host grants, org status, annotations and payload
+  are gone before it runs. A later step that read one of those files after the
+  second use, expecting the first use's, must copy it elsewhere in between. A
+  `scan` use that finds an earlier use's `verifier.json` still there, as a
+  scan of several manifests does, fails its outputs step and states no
+  verdict; give each use an `output_dir` of its own.
+- If the payload step itself fails, no check is created for that run. A branch
+  protection rule that requires the check then waits, rather than reading an
+  earlier payload. The same holds for a run whose `output_dir` is refused.
+- A workflow whose `output_dir` holds repository content (anything committed
+  there, or staged or untracked files that are not Shipgate artifacts) must
+  point it at a directory that holds nothing but Shipgate's own uncommitted
+  artifacts. `verify` already refused such a directory, but the Action's later
+  steps went on to read and upload it. `scan` does not refuse it, so a
+  `verify_mode: scan` workflow whose `output_dir` holds, say, a committed
+  `.gitkeep` or files of its own used to run and now fails with exit code `2`.
+- A workflow that reads files from the uploaded artifact of a failed run must
+  treat them as unvalidated.
 
 ---
 
@@ -6525,12 +6784,15 @@ release-gate artifact.
 
 | Code | Meaning |
 |---|---|
-| `0` | Success. For `scan` and `verify`: no exit-`20` condition below holds. Advisory mode with an empty resolved `fail_on` (the advisory default) therefore exits `0` on every decision, `blocked` included. Exit `0` is not merge permission. |
-| `2` | Manifest config error (missing/typo/invalid) |
-| `3` | Input parse error (malformed YAML/JSON, file too large, path traversal blocked) |
-| `4` | Other Agents Shipgate error |
-| `6` | Baseline integrity failure (v0.11+) — `agents-shipgate baseline verify --strict` detected `SHIP-BASELINE-INTEGRITY-MISMATCH`. Only the standalone `baseline verify` command emits this code; `scan` continues to use `20` for gate failure regardless of integrity-mode. |
-| `20` | Gate failure. `scan` and `verify` exit `20` when either holds. **(1) Either mode:** a `release_decision.blockers[]` entry or an active finding has a severity in the resolved `fail_on`. **(2) Strict mode only, with or without a `fail_on` match:** the decision is `blocked` or `insufficient_evidence`; the run has a semantic, binding or policy evidence gap (a non-zero `semantic_coverage.gap_count`, `binding_coverage.gap_count` or `policy_gap_count` under `release_decision.evidence_coverage`), even where a named concern makes the decision `review_required`; or an active finding sets `blocks_release`. The resolved `fail_on` is `--fail-on` when given, else the manifest's `ci.fail_on`, else the mode's default: none in advisory, `critical` in strict. With a base, `verify` floors each knob the command line leaves open (#1024): without `--fail-on`, it adds the base manifest's declared `ci.fail_on` to the resolved list for the exit code only, in either mode, even where the change's own list (which still sets the blockers and the verdict) leaves a severity out; without `--ci-mode`, it runs strict when the base declares strict. An active finding is unsuppressed, carries no `support` or a `support` with `policy_eligible: true`, and, when a baseline is loaded, is not baseline-matched. `fixture run` exits with the code of the `scan` or `verify` it runs. Other commands exit `20` only on their own conditions: `skill lint`, `skill security` and `skill review` when an unsuppressed finding has a severity in their `fail_on` (`--fail-on`, else the skill config's `policy.fail_on`, else `critical` and `high` under `--ci-mode strict`, else none); `fixture verify` when a fixture's summary differs from its `expected/summary.json`; `org status`, an opt-in governance gate, when it reports a violation; and an opt-in gate flag, without which its command is advisory and exits `0`: `baseline status --require-owner`/`--require-expiry`/`--max-age-days` on a violation and `audit --host --drift --fail-on-drift` on host-grant drift (both v0.13+), `registry report --fail-on-bypass` when it lists a bypass row, and `registry verify --fail-on-issue` when the registry has an issue. |
+| `0` | Success. For `scan` and `verify`: no exit-`20` condition holds. Advisory mode with an empty resolved `fail_on` (the advisory default) therefore exits `0` on every decision, `blocked` included. Exit `0` is not merge permission. |
+| `2` | Configuration, usage, catalog lookup or patch-payload error: the manifest is missing or invalid, an option or argument was rejected, a check id or fingerprint is unknown, or a patch is malformed (`config_error`, `config_already_exists`, `unknown_check_id`, `unknown_fingerprint`, `malformed_patch`), or a partial clone is missing the objects `diff` needs (`objects_missing`). Some commands also exit `2` instead of `3` on an input file they cannot read, among them `apply-patches --from`, `evidence-packet --from` (an invalid one too), `init --agent-instructions-kit`, `mcp audit --diff`, `preflight --host-baseline`, `registry report --control-map`, `scan --changed-files`, `scan`/`verify --policy-pack` and `trigger --changed-files`/`--diff`/`--detect-json`. |
+| `3` | Input parse error (`input_parse_error`): a referenced input file or output path could not be read, parsed, validated or safely resolved (missing, malformed YAML or JSON, too large, or outside its allowed root, path traversal blocked). |
+| `4` | Other Agents Shipgate error (`other_error`, `internal_error`), including a plugin or adapter failure under `--strict-plugins`, or an environment that cannot start Agents Shipgate at all (`environment_error`). |
+| `5` | A requested write was refused and nothing was written. Only `apply-patches` exits `5`: when the report names no `manifest_dir`; when a patch target is not the Shipgate manifest inside `manifest_dir` and the workspace; or when a derived declaration meets a row the manifest already answers differently, two equally compatible rows naming the same tool, or a manifest that changed since the scan. Agent mode reports it as `other_error`. |
+| `6` | Baseline integrity failure (v0.11+): `baseline verify --strict` reported `SHIP-BASELINE-INTEGRITY-MISMATCH`, so the baseline is not backed by its audit log. No other command exits `6`; `scan` keeps using `20` for a gate failure whatever its integrity mode. |
+| `20` | Gate failure. `scan` and `verify` exit `20` when either holds. **(1) Either mode:** a `release_decision.blockers[]` entry or an active finding has a severity in the resolved `fail_on`. **(2) Strict mode only, with or without a `fail_on` match:** the decision is `blocked` or `insufficient_evidence`; the run has a semantic, binding or policy evidence gap (a non-zero `semantic_coverage.gap_count`, `binding_coverage.gap_count` or `policy_gap_count` under `release_decision.evidence_coverage`), even where a named concern makes the decision `review_required`; or an active finding sets `blocks_release`. The resolved `fail_on` is `--fail-on` when given, else the manifest's `ci.fail_on`, else the mode's default: none in advisory, `critical` in strict. With a base, `verify` floors each knob the command line leaves open (#1024): without `--fail-on`, it adds the base manifest's declared `ci.fail_on` to the resolved list for the exit code only, in either mode, even where the change's own list (which still sets the blockers and the verdict) leaves a severity out; without `--ci-mode`, it runs strict when the base declares strict. An active finding is unsuppressed, carries no `support` or a `support` with `policy_eligible: true`, and, when a baseline is loaded, is not baseline-matched. `fixture run` exits with the code of the `scan` or `verify` it runs, and `20` when a replay fixture's verifier result differs from the one it records; `fixture verify` on a replay fixture does the same. Other commands exit `20` only on their own conditions: `skill lint`, `skill security` and `skill review` when an unsuppressed finding has a severity in their `fail_on` (`--fail-on`, else the skill config's `policy.fail_on`, else `critical` and `high` under `--ci-mode strict`, else none); `fixture verify` when a fixture's summary or release decision differs from its checked-in golden; `org status`, an opt-in governance gate, when it reports a violation; and an opt-in gate flag, without which its command is advisory and exits `0`: `baseline status --require-owner`/`--require-expiry`/`--max-age-days` on a violation, `audit --host --drift --fail-on-drift` on host-grant drift or a baseline it cannot compare (both v0.13+), `registry report --fail-on-bypass` when it lists a bypass row, `registry report --drift --fail-on-drift` when a recorded comparison found drift or could not compare or the monitoring has a gap, and `registry verify --fail-on-issue` when the registry has an issue. |
+
+Any other code is outside the contract. Exit `1` means the run ended on an uncaught internal error (a traceback, which is a bug to report) or was interrupted.
 
 ### Runtime contract JSON
 
@@ -7606,11 +7868,13 @@ With neither `--base` nor `--no-base`, verify detects the base: `origin/HEAD`,
 head; otherwise, as `check` does, a default branch already at the head (an
 empty comparison) or, in a repository with no remote, a local `main` or
 `master`. When nothing resolves, verify runs no scan and exits 2 with
-`base_status: "ref_missing"`, a `diff_status` of `unavailable`/`refs_missing`
-whose `detail` begins `base_unresolved`, a `fetch_base` next action naming
+`base_status: "base_unresolved"` (verifier `0.22`; `"ref_missing"` through
+`0.21`), a `diff_status` of `unavailable`/`refs_missing` whose `detail` still
+begins `base_unresolved` for one cycle, a `fetch_base` next action naming
 `--base` and `--no-base`, and every permission denied; it never publishes an
 unread change set as complete
-([migration note](#verify-base-unresolved-1023)).
+([migration note](#verify-base-unresolved-1023),
+[typed in `0.22`](#verifier-typed-stops-1071)).
 
 The change under review never supplies its own comparison or exit policy
 ([migration note](#verify-pr-controlled-inputs-1024)). With a base, an
@@ -7646,7 +7910,8 @@ resolves the base as above and asks whether the compared commit — the merge
 base with the base, or `HEAD` for a working-tree run without one — holds the
 configured manifest. If it does, the change removes the gate: verify exits 2
 with `control.state: "human_review_required"`, a human `stop` naming the
-removal, and no `configure` or `initialize` action. If base detection finds
+removal, `diff_status.reason: "manifest_removed"` (verifier `0.22`;
+`"not_attempted"` through `0.21`), and no `configure` or `initialize` action. If base detection finds
 nothing, verify fails closed with the base-unresolved stop, and if the base
 holds the manifest but its merge base cannot be read, or a named `--base` is
 not available locally, with the diff-input stop, instead of routing to setup.
@@ -7715,7 +7980,9 @@ fields a consumer may read:
 - `diff_status` (v0.7+) — how completely the compared change set was read, and
   why not when it was not. `completeness` is `"complete" | "partial" |
   "unavailable"`; `reason` is `null` exactly when `completeness` is
-  `"complete"`, and otherwise one of `not_attempted`, `refs_missing`,
+  `"complete"`, and otherwise one of `not_attempted`, `manifest_removed`
+  (v0.22: verify stopped at a change that removes the configured
+  manifest), `refs_missing`,
   `merge_base_missing`, `unrelated_histories`, `objects_missing`,
   `metadata_limit_exceeded`, `body_limit_exceeded`, `git_timeout`,
   `git_failed`. `merge_base_missing` and `unrelated_histories` are
@@ -7724,9 +7991,11 @@ fields a consumer may read:
   roots with no common ancestor, which no fetch can create — `fetch_repairable`
   is the field to branch on. `detail` is a bounded, path-redacted excerpt of
   Git's own diagnostic; when base detection found nothing it instead begins
-  with the token `base_unresolved`, which is what tells that `refs_missing`
-  stop apart from a head ref missing locally
-  ([migration note](#verify-base-unresolved-1023)). `remediation` names the
+  with the token `base_unresolved`, kept for one cycle. Since v0.22,
+  `base_status: "base_unresolved"` is what tells that `refs_missing` stop
+  apart from a named ref missing locally (`base_status: "ref_missing"`);
+  through v0.21 only the token did
+  ([migration note](#verifier-typed-stops-1071)). `remediation` names the
   repair; `fetch_repairable` says whether making refs or objects available
   locally can fix it.
   **`"complete"` is the only value that licenses reading a negative `trigger`

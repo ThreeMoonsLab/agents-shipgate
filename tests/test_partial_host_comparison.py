@@ -157,7 +157,7 @@ def _all_routes(repo: Path, tmp_path: Path) -> tuple[str, dict, dict, str, str]:
             continue
         assert comparison[key] == payload[key], key
     Draft202012Validator(
-        json.loads((ROOT / "docs/verifier-schema.v0.21.json").read_text(encoding="utf-8"))
+        json.loads((ROOT / "docs/verifier-schema.v0.22.json").read_text(encoding="utf-8"))
     ).validate(verifier)
     return text, payload, comparison, comment, verify_text
 
