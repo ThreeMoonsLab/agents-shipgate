@@ -1785,7 +1785,9 @@ def run_verify(
                 capability_lock_diff = review_artifacts.diff
                 capability_attestation_inputs = review_artifacts.attestation
             except Exception as exc:  # noqa: BLE001 - review artifacts never gate.
-                base_notes.append(f"Capability review artifacts unavailable: {exc}")
+                base_notes.append(
+                    format_error_message(exc, label="Capability review artifacts unavailable")
+                )
     except ConfigError as exc:
         scan_error = exc
         head_exit_code = 2
