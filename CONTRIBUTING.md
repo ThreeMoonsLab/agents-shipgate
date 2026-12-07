@@ -205,6 +205,11 @@ that lock's whole closure, not only the bumped pin, so check its diff for
 unrelated movement, dropped environment markers and extras-qualified pins
 before pushing. One that moves ruff in `constraints/dev.txt` also needs the
 [complexity baseline](#complexity-ratchet) rewritten with the new ruff installed.
+`constraints/harness.txt`, the adoption harness's lock, is compiled against
+`constraints/dev.txt` and `constraints/build-backend.txt`, so recompile it
+after either of them, in the same command:
+`python scripts/update_locks.py constraints/dev.txt constraints/harness.txt`.
+`scripts/verify_dependency_lock.py` fails while the three disagree.
 When `dev.txt` moves a runtime dependency, recompile
 `constraints/action-runtime.txt` after it: the GitHub Action installs that lock,
 it is compiled with `dev.txt` as a constraint, and
