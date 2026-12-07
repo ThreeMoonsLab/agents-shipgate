@@ -94,7 +94,7 @@ CALLER_MARKERS = ("returned agent handle", "incomplete binding path")
 #: markers: the reference predates the search.
 WRITE_ELSEWHERE_MARKER = "whether it reaches this agent is not established"
 #: How the search for a builder's other callers names one (#1148).
-UNREAD_CALL_MARKER = "in a file the comparison does not read may build another agent named"
+OUTSIDE_CALL_MARKER = "in a file the comparison does not read may build another agent named"
 #: A whole-program doubt about a binding that was read (D1).
 ELSEWHERE_MARKERS = (
     "import-search carrier identity",

@@ -24,8 +24,8 @@ import typer
 
 from agents_shipgate.cli.application_caveats import (
     ELSEWHERE,
+    OUTSIDE_CALL_MARKER,
     UNCLASSIFIED,
-    UNREAD_CALL_MARKER,
     WRITE_ELSEWHERE_MARKER,
     changes_a_list,
     only_caveats,
@@ -159,6 +159,8 @@ class Observations:
     #: Where each product file may change an agent's lists after it is built, by
     #: path (#1249 review). Not published: it only withholds a row.
     changes: dict[str, list[ListChange]] = field(default_factory=dict)
+    #: The parts of the scope no file above was read for (``_unread``).
+    unread: list[str] = field(default_factory=list)
     #: What a gap's reason doubts (``DOUBT_*``), as the code that recorded it
     #: said, by ``(source, agent, tool, reason)`` (#1146). Not published; a gap
     #: without an entry doubts something unclassified.
@@ -180,7 +182,7 @@ class Observations:
     #: The reasons the search for a builder's other callers added (#1148). Not
     #: published: no reader left one and the evidence search answered none, so
     #: a row with no other reason is still ``main``'s to state, with its caveat.
-    unread_calls: set[str] = field(default_factory=set)
+    outside_calls: set[str] = field(default_factory=set)
 
     def gap(
         self,
@@ -265,7 +267,7 @@ class Observations:
         hold the binding unread, not only what names it.
         """
 
-        return any(reason not in self.raised and reason not in self.unread_calls for reason in reasons) or any(
+        return any(reason not in self.raised and reason not in self.outside_calls for reason in reasons) or any(
             _bears_on_absence(gap, key, moves) if absent else _names_binding(gap, key) for gap in self.answered
         )
 
@@ -275,14 +277,17 @@ class Observations:
         Not ``broadly``: a write to the agent's own list, which the module
         that builds it spells (#1249 review). ``broadly``: also every change
         any product file may make to a list that is not certainly another
-        object's, and every one a reader recorded for the agent or for none.
-        A side that does not build an agent of this name changes nothing of it.
+        object's, every one a reader recorded for the agent or for none, and
+        any part of the scope that was not read, where one may be. A side
+        that does not build an agent of this name changes nothing of it.
         """
 
         own = {path for path, name in self.agents if name == key[1]}
+        if not own:
+            return []
         here = own if broadly else own & {key[0], binding["agent_source"]}
         found = []
-        for path, changes in self.changes.items() if own else ():
+        for path, changes in self.changes.items():
             for change in changes:
                 tied = path in here and key[1] in change.names and change.kind in {CHANGED, REPLACED}
                 another = change.kind == REPLACED or (
@@ -290,13 +295,18 @@ class Observations:
                 )
                 if change.capabilities & _lists_of(binding) and (tied or (broadly and not another)):
                     found.append((not tied, change.kind, path, change.line, _change_reason(path, change, tied=tied)))
-        if found:
-            return [min(found)[-1]]
-        return sorted(
+        if found or not broadly:
+            return [min(found)[-1]] if found else []
+        recorded = sorted(
             gap["reason"]
             for gap in self.coverage_gaps
-            if own and broadly and gap["agent"] in (None, key[1]) and changes_a_list(gap["reason"])
-        )[:1]
+            if gap["agent"] in (None, key[1]) and changes_a_list(gap["reason"])
+        )
+        if self.unread:
+            more = f" and {len(self.unread) - 1} more" if len(self.unread) > 1 else ""
+            unread = f"Not read, so what it changes of this agent's lists is not seen: {self.unread[0]}{more}."
+            return [*recorded[:1], unread]
+        return recorded[:1]
 
     def summary(self) -> dict[str, Any]:
         return {
@@ -893,7 +903,33 @@ def observe(found: _Discovered, *, max_python_files: int, census: bool) -> Obser
     for source in sources:
         _observe_source(result, root, source)
     _attach_call_sites(result)
+    result.unread = _unread(found)
     return result
+
+
+#: Directories of installed or compiled code: not the application's.
+_INSTALLED = frozenset({"__pycache__", "node_modules", "site-packages"})
+
+
+def _unread(found: _Discovered) -> list[str]:
+    """Each part of the scope whose Python was not read for the lists it may change, by path (#1249 review).
+
+    One question, asked of what was read and never of why the rest was not. A
+    file past the cap, one that does not parse or decode, one in a directory
+    discovery skips, a link and a submodule are all here because nothing read
+    them, and so is whatever a later limit leaves out.
+    """
+
+    root, result = found.root, found.result
+    assert root is not None
+    python = {file.relative_to(root).as_posix() for file in found.python_files} | found.linked
+    for directory, names, files in os.walk(root):
+        within = Path(directory)
+        names[:] = [name for name in names if not (name.startswith(".") or name in _INSTALLED or (within / name / "pyvenv.cfg").exists())]
+        python.update((within / name).relative_to(root).as_posix() for name in files if name.endswith(".py"))
+    read = {root / path for path in result.changes}
+    unread = {path for path in python if not _is_test_path(path) and _resolved(root / path) not in read}
+    return sorted(unread | result.submodules.keys())
 
 
 def _census(
@@ -1054,7 +1090,8 @@ def _observe_links(
     Discovery's inventory cannot be the census: it drops a path that does not
     resolve, or resolves out of the scope, so a dangling `agent.py` link read as
     a removed agent. Nothing here is read through a link. Returns the linked
-    `*.py` paths, which are never reader inputs.
+    `*.py` paths, and the linked directories that hold Python, which are never
+    reader inputs.
 
     - A `*.py` link whose target is a Python input this scope already reads is
       compared at that target's own path; reading the alias too made one agent
@@ -1087,6 +1124,7 @@ def _observe_links(
             elif target.is_dir() and not _read_by_scope(root, target) and any(
                 candidate.suffix == ".py" for candidate in target.rglob("*")
             ):
+                linked_python.add(relative)
                 result.gap(
                     f"Linked directory holds Python outside the scope: {relative}",
                     source=relative,
@@ -1828,7 +1866,7 @@ def _settle_row(
         uncertainty = {
             side: calls
             for side, observed in sides.items()
-            if (calls := [reason for reason in uncertainty.get(side, []) if reason in observed.unread_calls])
+            if (calls := [reason for reason in uncertainty.get(side, []) if reason in observed.outside_calls])
         }
     # Only a row that carries a difference states it: two sides that read
     # the same are no change, however their doubt is classed.
@@ -3100,9 +3138,9 @@ def _outside_callers(side: Observations, scope: str, index: Callable[[], Evidenc
         )
         message = (
             f"{lead}: its constructor caller census is not established: a call of its "
-            f"builder{'s' if len(builders) > 1 else ''} {spelled} {UNREAD_CALL_MARKER} {agent!r}: {'; '.join(detail)}."
+            f"builder{'s' if len(builders) > 1 else ''} {spelled} {OUTSIDE_CALL_MARKER} {agent!r}: {'; '.join(detail)}."
         )
-        side.unread_calls.add(message)
+        side.outside_calls.add(message)
         bindings = [key[2] for key in side.bindings if key[:2] == (source, agent)]
         for tool in [None, *bindings]:
             side.gap(message, source=source, agent=agent, tool=tool, doubts=(DOUBT_CONSTRUCTION,))
@@ -3122,14 +3160,13 @@ def _comparison_status(
     """``compared``, ``partial`` or ``not_established`` for one comparison.
 
     A binding that reads the same but is not established is not a no-change
-    result for its agent (#1146), and neither a row stated with caveats nor one
-    withheld is a complete answer (#1147). A caveat comes from a gap that
-    already made its side ``partial``; what withholds a row need not, where a
-    list may be changed after the evidence search answered every gap.
+    result for its agent (#1146), and a row that is withheld, or stated with
+    caveats, is not a complete answer (#1147). Most come from a gap that already
+    made their side ``partial``; a list changed after construction need not.
     """
 
-    incomplete = read_same or any(row["caveats"] or row.get("uncertainty") for row in rows)
-    status = "partial" if "partial" in {old.status, new.status} or incomplete else "compared"
+    incomplete = any(row["caveats"] or row["change"] == "not_established" for row in rows)
+    status = "partial" if "partial" in {old.status, new.status} or read_same or incomplete else "compared"
     if not old.agents and not new.agents and status == "compared":
         status = "not_established"
     return status

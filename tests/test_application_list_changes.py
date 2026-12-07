@@ -14,15 +14,16 @@ row over those edits.
 from __future__ import annotations
 
 import ast
+import sys
 import textwrap
 
 import pytest
 
 from agents_shipgate.cli.application_diff import Observations, compare, discover, observe
 from agents_shipgate.inputs.agent_list_changes import (
-    ADDED_TO,
     CHANGED,
     HANDED_ON,
+    KEPT,
     REPLACED,
     ListChange,
     list_changes,
@@ -79,27 +80,39 @@ def app(framework: str, code: str = "", *, imports: str = "", listed: str = BOTH
     return text.replace("OTHER", OTHER_LIST[framework])
 
 
-def read(tmp_path, side: str, files: dict[str, str]):
+@pytest.fixture(autouse=True)
+def _no_repository(monkeypatch):
+    """Discovery asks git for a side's files first; a side here is in no repository."""
+
+    monkeypatch.setattr("agents_shipgate.cli.discovery.artifacts._git_candidate_files", lambda workspace: None)
+
+
+def read(tmp_path, side: str, files: dict[str, str | bytes], *, cap: int = 100, gitlinks: dict[str, str] | None = None) -> Observations:
     for name, text in files.items():
         path = tmp_path / side / name
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text, encoding="utf-8")
-    return observe(discover(tmp_path / side, ".", max_python_files=100), max_python_files=100, census=True)
+        path.write_bytes(text if isinstance(text, bytes) else text.encode())
+    found = discover(tmp_path / side, ".", max_python_files=cap, gitlinks=gitlinks)
+    return observe(found, max_python_files=cap, census=True)
+
+
+def settled(base: Observations, head: Observations) -> dict[tuple[str, str], dict]:
+    return {(row["agent"], row["tool"]): row for row in compare(base, head)[0]}
 
 
 def rows(tmp_path, base: dict[str, str], head: dict[str, str]) -> dict[tuple[str, str], dict]:
-    found, _ = compare(read(tmp_path, "base", base), read(tmp_path, "head", head))
-    return {(row["agent"], row["tool"]): row for row in found}
+    return settled(read(tmp_path, "base", base), read(tmp_path, "head", head))
 
 
-def directions(framework: str, code: str, imports: str, others: dict[str, str]):
+def directions(tmp_path, framework: str, code: str, others: dict[str, str]):
     """`delete_record` taken out of the list, and its body changed, with `code` on the side it is listed on."""
 
-    listed = {"app.py": app(framework, code, imports=imports), **others}
-    return {
-        "removed": (listed, {"app.py": app(framework, listed="read_record")}),
-        "changed": (listed, {"app.py": app(framework, code, imports=imports, body='x + "!"'), **others}),
-    }
+    base = read(tmp_path, "base", {"app.py": app(framework, code), **others})
+    for change, head in (
+        ("removed", {"app.py": app(framework, listed="read_record")}),
+        ("changed", {"app.py": app(framework, code, body='x + "!"'), **others}),
+    ):
+        yield change, settled(base, read(tmp_path, change, head))["src", "delete_record"]
 
 
 # -- every edit stays withheld -------------------------------------------------
@@ -182,6 +195,14 @@ EDITS = {
     "replace": "import dataclasses\nsrc = dataclasses.replace(src, tools=[read_record])",
     "model_copy": "src = src.model_copy(update={'tools': [read_record]})",
     "hardened": "def harden(agent):\n    return agent.model_copy(update={'tools': [read_record]})\n\n\nsrc = harden(src)",
+    "attribute cloned": (
+        "class Holder:\n    def __init__(self):\n        self.agent = src\n\n"
+        "    def strip(self):\n        self.agent = self.agent.clone(tools=[read_record])\n\n\nHolder().strip()"
+    ),
+    "name given another value": (
+        "def outer():\n    held = None\n\n    def use():\n        nonlocal held\n        held = src\n\n"
+        "    use()\n    held.tools.remove(delete_record)\n\n\nouter()"
+    ),
     "patched class": "def init(self, **given):\n    self.tools = []\n\n\nAgent.__init__ = init",
     # A module's path, by its spelling alone.
     "module of the same name": "import src.tools\n\n\ndef drop(items):\n    items.pop(0)\n\n\ndrop(src.tools)",
@@ -248,8 +269,7 @@ def _elsewhere(framework: str, others: dict[str, str]) -> dict[str, str]:
 @FRAMEWORKS
 @pytest.mark.parametrize("edit", sorted(EDITS))
 def test_an_edit_after_construction_withholds_its_rows(tmp_path, framework, edit):
-    for direction, sides in directions(framework, EDITS[edit], "", {}).items():
-        row = rows(tmp_path / direction, *sides)["src", "delete_record"]
+    for direction, row in directions(tmp_path, framework, EDITS[edit], {}):
         assert (row["change"], row["candidate_change"]) == ("not_established", direction)
 
 
@@ -257,8 +277,7 @@ def test_an_edit_after_construction_withholds_its_rows(tmp_path, framework, edit
 @pytest.mark.parametrize("edit", sorted(EDITS_ELSEWHERE))
 def test_an_edit_in_another_file_withholds_its_rows(tmp_path, framework, edit):
     code, others = EDITS_ELSEWHERE[edit]
-    for direction, sides in directions(framework, code, "", _elsewhere(framework, others)).items():
-        row = rows(tmp_path / direction, *sides)["src", "delete_record"]
+    for direction, row in directions(tmp_path, framework, code, _elsewhere(framework, others)):
         assert (row["change"], row["candidate_change"]) == ("not_established", direction)
 
 
@@ -305,12 +324,24 @@ STATED = {
     "response.tools": ("", "async def listed(session):\n    response = await session.list_tools()\n    return response.tools"),
     "tools=request.tools": ("", "def call(client, request):\n    return client.create(model='m', tools=request.tools)"),
 }
+#: Another value that shares the agent's name: what is called with it, or held under it.
+STATED |= {
+    "named like it": ("from prompts import load", "prompt = load('src')\nprompt = prompt.format(day='today')"),
+    "a logger of its name": ("import ext\nimport logging", "log = logging.getLogger('src')\nlog = ext.bind(log)"),
+    "a config of its name": ("import ext", "config = ext.load(name='src')\nconfig = ext.merge(config)"),
+    "a local of its name": ("import ext", "def load():\n    src = ext.load()\n    src = ext.wrap(src)\n    return src"),
+    "its tools reversed": ("", "src.tools.reverse()"),
+}
 #: `main` records a change of its own here, so it withholds the removal: the head
 #: may hold the tool again. It states the changed body, which no such change doubts.
 STATED_CHANGED = {
     "its OTHER": ("", "boss = Agent(name='boss', tools=[])\nsrc.OTHER = [boss]"),
     "its tools appended to": ("", "src.tools.append(read_record)"),
     "its tools extended": ("", "src.tools.extend([read_record])"),
+    "its tools and more": ("", "src.tools = [*src.tools, read_record]"),
+    "a client of its name": ("import ext", "client = ext.Client('src')\nclient.tools = []"),
+    "an evaluator of its name": ("import ext", "evaluator = ext.Evaluator(name='src')\nevaluator.tools = []"),
+    "a local of its name": ("import ext", "def load():\n    src = ext.Thing()\n    src.tools = []\n    return src"),
     "another agent's appended to": ("", "boss = Agent(name='boss', tools=[])\nboss.tools.append(read_record)"),
     "another agent's cleared": ("", "boss = Agent(name='boss', tools=[read_record])\nboss.tools.clear()"),
     "another agent's assigned": ("", "boss = Agent(name='boss', tools=[read_record])\nboss.tools = []"),
@@ -354,10 +385,10 @@ CAVEATED = {
 @pytest.mark.parametrize("shape", sorted(STATED))
 def test_a_row_main_states_stays_stated(tmp_path, framework, shape):
     imports, code = STATED[shape]
-    sides = {"app.py": app(framework, code, imports=imports)}
+    base = read(tmp_path, "base", {"app.py": app(framework, code, imports=imports)})
     for change, head in (("removed", app(framework, code, imports=imports, listed="read_record")),
                          ("changed", app(framework, code, imports=imports, body='x + "!"'))):
-        row = rows(tmp_path / change, sides, {"app.py": head})["src", "delete_record"]
+        row = settled(base, read(tmp_path, change, {"app.py": head}))["src", "delete_record"]
         assert (row["change"], row["uncertainty"], row.get("caveats", [])) == (change, {}, [])
 
 
@@ -469,11 +500,26 @@ FOUND = {
     "x.tools[0], y = y": (CHANGED, TOOLS),
     "del x.tools[:]": (CHANGED, TOOLS),
     "x.tools *= 0": (CHANGED, TOOLS),
-    "x.tools += [y]": (ADDED_TO, TOOLS),
-    "x.tools.append(y)": (ADDED_TO, TOOLS),
-    "x.tools.extend(y)": (ADDED_TO, TOOLS),
-    "x.tools.insert(0, y)": (ADDED_TO, TOOLS),
-    **{f"x.tools.{method}()": (CHANGED, TOOLS) for method in ("remove", "pop", "clear", "sort", "reverse")},
+    "x.tools += [y]": (KEPT, TOOLS),
+    "x.tools.append(y)": (KEPT, TOOLS),
+    "x.tools.extend(y)": (KEPT, TOOLS),
+    "x.tools.insert(0, y)": (KEPT, TOOLS),
+    "x.tools.sort()": (KEPT, TOOLS),
+    "x.tools.reverse()": (KEPT, TOOLS),
+    "x.tools = [y, *x.tools]": (KEPT, TOOLS),
+    "x.tools = x.tools + [y]": (KEPT, TOOLS),
+    "x.tools = [y] + [z] + x.tools": (KEPT, TOOLS),
+    **{f"x.tools.{method}()": (CHANGED, TOOLS) for method in ("remove", "pop", "clear")},
+    # Not every member, not only this list, or not this list's.
+    "x.tools = [y for y in x.tools]": (CHANGED, TOOLS),
+    "x.tools = x.tools * 0": (CHANGED, TOOLS),
+    "x.tools = [*y]": (CHANGED, TOOLS),
+    "x.tools, y = [*x.tools], 1": (CHANGED, TOOLS),
+    # A literal says only what a name held first.
+    "x = None\nx.tools = []": (CHANGED, TOOLS),
+    "x = {}\nx.tools = []": (CHANGED, TOOLS),
+    "class A:\n    pass\n\n\nx = A()\n\n\ndef f():\n    global x\n    x = y\n\n\nx.tools = []": (CHANGED, TOOLS),
+    "class A:\n    pass\n\n\ndef f():\n    x = A()\n\n    def g():\n        nonlocal x\n        x = y\n\n    g()\n    x.tools = []": (CHANGED, TOOLS),
     "(x.tools or []).clear()": (CHANGED, TOOLS),
     "(x.tools if y else []).clear()": (CHANGED, TOOLS),
     "getattr(x, 'tools').clear()": (CHANGED, TOOLS),
@@ -490,14 +536,14 @@ FOUND = {
     "del x.__dict__['tools']": (CHANGED, TOOLS),
     "x.__dict__['tools'].clear()": (CHANGED, TOOLS),
     "x.__dict__.get('tools').clear()": (CHANGED, TOOLS),
-    "x.__dict__.setdefault('tools', []).append(y)": (ADDED_TO, TOOLS),
+    "x.__dict__.setdefault('tools', []).append(y)": (KEPT, TOOLS),
     "x.__dict__.pop('tools')": (CHANGED, TOOLS),
     "vars(x)['tools'].clear()": (CHANGED, TOOLS),
     "getattr(x, '__dict__')['tools'].clear()": (CHANGED, TOOLS),
     # A name it is given.
     "held = x.tools\nheld.clear()": (CHANGED, TOOLS),
-    "held = x.tools\nheld.append(y)": (ADDED_TO, TOOLS),
-    "held = x.tools\nheld += [y]": (ADDED_TO, TOOLS),
+    "held = x.tools\nheld.append(y)": (KEPT, TOOLS),
+    "held = x.tools\nheld += [y]": (KEPT, TOOLS),
     "held = x.tools\nheld *= 0": (CHANGED, TOOLS),
     "held = x.tools\nheld[0] = y": (CHANGED, TOOLS),
     "held = x.tools or []\nprint(held)": (HANDED_ON, TOOLS),
@@ -505,6 +551,10 @@ FOUND = {
     "class A:\n    held = x.tools": (HANDED_ON, TOOLS),
     "def f():\n    class A:\n        held = x.tools\n    return A": (HANDED_ON, TOOLS),
     "def f():\n    global held\n    held = x.tools": (HANDED_ON, TOOLS),
+    "def f():\n    held = None\n\n    def g():\n        nonlocal held\n        held = x.tools": (HANDED_ON, TOOLS),
+    # A name of each function's own, and each name in it.
+    "def f():\n    held = x.tools\n    len(held)\n\n\ndef g():\n    held = y.tools\n    held.pop()": (CHANGED, TOOLS),
+    "def f():\n    held = x.tools\n    kept = y.tools\n    len(held)\n    kept.pop()": (CHANGED, TOOLS),
     "def f():\n    held = x.tools\n    return held": (HANDED_ON, TOOLS),
     "def f():\n    held = x.tools\n    other = held\n    print(other)": (HANDED_ON, TOOLS),
     "y.z = x.tools": (HANDED_ON, TOOLS),
@@ -619,11 +669,16 @@ def test_a_change_is_found(code):
         "class A:\n    def __init__(self):\n        super().__init__()\n        B.__init__(self)",
         "class A:\n    def __setattr__(self, name, value):\n        super().__setattr__(name, value)\n        object.__setattr__(self, name, value)",
         "class A:\n    pass\n\n\na = A()\na.tools = []",
-        "a = {}\na.tools = []",
+        "class A:\n    pass\n\n\nA().tools.clear()",
         # The same lists, under another name.
         *(f"from agents import Agent\nsrc = Agent(name='src')\nsrc = {copy}" for copy in (
             "src.clone(name='b')", "src.model_copy()", "copy.copy(src)", "dataclasses.replace(src, name='b')",
         )),
+        # Another value under the name, in another scope or another class.
+        "from agents import Agent\nx = load('src')\nx = x.format()",
+        "from agents import Agent\nsrc = Agent(name='src')\n\n\ndef f():\n    src = load()\n    src = src.clone(tools=[])",
+        "from agents import Agent\n\n\nclass A:\n    def f(self):\n        self.x = Agent(name='a')\n\n\n"
+        "class B:\n    def f(self):\n        self.x = self.x.clone(tools=[])",
     ],
 )
 def test_a_read_changes_nothing(code):
@@ -644,9 +699,13 @@ _BUILDS = "from agents import Agent\nsrc = Agent(name='a', {})\n{}"
         (_BUILDS.format("tools=listed()", "src.tools.clear()"), CHANGED, {"src", "a"}, False),
         (_BUILDS.format("**options", "src.tools.clear()"), CHANGED, {"src", "a"}, False),
         (_BUILDS.format("tools=[t]", "b = src.clone(name='c')\nb.tools.clear()"), CHANGED, {"b", "c"}, False),
-        # What a call gives back is not shown to be a new agent.
-        (_BUILDS.format("tools=[t]", "b = make()\nb.tools.clear()"), CHANGED, {"b"}, False),
+        # What another call gives back is not shown to be an agent, whatever name it is given.
+        (_BUILDS.format("tools=[t]", "b = make()\nb.tools.clear()"), CHANGED, set(), False),
+        (_BUILDS.format("tools=[t]", "b = Client(name='a')\nb.tools.clear()"), CHANGED, set(), False),
+        (_BUILDS.format("tools=[t]", "b = text.replace('a', 'c')\nb.tools.clear()"), CHANGED, set(), False),
+        (_BUILDS.format("tools=[t]", "import copy\nb = copy.replace(src, name='c')\nb.tools.clear()"), CHANGED, {"b", "c"}, False),
         ("import agents\nsrc = agents.Agent(name='a')\nsrc.tools.clear()", CHANGED, {"src", "a"}, True),
+        ("from agents import Agent\nsrc = Agent('a')\nsrc.tools.clear()", CHANGED, {"src", "a"}, True),
         ("from google.adk.agents import LlmAgent as A\nsrc = A(name='a')\nsrc.tools.clear()", CHANGED, {"src", "a"}, True),
         # Another name for it, a name bound twice and a parameter: not shown.
         (_BUILDS.format("tools=[t]", "b = src\nb.tools.clear()"), CHANGED, set(), False),
@@ -656,11 +715,64 @@ _BUILDS = "from agents import Agent\nsrc = Agent(name='a', {})\n{}"
         (_BUILDS.format("tools=[t]", "src = src.clone(tools=[])"), REPLACED, {"src", "a"}, False),
         (_BUILDS.format("tools=[t]", "src = src.model_copy(update=x)"), REPLACED, {"src", "a"}, False),
         (_BUILDS.format("tools=[t]", "src = src.clone(**x)"), REPLACED, {"src", "a"}, False),
+        (_BUILDS.format("tools=[t]", "src = src.clone(name='b', tools=[])"), REPLACED, {"src", "a"}, False),
+        (_BUILDS.format("tools=[t]", "\n\ndef f():\n    global src\n    src = harden(src)"), REPLACED, {"src", "a"}, False),
+        (_BUILDS.format("tools=[t]", "x.y = src\nx.y = x.y.clone(tools=[])"), REPLACED, {"src", "a"}, False),
+        (
+            "from agents import Agent\n\n\nclass A:\n    def __init__(self):\n        self.x = Agent(name='a')\n\n"
+            "    def f(self):\n        self.x = self.x.clone(tools=[])",
+            REPLACED, {"a"}, False,
+        ),
     ],
 )
 def test_a_change_names_the_object_its_module_shows(code, kind, names, own_list):
     [change] = list_changes(ast.parse(code), code)
     assert (change.kind, change.names, change.own_list) == (kind, names, own_list)
+
+
+def test_a_name_replaced_again_and_again_is_one_change_each_time():
+    code = "from agents import Agent\nsrc = Agent(name='a')\n" + "src = src.clone(tools=[])\n" * 100
+    assert len(list_changes(ast.parse(code), code)) == 100
+
+
+def _work(code: str) -> int:
+    """What reading ``code`` takes: the calls it makes, and the steps of its generators."""
+
+    tree, steps, before = ast.parse(code), 0, sys.getprofile()
+
+    def count(frame, event, arg):
+        nonlocal steps
+        steps += event in {"call", "c_call"}
+
+    sys.setprofile(count)
+    try:
+        list_changes(tree, code)
+    finally:
+        sys.setprofile(before)
+    return steps
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        lambda n: "def f(agent):\n" + "    t = agent.tools\n    len(t)\n" * n,
+        lambda n: "def f(agent):\n" + "    t = agent.tools\n    t.pop()\n" * n,
+        lambda n: "def f(agent):\n" + "    t = vars(agent)['tools']\n    len(t)\n" * n,
+        lambda n: "def f(agent):\n" + "    t = getattr(agent, k)\n    len(t)\n" * n,
+        lambda n: "t = agent.tools\nlen(t)\n" * n,
+        lambda n: "def f(agent):\n" + "".join(f"    t{i} = agent.tools\n    len(t{i})\n" for i in range(n)),
+        lambda n: "".join(f"def f{i}(agent):\n    t = agent.tools\n    len(t)\n" for i in range(n)),
+        lambda n: "".join(f"t{i} = agent.tools\n" for i in range(n)),
+        lambda n: "from agents import Agent\n" + "a = Agent(name='a')\na.tools.clear()\n" * n,
+        lambda n: "from agents import Agent\na = Agent(name='a')\n" + "a = a.clone(tools=[])\n" * n,
+        lambda n: "from agents import Agent\nx.a = Agent(name='a')\n" + "x.a = x.a.clone(tools=[])\n" * n,
+        lambda n: "from agents import Agent\nb = Agent(name='a')\n" + "x.a = b\n" * n + "x.a = x.a.clone(tools=[])\n" * n,
+        lambda n: "from agents import Agent\n" + "make = other\n" * n + "".join(f"a{i} = make()\na{i}.tools.clear()\n" for i in range(n)),
+    ],
+)
+def test_twice_the_code_takes_twice_the_work(code):
+    # Not each change, or each assignment, times every use of a name.
+    assert _work(code(80)) < 2.05 * _work(code(40))
 
 
 # -- which rows it withholds ------------------------------------------------------
@@ -699,7 +811,7 @@ def _change(kind=CHANGED, capabilities=("tools",), names=("a",), own_list=True) 
         ("app.py", _change(REPLACED), True, True),
         ("app.py", _change(own_list=False), True, True),
         # A write that only adds to it: `main`'s own gap says what that doubts.
-        ("app.py", _change(ADDED_TO), False, True),
+        ("app.py", _change(KEPT), False, True),
         # What may be its list: only where `main` withholds.
         ("app.py", _change(HANDED_ON), False, True),
         ("app.py", _change(names=()), False, True),
@@ -771,6 +883,7 @@ def test_an_agent_of_the_same_name_in_another_file_is_another():
 
 def test_the_row_names_the_change_that_is_surest():
     base, head = _side("a" * 64, doubt=True), _side("b" * 64, doubt=True)
+    base.unread = ["cc.py"]
     base.changes = {
         "aa.py": [_change(HANDED_ON, EVERY, names=())],
         "app.py": [_change()],
@@ -788,6 +901,13 @@ def test_the_row_names_the_change_that_is_surest():
         [row], _ = compare(base, head)
         assert row["uncertainty"]["base"] == [_DOUBT, said]
         del base.changes[at]
+    # None seen: the one a reader recorded, and what was not read.
+    recorded = "An object's tools, handoffs, MCP servers or sub-agents are changed at aa.py:7."
+    base.gap(recorded, source="aa.py")
+    [row], _ = compare(base, head)
+    assert sorted(row["uncertainty"]["base"]) == [
+        recorded, "Not read, so what it changes of this agent's lists is not seen: cc.py.", _DOUBT
+    ]
 
 
 @FRAMEWORKS
@@ -805,6 +925,77 @@ def test_an_object_of_a_class_the_program_defines_is_another(tmp_path, framework
         tmp_path, {"app.py": app(framework, code), **others}, {"app.py": app(framework, code, body='x + "!"'), **others}
     )["src", "delete_record"]
     assert (row["change"] == "changed") is stated
+
+
+#: The scope one side leaves unread, and why: the files it adds there, the links
+#: (to another file of its tree), the cap, its submodules, and the part named.
+UNREAD = {
+    "past the cap": ({"z.py": ""}, {}, 1, {}, "z.py"),
+    "more past the cap": ({"y.py": "", "z.py": ""}, {}, 1, {}, "y.py and 1 more"),
+    "not parsed": ({"z.py": "def f(:\n"}, {}, 100, {}, "z.py"),
+    "hidden, not parsed": ({".app/z.py": "def f(:\n"}, {}, 100, {}, ".app/z.py"),
+    "not decoded": ({"z.py": b"x = '\xe9'\n"}, {}, 100, {}, "z.py"),
+    "in a directory discovery skips": ({"build/z.py": ""}, {}, 100, {}, "build/z.py"),
+    "linked file": ({}, {"z.py": "shared/z.py"}, 100, {}, "z.py"),
+    "linked directory": ({}, {"lib": "shared"}, 100, {}, "lib"),
+    "dangling link": ({}, {"z.py": "nowhere.py"}, 100, {}, "z.py"),
+    "submodule": ({}, {}, 100, {"app/vendor": "a" * 40}, "vendor"),
+}
+#: Of those, the ones that leave `main` with no doubt of its own about the row.
+MAIN_READS = {"past the cap", "more past the cap", "not parsed", "hidden, not parsed", "in a directory discovery skips", "submodule"}
+#: The same, where everything that may be the application's was read.
+READ = {
+    "link to a file that is read": ({}, {"z.py": "app/app.py"}, 100, {}),
+    "test not parsed": ({"tests/test_z.py": "def f(:\n"}, {}, 100, {}),
+    "linked test": ({}, {"tests/test_z.py": "nowhere.py"}, 100, {}),
+    "installed": ({"node_modules/z.py": "", "env/pyvenv.cfg": "", "env/z.py": "", ".cache/z.py": ""}, {}, 100, {}),
+    "not Python": ({"z.txt": "def f(:\n"}, {}, 100, {}),
+    "submodule outside the scope": ({}, {}, 100, {"vendor": "a" * 40}),
+}
+_RUN = "def main():\n    Runner.run_sync(src, 'hi')"
+
+
+def _scoped(tmp_path, side: str, app_text: str, files=None, links=None, cap=100, gitlinks=None) -> Observations:
+    tree = tmp_path / side
+    for name, text in {"app/app.py": app_text, "shared/z.py": "", **{f"app/{name}": text for name, text in (files or {}).items()}}.items():
+        (tree / name).parent.mkdir(parents=True, exist_ok=True)
+        (tree / name).write_bytes(text if isinstance(text, bytes) else text.encode())
+    for name, target in (links or {}).items():
+        (tree / "app" / name).parent.mkdir(parents=True, exist_ok=True)
+        (tree / "app" / name).symlink_to(tree / target)
+    return observe(discover(tree, "app", max_python_files=cap, gitlinks=gitlinks), max_python_files=cap, census=True)
+
+
+def _changed_with(tmp_path, framework: str, code: str, side: str, left: tuple) -> dict:
+    sides = {
+        name: _scoped(tmp_path, name, app(framework, code, body=body), *(left if name == side else ()))
+        for name, body in (("base", "x"), ("head", 'x + "!"'))
+    }
+    return settled(sides["base"], sides["head"])["src", "delete_record"]
+
+
+@FRAMEWORKS
+@pytest.mark.parametrize("side", ["base", "head"])
+@pytest.mark.parametrize("why", sorted(UNREAD))
+def test_a_side_not_all_read_withholds_a_row_only_1147_states(tmp_path, framework, side, why):
+    # What was not read may take the tool out of the list.
+    *left, named = UNREAD[why]
+    row = _changed_with(tmp_path / "doubted", framework, _RUN, side, left)
+    said = f"Not read, so what it changes of this agent's lists is not seen: {named}."
+    assert row["change"] == "not_established"
+    assert [(name, reason) for name, reasons in row["uncertainty"].items() for reason in reasons if "Not read" in reason] == [(side, said)]
+    if why in MAIN_READS:
+        # A row `main` states, it states whatever else was not read.
+        row = _changed_with(tmp_path / "stated", framework, "", side, left)
+        assert (row["change"], row["uncertainty"], row["caveats"]) == ("changed", {}, [])
+
+
+@FRAMEWORKS
+@pytest.mark.parametrize("why", sorted(READ))
+def test_a_side_all_read_states_a_row_only_1147_states(tmp_path, framework, why):
+    for side in ("base", "head"):
+        row = _changed_with(tmp_path / side, framework, _RUN, side, READ[why])
+        assert row["change"] == "changed" and row["caveats"]
 
 
 def test_a_list_handed_on_is_no_gap_and_leaves_the_comparison_complete(tmp_path):

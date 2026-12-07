@@ -967,7 +967,7 @@ def test_a_list_handed_on_that_names_no_agent_is_a_caveat_only_beside_the_agent(
     ("code", "said", "handed_on", "target"),
     [
         ("a.tools.clear()", "changes a.tools", False, "a"),
-        ("a.tools.append(t)", "adds to a.tools", False, "a"),
+        ("a.tools.append(t)", "changes a.tools", False, "a"),
         ("drop(a.tools)", "hands on a.tools", True, "a"),
         ("setattr(a, name, [])", "may change any list of a", True, "a"),
         ("import operator\noperator.attrgetter('tools')(a)", "hands on an object.tools", True, None),
@@ -979,6 +979,15 @@ def test_a_list_change_is_tied_to_what_its_module_imports(code, said, handed_on,
     index = _index({"svc/app.py": "", "main.py": "from svc.app import a\n" + code + "\n"})
     found = [(item.text, item.handed_on, item.target) for item in index.items if item.kind == "capability"]
     assert found == ([(said, handed_on, target)] if said else [])
+
+
+def test_one_name_given_two_lists_is_tied_to_each():
+    # What is done with a name is read once for each scope and name; whose list it is given is not.
+    given = "from svc.app import a, b\n\n\ndef f():\n    held = a.tools\n    held = b.tools\n    held.clear()\n    held = make().tools\n"
+    index = _index({"svc/app.py": "", "main.py": given})
+    assert [(item.line, item.text, item.target) for item in index.items if item.kind == "capability"] == [
+        (5, "changes a.tools", "a"), (6, "changes b.tools", "b"), (8, "changes make().tools", None),
+    ]
 
 
 def test_a_tied_write_is_set_aside_only_for_another_agent_the_comparison_read():

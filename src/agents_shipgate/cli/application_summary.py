@@ -27,7 +27,7 @@ import re
 from collections import Counter
 from typing import Any
 
-from agents_shipgate.cli.application_caveats import UNREAD_CALL_MARKER
+from agents_shipgate.cli.application_caveats import OUTSIDE_CALL_MARKER
 
 #: The most tools a finding describes one line each.
 MAX_TOOL_LINES = 4
@@ -1068,7 +1068,7 @@ def _caveat_lines(summary: dict[str, Any]) -> list[str]:
     states, lists, them = ("states its", "the list", "it") if rows == 1 else ("state their", "the lists", "them")
     # A row whose one cause is an unread call of its builder is stated whatever
     # some other object's list has done to it (``_settle_row``, #1148).
-    held = {row for cause in caveats if UNREAD_CALL_MARKER not in cause["example"] for row in cause["rows"]}
+    held = {row for cause in caveats if OUTSIDE_CALL_MARKER not in cause["example"] for row in cause["rows"]}
     unchanged = f". No file read was seen to change {lists}; the rest of the program, and code outside those files,"
     if not all(held.issuperset(cause["rows"]) for cause in caveats):
         unchanged = "; the rest of the program"

@@ -235,29 +235,39 @@ that would state its change is then withheld, and names that one:
   a write to its own agent's list, in the file that builds the agent: `agent.tools = [...]`,
   `del agent.tools[0]`, `agent.tools.remove(t)`, `setattr(agent, "tools", …)`,
   or the agent replaced under its own name (`agent = agent.clone(tools=[...])`).
-  A write that only adds to the list (`agent.tools.append(t)`) takes no tool
-  out; it is the limit on the agent it is below.
+  A write that takes no tool out (`agent.tools.append(t)`,
+  `agent.tools = [*agent.tools, t]`, `agent.tools.reverse()`) is the limit on
+  the agent it is below.
 - **Any other row whose every reason is the rest of the program**, and one whose every
   reason [the search below](#when-a-doubt-is-raised-at-all) answered, is stated
   only where nothing in the files read may have changed the list, on a side that
   builds the agent. It is withheld by a write to a list of that kind in any file,
   unless it is certainly another object's (a method's own `self.tools`, an
   instance of a class the program defines, another agent's list that no other
-  object holds). It is withheld by the list, the agent's namespace
-  (`agent.__dict__`, `vars(agent)`) or the agent going anywhere the comparison
-  does not recognise as only reading it: a call it is handed to
-  (`drop(agent.tools)`, `list.remove(agent.tools, t)`, another agent's
-  `Agent(tools=agent.tools)`), a name another module may use, a method of the
-  list that is not called there (`map(agent.tools.remove, …)`), an attribute
-  set by a computed name (`setattr(agent, name, v)`). And it is withheld by a
-  change a reader recorded in `coverage_gaps` for the agent, or for none.
+  object holds). It is withheld by the list, or the agent's namespace
+  (`agent.__dict__`, `vars(agent)`), going anywhere the comparison does not
+  recognise as only reading it: a call it is handed to (`drop(agent.tools)`,
+  `list.remove(agent.tools, t)`, another agent's `Agent(tools=agent.tools)`), a
+  name another module may use, a method of the list that is not called there
+  (`map(agent.tools.remove, …)`); and by an attribute set by a computed name
+  (`setattr(agent, name, v)`). It is withheld by a change a reader recorded in
+  `coverage_gaps` for the agent, or for none. And it is withheld where that side
+  left any of its scope's Python unread, whatever the cause (a file past
+  `--max-python-files`, one that does not parse or decode, one in a directory
+  discovery skips such as `build`, a linked file or directory, a submodule): the
+  row names the first such part.
 
-None of these is itself a coverage gap: they are read for `diff --application`
-alone, and move nothing but the row they withhold. What no file read shows is
-not seen: code the program calls outside them (an installed package the agent
-is handed to, the framework's own runner included), a file outside the scope
-(which the search below reads, for an agent it answered a doubt of), a test. The
-`Caveats:` line says so, where each row it counts was read for any such change.
+The changes themselves are no coverage gap: they are read for
+`diff --application` alone, and move only the rows they withhold and, with one
+withheld, the status. What no file read shows is not seen: code the program
+calls outside them (an installed package the agent is handed to, the
+framework's own runner included), a file outside the scope (which the search
+below reads, for an agent it answered a doubt of), a test, a notebook or a
+script not named `*.py`. Nor is a method called with the agent as its
+`self` (`Cleaner.strip(agent)`), since a method's `self.tools` is taken as its
+own instance's. The `Caveats:` line says that a row is only as read, and that
+no file read was seen to change its list only where every row it counts was
+read for that: not where one has no caveat but a call of its builder.
 
 A comparison with any caveat, as with any withheld candidate, is `partial`;
 `compared` keeps its meaning. The text leads with the findings that state a

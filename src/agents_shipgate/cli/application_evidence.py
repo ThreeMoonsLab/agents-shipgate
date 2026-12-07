@@ -58,8 +58,6 @@ from pathlib import PurePosixPath
 
 from agents_shipgate.core.python_source import parse_python
 from agents_shipgate.inputs.agent_list_changes import (
-    ADDED_TO,
-    CHANGED,
     HANDED_ON,
     REPLACED,
     ListChange,
@@ -1590,7 +1588,7 @@ class _ModuleScan:
 def _said(change: ListChange) -> str:
     """What a change does, as the line that names it says it."""
 
-    verb = {CHANGED: "changes", ADDED_TO: "adds to", HANDED_ON: "hands on"}[change.kind]
+    verb = "hands on" if change.kind == HANDED_ON else "changes"
     owner = "an object" if change.receiver is None else _short(change.receiver)
     if len(change.capabilities) > 1:
         return f"may change any list of {owner}"

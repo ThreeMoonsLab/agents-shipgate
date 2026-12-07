@@ -36,7 +36,7 @@ from test_application_evidence import _steps
 from test_application_list_changes import _change, _side
 from typer.testing import CliRunner
 
-from agents_shipgate.cli import application_evidence
+from agents_shipgate.cli import application_diff, application_evidence
 from agents_shipgate.cli.application_caveats import ELSEWHERE, reason_class
 from agents_shipgate.cli.application_diff import _comparison_status, compare
 from agents_shipgate.cli.application_evidence import build_index
@@ -285,7 +285,14 @@ _WRITTEN = "Other code may change what 'a' holds at run time: main.py:3 changes 
 @pytest.mark.parametrize("doubt", ["none", "left", "answered"])
 @pytest.mark.parametrize(
     ("change", "stated_by_main", "only_1147"),
-    [(_change(), True, True), (_change(HANDED_ON), False, True), (_change(names=()), False, True), (None, False, False)],
+    [
+        (_change(), True, True),
+        (_change(HANDED_ON), False, True),
+        (_change(names=()), False, True),
+        # A part of the scope not read, which may change the list.
+        ("unread", False, True),
+        (None, False, False),
+    ],
 )
 def test_an_unread_call_is_no_doubt_a_reader_left(change, stated_by_main, only_1147, doubt, called, row):
     """Which list change withholds a row is what it is without the call; the row names the call either way."""
@@ -302,8 +309,10 @@ def test_an_unread_call_is_no_doubt_a_reader_left(change, stated_by_main, only_1
     for tool in (None, "t"):
         # As `_outside_callers` records it: after the evidence is weighed.
         sides[called].gap(_CALLED, source="app.py", agent="a", tool=tool, doubts=(DOUBT_CONSTRUCTION,))
-    sides[called].unread_calls.add(_CALLED)
-    if change is not None:
+    sides[called].outside_calls.add(_CALLED)
+    if change == "unread":
+        sides[called].unread = ["zz.py"]
+    elif change is not None:
         sides[called].changes["app.py"] = [change]
     if row != "changed":
         del sides["base" if row == "added" else "head"].bindings["app.py", "a", "t"]
@@ -313,7 +322,47 @@ def test_an_unread_call_is_no_doubt_a_reader_left(change, stated_by_main, only_1
     said = {caveat["reason"] for caveat in found["caveats"]} | set().union(*found["uncertainty"].values())
     assert _CALLED in said
     assert (_WRITTEN in said) is (doubt != "none")
+    assert any(reason.endswith("is not seen: zz.py.") for reason in said) is (change == "unread" and withheld)
     assert _comparison_status(sides["base"], sides["head"], read_same, [found]) == "partial"
+
+
+@pytest.mark.parametrize(
+    ("part", "args", "change"),
+    [
+        # What `main` states, and what it withholds, with that part not read.
+        ({"svc/build/zz.py": "X = 1\n"}, (), "removed"),
+        ({"svc/zz.py": "X = 1\n"}, ("--max-python-files", "3"), "not_established"),
+    ],
+    ids=["in_a_directory_discovery_skips", "past_the_cap"],
+)
+def test_a_part_of_the_scope_not_read_leaves_the_call_said(repo, part, args, change):
+    base = commit(repo, _base("sdk", **{"main.py": MAIN}, **part))
+    head = commit(repo, {"svc/default_agent.py": AFTER})
+    result = run(repo, base, head, *args)
+    assert result["comparison_status"] == "partial"
+    row = _removed(result)
+    assert row["change"] == change
+    reasons = {"base": set(), "head": set(), **row["uncertainty"]}
+    for caveat in row["caveats"]:
+        reasons[caveat["side"]] |= {caveat["reason"]}
+    assert all(any("the repository's main.py:3 calls build" in reason for reason in said) for said in reasons.values())
+
+
+def test_a_file_the_caller_search_reads_is_not_read_for_what_it_does_to_a_list(repo, monkeypatch):
+    """The two ask different questions of different files (#1249): a search for calls reads no list change."""
+
+    sides = []
+    compared = application_diff.compare
+    monkeypatch.setattr(application_diff, "compare", lambda base, head, **rest: sides.extend((base, head)) or compared(base, head, **rest))
+    unread = {".app/zz.py": MAIN + "def f(:\n", "build/zz.py": MAIN}
+    base = commit(repo, _base("sdk", **{f"svc/{path}": source for path, source in unread.items()}, **{"svc/zz.pyw": MAIN}))
+    head = commit(repo, {"svc/default_agent.py": AFTER})
+    assert run(repo, base, head)["comparison_status"] == "partial"
+    assert len(sides) == 2
+    for side in sides:
+        assert side.outside_calls
+        assert side.unread == sorted(unread)
+        assert side.changes.keys().isdisjoint([*unread, "zz.pyw"])
 
 
 _CENSUS = "the constructor caller census is not established: app.py:40"
