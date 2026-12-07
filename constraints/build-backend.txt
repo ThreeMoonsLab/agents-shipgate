@@ -19,11 +19,14 @@
 # there governs this file too. Every distribution named here that is also in
 # constraints/dev.txt must be pinned to the same version, or the second install
 # would silently move the first one's closure;
-# scripts/verify_dependency_lock.py enforces that.
+# scripts/verify_dependency_lock.py enforces that. The same holds for
+# constraints/release-publish.txt, which CI's `dependency-floors` job installs
+# beside this file and which also pins `packaging`, so refresh the three
+# together.
 #
 # Regenerate with:
 #
-#     python scripts/update_locks.py constraints/build-backend.txt
+#     python scripts/update_locks.py constraints/build-backend.txt constraints/dev.txt constraints/release-publish.txt
 #     python scripts/verify_dependency_lock.py
 #
 # (that runs `uv pip compile --universal --generate-hashes` and restores this
