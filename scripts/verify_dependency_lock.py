@@ -208,6 +208,10 @@ LOCK_TARGETS: tuple[LockTarget, ...] = (
 # the closure that was tested is not the closure that ends up installed.
 CO_INSTALLED: tuple[tuple[str, ...], ...] = (
     ("constraints/dev.txt", "constraints/build-backend.txt"),
+    # ci.yml's `dependency-floors` job installs both into one tools environment,
+    # and both pin `packaging` since the publication toolchain gained
+    # pypi-attestations (#573).
+    ("constraints/release-publish.txt", "constraints/build-backend.txt"),
     # The Action's source route installs both into its own environment.
     ("constraints/action-runtime.txt", "constraints/build-backend.txt"),
     # Not installed together any more (the Action installs into an environment
