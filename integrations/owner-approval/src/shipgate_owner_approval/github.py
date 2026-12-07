@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import functools
 import re
 import time
 from collections.abc import Callable
@@ -11,11 +12,22 @@ import httpx
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding
 
-from .models import Policy, Refused, Scope, canonical, digest
+from .models import Policy, Refused, Scope, Settled, Unmerged, canonical, digest
 
 
 def b64(data: bytes) -> str:
     return base64.urlsafe_b64encode(data).rstrip(b"=").decode()
+
+
+def shaped(method):
+    """Refuse a response whose shape differs from the documented one."""
+    @functools.wraps(method)
+    def call(*args, **kwargs):
+        try:
+            return method(*args, **kwargs)
+        except (AttributeError, IndexError, KeyError, TypeError):
+            raise Refused("github_payload_invalid") from None
+    return call
 
 
 class GitHub:
@@ -69,6 +81,23 @@ class GitHub:
         self.token, self.token_until = data["token"], now + 3000
         return self.token
 
+    @shaped
+    def ready(self, scope: Scope) -> str:
+        """Return the token for one merge call, after a last read of the PR.
+
+        Everything here happens before the dispatch is reserved, so a failure is
+        never recorded as an uncertain remote outcome. The merge call pins the
+        head only. Reading the base branch and title this late leaves a PR edit
+        the time of one request, and the readback refuses what slips through.
+        """
+        token = self.access_token()
+        pr = self._request("GET", self.root + f"/pulls/{scope.pr}", token)
+        if (pr["state"] != "open" or pr["base"]["ref"] != scope.base_ref
+                or pr["base"]["sha"] != scope.base_sha or pr["head"]["sha"] != scope.head_sha
+                or f"{pr['title']} (#{scope.pr})" != scope.commit_title):
+            raise Refused("pr_changed_before_dispatch")
+        return token
+
     def api(self, path, method="GET", body=None, diff=False):
         return self._request(method, path, self.access_token(), body, diff)
 
@@ -76,6 +105,7 @@ class GitHub:
     def root(self):
         return "/repos/" + self.policy.repository
 
+    @shaped
     def owner(self):
         data = self.api(self.root + f"/collaborators/{self.policy.owner_login}/permission")
         user = data.get("user") or {}
@@ -104,21 +134,34 @@ class GitHub:
                 raise Refused("ruleset_identity_missing")
             if identifier in rule_sets:
                 continue
-            source = rule.get("ruleset_source_type")
-            if source == "Repository":
-                path = self.root + f"/rulesets/{identifier}"
-            elif source == "Organization":
-                path = "/orgs/" + self.policy.repository.split("/")[0] + f"/rulesets/{identifier}"
-            else:
+            # The repository endpoint also serves a ruleset inherited from the
+            # organization, and answers the bypass question for this repository.
+            # The organization endpoint needs a permission this App does not hold.
+            if rule.get("ruleset_source_type") not in {"Repository", "Organization"}:
                 raise Refused("ruleset_source_unsupported")
-            configuration = self.api(path)
+            configuration = self.api(self.root + f"/rulesets/{identifier}")
             if configuration.get("enforcement") != "active":
                 raise Refused("ruleset_not_active")
-            for actor in configuration.get("bypass_actors", []):
-                if actor.get("actor_type") == "Integration" and actor.get("actor_id") == self.app_id:
-                    raise Refused("merge_app_must_not_bypass_rules")
+            self._no_bypass(configuration)
             rule_sets[identifier] = configuration
         return rule_sets
+
+    def _no_bypass(self, configuration):
+        # GitHub answers this for the token that asks, here the merge App itself.
+        # A missing answer is not an answer of "never".
+        if configuration.get("current_user_can_bypass") != "never":
+            raise Refused("merge_app_must_not_bypass_rules")
+        # GitHub returns the actor list only to a caller that can write the
+        # ruleset, so its absence proves nothing and the check above carries the
+        # App's own case. When the list is returned, V1 supports no bypass actor.
+        actors = configuration.get("bypass_actors", [])
+        if not isinstance(actors, list):
+            raise Refused("github_payload_invalid")
+        if any(actor.get("actor_type") == "Integration" and actor.get("actor_id") == self.app_id
+               for actor in actors):
+            raise Refused("merge_app_must_not_bypass_rules")
+        if actors:
+            raise Refused("ruleset_bypass_actors_not_supported")
 
     def _check_policy(self, rules):
         required = [r["parameters"] for r in rules if r["type"] == "required_status_checks"]
@@ -143,11 +186,22 @@ class GitHub:
                 raise Refused("required_check_not_successful")
 
     def _rules_and_checks(self, head):
-        rules = self.api(self.root + "/rules/branches/" + self.policy.base_ref)
+        rules = self._pages(self.root + "/rules/branches/" + self.policy.base_ref)
         rule_sets = self._ruleset_configurations(rules)
         self._checks(head, self._check_policy(rules))
         return digest({"rules": rules, "configurations": rule_sets})
 
+    @staticmethod
+    def _title(info):
+        title = info.get("title")
+        # Git trims a commit's subject line, so only a trimmed title can be compared
+        # with the merge commit afterwards.
+        if (not isinstance(title, str) or not title or title != title.strip() or len(title) > 256
+                or re.search(r"[\x00-\x1f\x7f]", title)):
+            raise Refused("pr_title_not_supported")
+        return title
+
+    @shaped
     def observe(self, pr: int) -> dict:
         if type(pr) is not int or pr <= 0:
             raise Refused("invalid_pr")
@@ -160,7 +214,7 @@ class GitHub:
                 or info["base"]["repo"].get("private") is not False
                 or info["head"]["repo"]["id"] != self.policy.repository_id):
             raise Refused("pr_not_eligible")
-        head, base = info["head"]["sha"], info["base"]["sha"]
+        head, base, title = info["head"]["sha"], info["base"]["sha"], self._title(info)
         if not all(isinstance(s, str) and re.fullmatch(r"[0-9a-f]{40}", s) for s in (head, base)):
             raise Refused("github_commit_identity_invalid")
         compare = self.api(self.root + f"/compare/{base}...{head}")
@@ -177,32 +231,50 @@ class GitHub:
         diff = self.api(self.root + f"/pulls/{pr}", diff=True)
         commit = self.api(self.root + f"/git/commits/{head}")
         after = self.api(self.root + f"/pulls/{pr}")
-        if after["head"]["sha"] != head or after["base"]["sha"] != base:
+        if (after["head"]["sha"] != head or after["base"]["sha"] != base
+                or after.get("title") != title):
             raise Refused("pr_changed_during_observation")
         return {"head_sha": head, "head_tree": commit["tree"]["sha"], "base_sha": base,
                 "author_id": info["user"]["id"], "rules_id": rules_id,
-                "diff": diff}
+                "title": title, "diff": diff}
 
-    def merge(self, scope: Scope):
+    def merge(self, scope: Scope, token: str):
         # Synchronous API only. No stacked-PR expansion, force, admin bypass or auto-merge.
-        return self.api(self.root + f"/pulls/{scope.pr}/merge", "PUT",
-                        {"sha": scope.head_sha, "merge_method": scope.merge_method})
+        # The commit text is sent explicitly, so GitHub never derives it from a
+        # PR title or body edited after approval.
+        # The token comes from `ready`, so this is the only request made here.
+        return self._request("PUT", self.root + f"/pulls/{scope.pr}/merge", token,
+                             {"sha": scope.head_sha, "merge_method": scope.merge_method,
+                              "commit_title": scope.commit_title,
+                              "commit_message": scope.commit_message})
 
+    @staticmethod
+    def _commit_text(scope: Scope) -> str:
+        return (scope.commit_title + "\n\n" + scope.commit_message).rstrip()
+
+    @shaped
     def result(self, scope: Scope) -> dict | None:
+        """Return the approved merge, None while undecided, or raise Settled."""
         pr = self.api(self.root + f"/pulls/{scope.pr}")
-        if not pr.get("merged"):
+        if pr.get("merged") is not True:
+            # The merge call pins the approved head and needs an open PR.
+            if pr["state"] != "open":
+                raise Unmerged("pr_closed_without_merge")
+            if pr["head"]["sha"] != scope.head_sha:
+                raise Unmerged("pr_head_changed_without_merge")
             return None
-        sha = pr.get("merge_commit_sha")
+        sha = pr["merge_commit_sha"]
         commit = self.api(self.root + f"/git/commits/{sha}")
         if (pr["head"]["sha"] != scope.head_sha or pr["base"]["ref"] != scope.base_ref
-                or commit["tree"]["sha"] != scope.head_tree):
-            raise Refused("merged_result_differs_from_approved_tree")
+                or commit["tree"]["sha"] != scope.head_tree
+                or commit["message"].rstrip() != self._commit_text(scope)):
+            raise Settled("merged_result_differs_from_approved_tree")
         if len(commit["parents"]) != 1:
-            raise Refused("unexpected_merge_method")
+            raise Settled("unexpected_merge_method")
         parent = commit["parents"][0]["sha"]
         for base, head in ((scope.base_sha, parent), (parent, scope.head_sha)):
             comparison = self.api(self.root + f"/compare/{base}...{head}")
-            if comparison.get("status") not in {"ahead", "identical"} or comparison.get("behind_by") != 0:
-                raise Refused("merged_base_outside_approved_history")
+            if comparison["status"] not in {"ahead", "identical"} or comparison["behind_by"] != 0:
+                raise Settled("merged_base_outside_approved_history")
         return {"merge_sha": sha, "tree_sha": commit["tree"]["sha"], "pr": scope.pr,
                 "merged_by": (pr.get("merged_by") or {}).get("id")}

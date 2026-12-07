@@ -23,9 +23,8 @@ class Store:
                 result TEXT, error TEXT, evidence TEXT NOT NULL);
               CREATE TABLE IF NOT EXISTS credentials (
                 id TEXT PRIMARY KEY, public_key BLOB NOT NULL, counter INTEGER NOT NULL);
-              CREATE TABLE IF NOT EXISTS challenges (
-                id TEXT PRIMARY KEY, request_id TEXT NOT NULL, action TEXT NOT NULL,
-                challenge BLOB NOT NULL, expires INTEGER NOT NULL);
+              CREATE TABLE IF NOT EXISTS consumed (
+                nonce TEXT PRIMARY KEY, expires INTEGER NOT NULL);
               CREATE TABLE IF NOT EXISTS events (
                 sequence INTEGER PRIMARY KEY AUTOINCREMENT, request_id TEXT NOT NULL,
                 time INTEGER NOT NULL, event TEXT NOT NULL, payload TEXT NOT NULL);
@@ -92,6 +91,18 @@ class Store:
         if state not in {"merged", "failed", "invalidated"}:
             raise ValueError("invalid terminal state")
         with self.transaction() as db:
-            db.execute("UPDATE requests SET state=?,result=? WHERE id=? AND state='dispatched'",
-                       (state, canonical(result).decode(), request_id))
+            done = db.execute("UPDATE requests SET state=?,result=? WHERE id=? AND state='dispatched'",
+                              (state, canonical(result).decode(), request_id))
+            # The audit trail records a transition only when one happened.
+            if done.rowcount != 1:
+                raise Refused("not_dispatched")
             self.event(db, request_id, now, state, result)
+
+    def dispatched(self) -> list[tuple[str, int]]:
+        """Every reserved request without a recorded outcome, with its dispatch time."""
+        with self.transaction() as db:
+            rows = db.execute(
+                "SELECT r.id AS id, MAX(e.time) AS time FROM requests r JOIN events e "
+                "ON e.request_id=r.id AND e.event='dispatched' WHERE r.state='dispatched' "
+                "GROUP BY r.id").fetchall()
+            return [(row["id"], row["time"]) for row in rows]

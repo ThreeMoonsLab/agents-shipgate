@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -30,14 +31,23 @@ class Verifier:
             raise Refused("trusted_command_failed")
         return result.stdout.decode()
 
+    def _checkout_root(self, observed: dict) -> Path:
+        root = self.data / "checkouts" / (observed["head_sha"] + "-" + observed["base_sha"])
+        root.mkdir(parents=True, exist_ok=True)
+        # One checkout serves a request's preparation and its execution. Every
+        # other one is a finished or abandoned range, and each holds a full fetch.
+        for other in root.parent.iterdir():
+            if other != root:
+                shutil.rmtree(other, ignore_errors=True)
+        return root
+
     def check(self, observed: dict) -> dict:
         if not all(re.fullmatch(r"[0-9a-f]{40}", observed.get(k, ""))
                    for k in ("head_sha", "head_tree", "base_sha")):
             raise Refused("invalid_verification_subject")
         if self.run([self.python, "-I", self.helper, "identity"], self.data).strip() != self.policy.engine_id:
             raise Refused("trusted_engine_changed")
-        root = self.data / "checkouts" / (observed["head_sha"] + "-" + observed["base_sha"])
-        root.mkdir(parents=True, exist_ok=True)
+        root = self._checkout_root(observed)
         if self.python.resolve().is_relative_to(root):
             raise Refused("engine_inside_candidate")
         git = [self.git, "-c", "core.hooksPath=/dev/null", "-c", "protocol.file.allow=never"]

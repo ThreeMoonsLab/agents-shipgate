@@ -4,7 +4,7 @@ Reviewed against main `664422bdd80f82d7175aa93378ed9e7274732d84`.
 The runtime lives entirely in this optional integration. Its distribution-surface
 entry is registered in the repository's existing documentation and parity test.
 Existing core verification rules, signatures, policies, CI and agent instructions
-are unchanged.
+are unchanged. A later revision added one CI job that runs this suite.
 
 ## Development stages
 
@@ -46,6 +46,43 @@ are unchanged.
   registered and validation/routing functions are split by responsibility.
   Neither the complexity limits nor their baseline was relaxed.
 
+## Findings addressed after external review
+
+- The bypass check read `bypass_actors`, which GitHub withholds from a token
+  that cannot write the ruleset. An absent list passed. The service now requires
+  `current_user_can_bypass: never` for its own token and refuses any listed actor.
+- The squash commit title came from the PR title at merge time, outside the
+  signed scope. The title and message are now signed, sent explicitly and
+  compared with the observed merge commit.
+- A merge GitHub did not perform could leave the ledger `dispatched` with no
+  supported way out, blocking every later request. Token acquisition now
+  precedes the reservation. 401 and 429 are definite refusals. A closed PR, a
+  moved head, a different merge and an unmerged PR after the waiting period are
+  recorded as `failed`. An unreadable outcome still decides nothing.
+- New options cancelled the owner's outstanding challenge, which let a caller
+  without a passkey block a revocation, and every posted decision spent a GitHub
+  request before the challenge was looked up. Challenges are now authenticated
+  and unstored, so none can be displaced, and the GitHub read follows the check.
+- Agent calls waited on one lock inside the shared worker pool, so enough of
+  them stopped the owner's endpoints from answering. They are refused while
+  another verification or dispatch runs.
+- The merge call could obtain a token after the reservation, and the base branch
+  was last read during verification. The token and one more read of the PR now
+  precede the reservation, and the merge call uses the token it is handed.
+- The readback compared the commit title only. It compares the whole message.
+  A closed PR or moved head is recorded only after two minutes, because either
+  can be undone while a call is in flight.
+- A response of an unexpected shape raised an internal error. It is a refusal.
+  The ledger records a terminal event only when the transition happened. Old
+  checkouts are removed. MCP tool names no longer contain dots.
+- The suite did not run in repository CI. The `owner approval` job runs it,
+  with every install hashed, over a pinned pair of `main` commits.
+
+Still open for the pilot and the operator: whether GitHub reports
+`current_user_can_bypass` for an App installation as documented, whether GitHub
+returns a supplied squash message unchanged, and whether the `owner approval`
+job is added to the ruleset's required checks.
+
 ## Validation coverage
 
 The integration tests use real WebAuthn verification and Ed25519 signatures with
@@ -67,9 +104,10 @@ The coding agent performed this implementation review. Independent security
 review remains valuable before enabling production merges.
 
 The integration suite has separate dependencies and a separate pytest entry
-point. The repository's existing default CI does not install or run this suite.
-The deployment pipeline must run the documented integration test command before
-promoting an updated service. Updating this service through itself is refused.
+point. The repository's `owner approval` CI job installs the hashed lock in its
+own environment and runs the suite, including the installed-engine test, on
+every pull request. A deployment pipeline must still run the documented command
+against the engine it deploys. Updating this service through itself is refused.
 
 The service relies on an independently administered runtime and on GitHub's
 strict branch protection remaining enforced. The REST merge API does not expose

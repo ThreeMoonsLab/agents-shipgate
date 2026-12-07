@@ -29,7 +29,7 @@ class Options(Payload):
 
 
 class Answer(Payload):
-    challenge_id: str = Field(max_length=100)
+    challenge_id: str = Field(max_length=1000)
     credential: dict
 
 
@@ -84,7 +84,8 @@ class Routes:
 
     def execute_background(self, identifier):
         try:
-            self.service.execute(identifier)
+            # Only the owner's passkey starts this call, so it may wait its turn.
+            self.service.execute(identifier, wait=True)
         except Refused as exc:
             with self.service.store.transaction() as db:
                 self.service.store.event(db, identifier, self.service.now(), "execution_refused", {"reason": str(exc)})

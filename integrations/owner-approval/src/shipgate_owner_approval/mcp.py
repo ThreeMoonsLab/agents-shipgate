@@ -12,10 +12,10 @@ import httpx
 from .main import private_file
 
 TOOLS = (
-    ("review.prepare", "Prepare an immutable owner review for a ready PR", "pr", "integer"),
-    ("review.status", "Read the current request state and authorization scope", "request_id", "string"),
-    ("merge.execute", "Execute an existing owner authorization, after fresh verification", "request_id", "string"),
-    ("merge.result", "Read execution state and any signed merge receipt", "request_id", "string"),
+    ("review_prepare", "Prepare an immutable owner review for a ready PR", "pr", "integer"),
+    ("review_status", "Read the current request state and authorization scope", "request_id", "string"),
+    ("merge_execute", "Execute an existing owner authorization, after fresh verification", "request_id", "string"),
+    ("merge_result", "Read execution state and any signed merge receipt", "request_id", "string"),
 )
 
 
@@ -51,7 +51,7 @@ class Adapter:
             raise ValueError("unknown tool or invalid arguments")
         import re
         value = args[spec[2]]
-        if name == "review.prepare":
+        if name == "review_prepare":
             if type(value) is not int or value <= 0:
                 raise ValueError("invalid PR")
             path, method, body = "/agent/requests", "POST", {"pr": value}
@@ -59,7 +59,7 @@ class Adapter:
             if not isinstance(value, str) or not re.fullmatch(r"[0-9a-f]{64}", value):
                 raise ValueError("invalid request ID")
             path, method, body = "/agent/requests/" + value, "GET", None
-            if name == "merge.execute":
+            if name == "merge_execute":
                 path, method, body = path + "/execute", "POST", {}
         response = self.client.request(method, self.origin + path, json=body,
                                        headers={"Authorization": "Bearer " + self.token})

@@ -14,6 +14,7 @@ import secrets
 import threading
 import time
 from collections.abc import Callable
+from contextlib import contextmanager
 
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -31,10 +32,21 @@ from webauthn.helpers.structs import (
 )
 
 from .evidence import classify
-from .models import Decision, Policy, Refused, Scope, canonical, digest
+from .models import Decision, Policy, Refused, Scope, Settled, Unmerged, canonical, digest
 from .store import Store
 
 DOMAIN = b"agents-shipgate:owner-merge-decision:v1\x00"
+# GitHub ends a REST request it cannot finish within seconds, and the merge call is
+# synchronous. A PR still open and unmerged this long after dispatch was not merged
+# by that call.
+UNOBSERVED_MERGE_SECONDS = 900
+# A closed PR can be reopened and a moved head pushed back while a call is still
+# in flight. After this long no call from the dispatch can be.
+UNMERGED_SETTLE_SECONDS = 120
+CHALLENGE_DOMAIN = b"agents-shipgate:owner-challenge:v1\x00"
+# Remote refusals that are sent before GitHub performs any merge.
+NOT_MERGED = frozenset("github_request_refused_" + str(status)
+                       for status in (400, 401, 403, 404, 405, 409, 422, 429))
 
 
 def decode(value: str) -> bytes:
@@ -53,6 +65,23 @@ class Service:
         self.key, self.enrollment_secret, self.clock = signing_key, enrollment_secret, clock
         self.issuer = hashlib.sha256(signing_key.public_key().public_bytes_raw()).hexdigest()
         self.lock = threading.Lock()
+        # Challenges are authenticated, not stored. A restart ends the outstanding ones.
+        self.challenge_key = secrets.token_bytes(32)
+
+    @contextmanager
+    def _serial(self, wait: bool):
+        """One verification or dispatch at a time.
+
+        A caller holding only the agent token is refused while another one runs.
+        Waiting callers would otherwise occupy every worker thread, and the
+        owner's revocation is served by the same threads.
+        """
+        if not self.lock.acquire(blocking=wait):
+            raise Refused("service_busy")
+        try:
+            yield
+        finally:
+            self.lock.release()
 
     def now(self):
         return int(self.clock())
@@ -68,11 +97,16 @@ class Service:
                       head_tree=obs["head_tree"], base_sha=obs["base_sha"],
                       policy_id=digest(self.policy), engine_id=self.policy.engine_id,
                       evidence_id=digest(evidence["identity"]), rules_id=obs["rules_id"],
-                      diff_sha256=hashlib.sha256(obs["diff"].encode()).hexdigest(), review_items=items)
+                      diff_sha256=hashlib.sha256(obs["diff"].encode()).hexdigest(),
+                      commit_title=f"{obs['title']} (#{pr})",
+                      commit_message=("Merged by Agents Shipgate owner approval.\n\n"
+                                      f"Approved-Head: {obs['head_sha']}\n"
+                                      f"Approved-Tree: {obs['head_tree']}"),
+                      review_items=items)
         return scope, obs["diff"], evidence
 
     def prepare(self, pr: int):
-        with self.lock:
+        with self._serial(wait=False):
             scope, diff, evidence = self.inspect(pr)
             request_id = digest({"scope": scope.model_dump(mode="json"), "nonce": secrets.token_hex(32)})
             self.store.put(request_id, scope, diff, self.now(), evidence)
@@ -82,8 +116,7 @@ class Service:
     def options(self, request_id: str, action: str, enrollment_secret: str = ""):
         if action not in {"approve", "revoke", "register"}:
             raise Refused("unknown_action")
-        now, challenge_id = self.now(), secrets.token_urlsafe(32)
-        challenge = secrets.token_bytes(32)
+        now, challenge = self.now(), secrets.token_bytes(32)
         with self.store.transaction() as db:
             credentials = db.execute("SELECT * FROM credentials").fetchall()
             if action == "register":
@@ -109,22 +142,52 @@ class Service:
                     allow_credentials=[PublicKeyCredentialDescriptor(id=decode(c["id"]))
                                        for c in credentials],
                     user_verification=UserVerificationRequirement.REQUIRED)
-            db.execute("DELETE FROM challenges WHERE expires<=?", (now,))
-            # Bound both expiry and outstanding storage. New options supersede old ones
-            # for the same operation, with no effect on an existing signed decision.
-            db.execute("DELETE FROM challenges WHERE request_id=? AND action=?", (request_id, action))
-            db.execute("INSERT INTO challenges VALUES(?,?,?,?,?)",
-                       (challenge_id, request_id, action, challenge,
-                        now + self.policy.challenge_ttl_seconds))
-        return {"challenge_id": challenge_id, "options": json.loads(options_to_json(options))}
+        # Nothing is stored for a caller who has not authenticated. A stored
+        # challenge would need a bound, and any bound lets such a caller push out
+        # the one the owner is answering, which is how a revocation gets blocked.
+        return {"challenge_id": self._issue(request_id, action, challenge, now),
+                "options": json.loads(options_to_json(options))}
+
+    def _mac(self, body: bytes) -> bytes:
+        return hmac.new(self.challenge_key, CHALLENGE_DOMAIN + body, hashlib.sha256).digest()
+
+    def _issue(self, request_id: str, action: str, challenge: bytes, now: int) -> str:
+        body = canonical({"request_id": request_id, "action": action, "nonce": encode(challenge),
+                          "expires": now + self.policy.challenge_ttl_seconds})
+        return encode(body) + "." + encode(self._mac(body))
+
+    def _challenge(self, challenge_id: str, now: int) -> dict:
+        """The claims of an unexpired challenge this process issued."""
+        try:
+            body, mac = (decode(part) for part in challenge_id.split("."))
+            if not hmac.compare_digest(mac, self._mac(body)):
+                raise ValueError
+            claims = json.loads(body)
+        except (AttributeError, TypeError, ValueError):
+            raise Refused("challenge_expired_or_consumed") from None
+        if claims["expires"] <= now:
+            raise Refused("challenge_expired_or_consumed")
+        return {**claims, "challenge": decode(claims["nonce"])}
+
+    @staticmethod
+    def _unused(db, challenge: dict, now: int):
+        db.execute("DELETE FROM consumed WHERE expires<=?", (now,))
+        if db.execute("SELECT 1 FROM consumed WHERE nonce=?", (challenge["nonce"],)).fetchone():
+            raise Refused("challenge_expired_or_consumed")
+
+    @staticmethod
+    def _consume(db, challenge: dict):
+        # Recorded only with a decision, so only the owner's passkey adds a row.
+        db.execute("INSERT INTO consumed VALUES(?,?)", (challenge["nonce"], challenge["expires"]))
 
     def decide(self, challenge_id: str, credential: dict):
         now = self.now()
+        # Anyone can post here. Spend a GitHub request only on a challenge this
+        # service issued and that has not expired.
+        challenge = self._challenge(challenge_id, now)
         self.github.owner()
         with self.store.transaction() as db:
-            challenge = db.execute("SELECT * FROM challenges WHERE id=?", (challenge_id,)).fetchone()
-            if not challenge or challenge["expires"] <= now:
-                raise Refused("challenge_expired_or_consumed")
+            self._unused(db, challenge, now)
             if challenge["action"] == "register":
                 if db.execute("SELECT 1 FROM credentials").fetchone():
                     raise Refused("enrollment_already_completed")
@@ -137,7 +200,7 @@ class Service:
                     raise Refused("passkey_registration_failed") from None
                 db.execute("INSERT INTO credentials VALUES(?,?,?)",
                            (encode(checked.credential_id), checked.credential_public_key, checked.sign_count))
-                db.execute("DELETE FROM challenges WHERE action='register'")
+                self._consume(db, challenge)
                 self.store.event(db, "registration", now, "owner_registered", {"owner_id": self.policy.owner_id})
                 return {"state": "registered"}
             request_id = challenge["request_id"]
@@ -166,7 +229,7 @@ class Service:
                                  issued_at=now, expires_at=now + self.policy.approval_ttl_seconds)
             signature = encode(self.key.sign(DOMAIN + canonical(statement)))
             db.execute("UPDATE credentials SET counter=? WHERE id=?", (verified.new_sign_count, stored["id"]))
-            db.execute("DELETE FROM challenges WHERE request_id=?", (request_id,))
+            self._consume(db, challenge)
             db.execute("UPDATE requests SET state=?,decision=?,signature=?,expires=? WHERE id=?",
                        (action, statement.model_dump_json(), signature, statement.expires_at, request_id))
             self.store.event(db, request_id, now, action,
@@ -197,8 +260,12 @@ class Service:
                 raise Refused("approving_credential_revoked")
         return decision
 
-    def execute(self, request_id: str):
-        with self.lock:
+    def execute(self, request_id: str, wait: bool = False):
+        # A recorded merge is answered without waiting for the work in progress.
+        row = self.store.get(request_id)
+        if row["state"] == "merged":
+            return row["result"]
+        with self._serial(wait):
             row = self.store.get(request_id)
             if row["state"] == "merged":
                 return row["result"]
@@ -216,22 +283,42 @@ class Service:
                 raise Refused("scope_changed")
             # Re-read authentication and expiry after potentially lengthy verification.
             latest = self._decision(self.store.get(request_id))
+            self._settle_earlier_dispatches()
+            # Everything that can fail without reaching the merge endpoint happens
+            # before the reservation, so it is never recorded as an unknown outcome.
+            token = self.github.ready(current)
             self.store.claim(request_id, self.now(),
                              (latest.credential_id_sha256, latest.credential_key_sha256))
-            try:
-                result = self.github.merge(current)
-            except Refused as exc:
-                if str(exc) in {"github_request_refused_" + str(status)
-                                for status in (400, 403, 404, 405, 409, 422)}:
-                    self.store.finish(request_id, self.now(), "failed", {"reason": str(exc)})
-                    raise
-                # The remote may have accepted a request whose response was lost.
-                # Never replay a dispatched mutation. Only reconciliation is allowed.
-                return self.reconcile(request_id)
-            if result.get("merged") is not True:
-                self.store.finish(request_id, self.now(), "failed", {"reason": "github_did_not_merge"})
-                raise Refused("github_did_not_merge")
+            return self._dispatch(request_id, current, token)
+
+    def _dispatch(self, request_id: str, scope: Scope, token: str):
+        try:
+            result = self.github.merge(scope, token)
+        except Refused as exc:
+            if str(exc) in NOT_MERGED:
+                self.store.finish(request_id, self.now(), "failed", {"reason": str(exc)})
+                raise
+            # The remote may have accepted a request whose response was lost.
+            # Never replay a dispatched mutation. Only reconciliation is allowed.
             return self.reconcile(request_id)
+        if not isinstance(result, dict):
+            # An unreadable answer says nothing about the merge. Read the PR instead.
+            return self.reconcile(request_id)
+        if result.get("merged") is not True:
+            self.store.finish(request_id, self.now(), "failed", {"reason": "github_did_not_merge"})
+            raise Refused("github_did_not_merge")
+        return self.reconcile(request_id)
+
+    def _settle_earlier_dispatches(self):
+        """Give an earlier dispatch the chance to reach its recorded outcome.
+
+        One that stays undecided keeps blocking through the reservation below.
+        """
+        for request_id, _ in self.store.dispatched():
+            try:
+                self.reconcile(request_id)
+            except Refused:
+                pass
 
     def reconcile(self, request_id: str):
         row = self.store.get(request_id)
@@ -241,9 +328,19 @@ class Service:
             raise Refused("not_dispatched")
         # Expiry stops dispatch. An accepted remote request can finish after expiry.
         scope = Scope.model_validate(row["scope"])
-        result = self.github.result(scope)
+        try:
+            result = self.github.result(scope)
+        except Unmerged as exc:
+            if self._since_dispatch(request_id) <= UNMERGED_SETTLE_SECONDS:
+                return {"state": "dispatched", "reason": "remote_outcome_unknown_no_retry"}
+            self.store.finish(request_id, self.now(), "failed", {"reason": str(exc)})
+            raise
+        except Settled as exc:
+            # GitHub's own final state. No receipt, and nothing left to wait for.
+            self.store.finish(request_id, self.now(), "failed", {"reason": str(exc)})
+            raise
         if result is None:
-            return {"state": "dispatched", "reason": "remote_outcome_unknown_no_retry"}
+            return self._undecided(request_id)
         receipt = {"schema_version": "shipgate.owner_merge_receipt/v1", "request_id": request_id,
                    "issuer": self.issuer,
                    "scope": scope.model_dump(mode="json"), "observed_at": self.now(), **result}
@@ -251,6 +348,17 @@ class Service:
             b"agents-shipgate:owner-merge-receipt:v1\x00" + canonical(receipt)))}
         self.store.finish(request_id, self.now(), "merged", signed)
         return signed
+
+    def _since_dispatch(self, request_id: str) -> int:
+        return self.now() - dict(self.store.dispatched())[request_id]
+
+    def _undecided(self, request_id: str):
+        """GitHub was just read: the PR is open, unmerged and still at the approved head."""
+        if self._since_dispatch(request_id) > UNOBSERVED_MERGE_SECONDS:
+            self.store.finish(request_id, self.now(), "failed",
+                              {"reason": "merge_not_observed_after_dispatch"})
+            raise Refused("merge_not_observed_after_dispatch")
+        return {"state": "dispatched", "reason": "remote_outcome_unknown_no_retry"}
 
     def status(self, request_id: str):
         row = self.store.get(request_id)

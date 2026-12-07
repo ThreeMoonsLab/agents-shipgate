@@ -23,7 +23,10 @@ def test_real_engine_and_receipt_validation_on_clean_checkout(tmp_path):
     repository = Path(__file__).resolve().parents[3]
     def git(*args, cwd=repository):
         return subprocess.check_output(["git", *args], cwd=cwd, text=True).strip()
-    head, base, tree = (git("rev-parse", ref) for ref in ("origin/main", "origin/main~1", "origin/main^{tree}"))
+    # CI pins a range, so a later commit on main that this narrow route does not
+    # support cannot turn the job red for every open pull request.
+    tip = os.environ.get("SHIPGATE_TEST_HEAD", "origin/main")
+    head, base, tree = (git("rev-parse", ref) for ref in (tip, tip + "~1", tip + "^{tree}"))
     data = tmp_path / "service"
     checkout = data / "checkouts" / (head + "-" + base)
     checkout.parent.mkdir(parents=True)
@@ -67,3 +70,22 @@ def test_candidate_links_refused_before_checkout_or_engine(tmp_path, mode):
     with pytest.raises(Refused, match="symlinks_or_submodules"):
         verifier.check({"base_sha": "b"*40, "head_sha": "a"*40, "head_tree": "c"*40})
     assert not any("checkout" in argv or "verify" in argv for argv in invoked)
+
+
+def test_only_the_current_checkout_is_kept(tmp_path):
+    class Stopped(Verifier):
+        def run(self, argv, cwd, timeout=180):
+            if "identity" in argv:
+                return self.policy.engine_id
+            raise Refused("stop_after_checkout_selection")
+    stale = tmp_path / "checkouts" / ("d" * 40 + "-" + "e" * 40)
+    (stale / ".git").mkdir(parents=True)
+    (stale / "file").write_text("old range")
+    current = tmp_path / "checkouts" / ("a" * 40 + "-" + "b" * 40)
+    (current / ".git").mkdir(parents=True)
+    (current / ".git" / "keep").write_text("fetched objects")
+    verifier = Stopped(policy(), Path("/opt/trusted/python"), tmp_path, Path("/usr/bin/git"))
+    with pytest.raises(Refused, match="stop_after_checkout_selection"):
+        verifier.check({"base_sha": "b" * 40, "head_sha": "a" * 40, "head_tree": "c" * 40})
+    assert not stale.exists()
+    assert (current / ".git" / "keep").read_text() == "fetched objects"

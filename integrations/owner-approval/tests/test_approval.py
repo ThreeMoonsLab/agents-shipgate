@@ -1,6 +1,7 @@
 import copy
 import hashlib
 import json
+import threading
 from concurrent.futures import ThreadPoolExecutor
 
 import cbor2
@@ -10,8 +11,14 @@ from cryptography.hazmat.primitives.asymmetric import ec, ed25519
 from fastapi.testclient import TestClient
 
 from shipgate_owner_approval.evidence import classify
-from shipgate_owner_approval.models import Policy, Refused, canonical
-from shipgate_owner_approval.service import Service, decode, encode
+from shipgate_owner_approval.models import Policy, Refused, Settled, Unmerged, canonical
+from shipgate_owner_approval.service import (
+    UNMERGED_SETTLE_SECONDS,
+    UNOBSERVED_MERGE_SECONDS,
+    Service,
+    decode,
+    encode,
+)
 from shipgate_owner_approval.store import Store
 from shipgate_owner_approval.web import create_app
 
@@ -49,12 +56,20 @@ class FakeGitHub:
     def __init__(self):
         self.observed = {"head_sha": "a" * 40, "head_tree": "b" * 40,
                          "base_sha": "c" * 40, "author_id": 20, "rules_id": "d" * 64,
-                         "diff": "diff --git a/file b/file\n+safe\n"}
+                         "title": "Fix the thing", "diff": "diff --git a/file b/file\n+safe\n"}
         self.eligible = True
         self.calls = 0
         self.merged = False
         self.lose_response = False
         self.unknown_result = False
+        self.settled = None
+        self.token_available = True
+        self.merge_scope = None
+
+    def ready(self, scope):
+        if not self.token_available:
+            raise Refused("github_request_refused_500")
+        return "test-only-token"
 
     def owner(self):
         if not self.eligible:
@@ -64,14 +79,18 @@ class FakeGitHub:
         self.owner()
         return copy.deepcopy(self.observed)
 
-    def merge(self, scope):
+    def merge(self, scope, token):
         self.calls += 1
+        assert token == "test-only-token"
+        self.merge_scope = scope
         self.merged = not self.unknown_result
         if self.lose_response:
             raise Refused("github_transport_or_payload_error")
         return {"merged": self.merged}
 
     def result(self, scope):
+        if self.settled:
+            raise (Unmerged if "without_merge" in self.settled else Settled)(self.settled)
         return {"merge_sha": "f" * 40, "tree_sha": scope.head_tree} if self.merged else None
 
 
@@ -148,7 +167,7 @@ def test_real_passkey_owner_self_approval_and_single_merge(service):
                                     b"agents-shipgate:owner-merge-receipt:v1\0" + canonical(result["receipt"]))
 
 
-@pytest.mark.parametrize("change", ["head_sha", "base_sha", "rules_id", "diff", "author_id"])
+@pytest.mark.parametrize("change", ["head_sha", "base_sha", "rules_id", "diff", "author_id", "title"])
 def test_changed_scope_refuses_merge(service, change):
     auth = enrolled(service)
     identifier = prepared(service)
@@ -371,7 +390,7 @@ def test_definite_github_refusal_is_terminal(service):
     auth = enrolled(service)
     identifier = prepared(service)
     approve(service, auth, identifier)
-    def refuse(scope):
+    def refuse(scope, token):
         raise Refused("github_request_refused_409")
     service.github.merge = refuse
     with pytest.raises(Refused, match="409"):
@@ -423,3 +442,293 @@ def test_revoked_or_replaced_passkey_invalidates_pending_grant(service, replace_
     with pytest.raises(Refused, match="approving_credential_revoked"):
         service.execute(identifier)
     assert service.github.calls == 0
+
+
+def test_commit_text_is_fixed_by_the_signed_scope(service):
+    auth = enrolled(service)
+    identifier = prepared(service)
+    scope = service.store.get(identifier)["scope"]
+    assert scope["commit_title"] == "Fix the thing (#123)"
+    assert "a" * 40 in scope["commit_message"] and "b" * 40 in scope["commit_message"]
+    approve(service, auth, identifier)
+    service.execute(identifier)
+    assert service.github.merge_scope.commit_title == "Fix the thing (#123)"
+    assert service.github.merge_scope.commit_message == scope["commit_message"]
+
+
+@pytest.mark.parametrize("status", [401, 429])
+def test_refusal_sent_before_any_merge_is_terminal(service, status):
+    auth = enrolled(service)
+    identifier = prepared(service)
+    approve(service, auth, identifier)
+    def refuse(scope, token):
+        raise Refused(f"github_request_refused_{status}")
+    service.github.merge = refuse
+    with pytest.raises(Refused, match=str(status)):
+        service.execute(identifier)
+    assert service.store.get(identifier)["state"] == "failed"
+
+
+def test_token_failure_is_not_recorded_as_a_dispatch(service):
+    auth = enrolled(service)
+    identifier = prepared(service)
+    approve(service, auth, identifier)
+    service.github.token_available = False
+    with pytest.raises(Refused, match="github_request_refused_500"):
+        service.execute(identifier)
+    assert service.store.get(identifier)["state"] == "approved"
+    assert service.github.calls == 0
+    service.github.token_available = True
+    assert service.execute(identifier)["receipt"]["merge_sha"] == "f" * 40
+
+
+@pytest.mark.parametrize("reason", ["pr_closed_without_merge", "pr_head_changed_without_merge",
+                                    "merged_result_differs_from_approved_tree"])
+def test_settled_remote_outcome_ends_the_dispatch_and_unblocks_others(service, reason):
+    auth = enrolled(service)
+    first, second = prepared(service), prepared(service)
+    approve(service, auth, first)
+    approve(service, auth, second)
+    service.github.lose_response = service.github.unknown_result = True
+    assert service.execute(first)["state"] == "dispatched"
+    service.github.settled = reason
+    if "without_merge" in reason:
+        # A call still in flight could see the PR reopened or the head restored.
+        service.clock = lambda: 1000 + UNMERGED_SETTLE_SECONDS
+        assert service.execute(first)["state"] == "dispatched"
+        service.clock = lambda: 1001 + UNMERGED_SETTLE_SECONDS
+    with pytest.raises(Refused, match=reason):
+        service.execute(first)
+    row = service.store.get(first)
+    assert row["state"] == "failed" and row["result"] == {"reason": reason}
+    assert service.status(first)["permissions"]["report_merged"] is False
+    service.github.settled, service.github.lose_response = None, False
+    service.github.unknown_result = False
+    service.clock = lambda: 1000
+    assert service.execute(second)["receipt"]["request_id"] == second
+    assert service.github.calls == 2
+
+
+def test_next_execution_settles_an_earlier_dispatch_by_itself(service):
+    auth = enrolled(service)
+    first, second = prepared(service), prepared(service)
+    approve(service, auth, first)
+    approve(service, auth, second)
+    service.github.lose_response = service.github.unknown_result = True
+    assert service.execute(first)["state"] == "dispatched"
+    service.github.lose_response = service.github.unknown_result = False
+    real, seen = service.github.result, []
+    def result(scope):
+        seen.append(scope)
+        if len(seen) == 1:               # only the earlier dispatch merged something else
+            raise Settled("merged_result_differs_from_approved_tree")
+        return real(scope)
+    service.github.result = result
+    assert service.execute(second)["receipt"]["request_id"] == second
+    assert service.store.get(first)["state"] == "failed"
+
+
+def test_unobserved_merge_is_closed_only_after_the_waiting_period(service):
+    auth = enrolled(service)
+    first = prepared(service)
+    approve(service, auth, first)
+    service.github.lose_response = service.github.unknown_result = True
+    assert service.execute(first)["state"] == "dispatched"
+    service.clock = lambda: 1000 + UNOBSERVED_MERGE_SECONDS
+    assert service.execute(first)["state"] == "dispatched"
+    service.clock = lambda: 1001 + UNOBSERVED_MERGE_SECONDS
+    with pytest.raises(Refused, match="merge_not_observed_after_dispatch"):
+        service.execute(first)
+    assert service.store.get(first)["state"] == "failed"
+    assert service.github.calls == 1
+
+
+def test_unreadable_remote_outcome_never_closes_a_dispatch(service):
+    auth = enrolled(service)
+    first = prepared(service)
+    approve(service, auth, first)
+    service.github.lose_response = service.github.unknown_result = True
+    assert service.execute(first)["state"] == "dispatched"
+    def unreadable(scope):
+        raise Refused("github_transport_or_payload_error")
+    service.github.result = unreadable
+    service.clock = lambda: 10 ** 6
+    with pytest.raises(Refused, match="transport"):
+        service.execute(first)
+    assert service.store.get(first)["state"] == "dispatched"
+
+
+def test_finish_records_no_event_without_a_transition(service):
+    identifier = prepared(service)
+    with pytest.raises(Refused, match="not_dispatched"):
+        service.store.finish(identifier, 1000, "failed", {"reason": "x"})
+    with service.store.transaction() as db:
+        events = [r["event"] for r in db.execute("SELECT event FROM events WHERE request_id=?", (identifier,))]
+    assert events == ["prepared"]
+
+
+@pytest.mark.parametrize("action", ["approve", "revoke"])
+def test_no_number_of_later_options_cancels_the_owners_challenge(service, action):
+    auth = enrolled(service)
+    identifier = prepared(service)
+    approve(service, auth, identifier)
+    owner = service.options(identifier, action)
+    for _ in range(200):
+        service.options(identifier, action)
+    expected = "approved" if action == "approve" else "revoked"
+    assert service.decide(owner["challenge_id"], auth.answer(owner["options"]))["state"] == expected
+    if action == "revoke":
+        with pytest.raises(Refused, match="approval_required"):
+            service.execute(identifier)
+        assert service.github.calls == 0
+
+
+def test_options_store_nothing_and_only_a_decision_records_a_nonce(service):
+    auth = enrolled(service)
+    identifier = prepared(service)
+    def stored():
+        with service.store.transaction() as db:
+            return db.execute("SELECT COUNT(*) FROM consumed").fetchone()[0]
+    before = stored()
+    options = [service.options(identifier, "approve") for _ in range(50)]
+    assert stored() == before
+    service.decide(options[0]["challenge_id"], auth.answer(options[0]["options"]))
+    assert stored() == before + 1
+    service.clock = lambda: 1000 + service.policy.challenge_ttl_seconds
+    later = service.options(identifier, "revoke")
+    service.decide(later["challenge_id"], auth.answer(later["options"]))
+    assert stored() == 1                      # the expired nonce was dropped
+
+
+@pytest.mark.parametrize("change", ["request", "action", "expiry", "mac", "shape", "other_key"])
+def test_altered_challenge_is_refused_before_any_github_request(service, tmp_path, change):
+    auth = enrolled(service)
+    a, b = prepared(service), prepared(service)
+    options = service.options(a, "revoke")
+    body, mac = options["challenge_id"].split(".")
+    claims = json.loads(decode(body))
+    if change == "request":
+        claims["request_id"] = b
+    elif change == "action":
+        claims["action"] = "approve"
+    elif change == "expiry":
+        claims["expires"] += 10 ** 6
+    forged = encode(canonical(claims)) + "." + mac
+    if change == "mac":
+        forged = body + "." + encode(b"0" * 32)
+    elif change == "shape":
+        forged = body
+    elif change == "other_key":
+        other = Service(policy(), service.store, service.github, service.verifier, service.key)
+        forged = other.options(a, "revoke")["challenge_id"]
+    calls = []
+    service.github.owner = lambda: calls.append(1)
+    with pytest.raises(Refused, match="challenge_expired_or_consumed"):
+        service.decide(forged, auth.answer(options["options"]))
+    assert calls == [] and service.store.get(a)["state"] == "pending"
+
+
+def test_challenge_consumed_during_the_owner_read_is_refused(service):
+    auth = enrolled(service)
+    identifier = prepared(service)
+    options = service.options(identifier, "approve")
+    first, second = auth.answer(options["options"]), auth.answer(options["options"])
+    def owner():
+        service.github.owner = lambda: None
+        service.decide(options["challenge_id"], first)
+    service.github.owner = owner
+    with pytest.raises(Refused, match="challenge_expired_or_consumed"):
+        service.decide(options["challenge_id"], second)
+
+
+def test_agent_calls_are_refused_while_another_one_runs(service):
+    auth = enrolled(service)
+    identifier = prepared(service)
+    approve(service, auth, identifier)
+    entered, release = threading.Event(), threading.Event()
+    def hold():
+        entered.set()
+        assert release.wait(10)
+    service.verifier.hook = hold
+    worker = threading.Thread(target=service.prepare, args=(123,))
+    worker.start()
+    try:
+        assert entered.wait(10)
+        with pytest.raises(Refused, match="service_busy"):
+            service.prepare(123)
+        with pytest.raises(Refused, match="service_busy"):
+            service.execute(identifier)
+        # The owner's ceremony never waits on that work.
+        options = service.options(identifier, "revoke")
+        assert service.decide(options["challenge_id"], auth.answer(options["options"]))["state"] == "revoked"
+    finally:
+        release.set()
+        worker.join(10)
+    service.verifier.hook = None
+
+
+def test_recorded_merge_is_answered_while_other_work_runs(service):
+    auth = enrolled(service)
+    identifier = prepared(service)
+    approve(service, auth, identifier)
+    receipt = service.execute(identifier)
+    with service.lock:
+        assert service.execute(identifier) == receipt
+
+
+def test_own_merge_that_reads_back_differently_gets_no_receipt(service):
+    auth = enrolled(service)
+    identifier = prepared(service)
+    approve(service, auth, identifier)
+    service.github.settled = "merged_result_differs_from_approved_tree"
+    with pytest.raises(Refused, match="merged_result_differs"):
+        service.execute(identifier)
+    row = service.store.get(identifier)
+    assert row["state"] == "failed" and service.github.calls == 1
+    assert service.status(identifier)["permissions"]["report_merged"] is False
+
+
+def test_unreadable_merge_answer_is_reconciled_not_trusted(service):
+    auth = enrolled(service)
+    identifier = prepared(service)
+    approve(service, auth, identifier)
+    real = service.github.merge
+    def merge(scope, token):
+        real(scope, token)
+        return ["not", "an", "object"]
+    service.github.merge = merge
+    assert service.execute(identifier)["receipt"]["merge_sha"] == "f" * 40
+
+
+def test_pr_edited_just_before_dispatch_is_not_reserved(service):
+    auth = enrolled(service)
+    identifier = prepared(service)
+    approve(service, auth, identifier)
+    def changed(scope):
+        raise Refused("pr_changed_before_dispatch")
+    service.github.ready = changed
+    with pytest.raises(Refused, match="pr_changed_before_dispatch"):
+        service.execute(identifier)
+    assert service.store.get(identifier)["state"] == "approved" and service.github.calls == 0
+
+
+def test_two_dispatch_times_are_kept_apart(service):
+    auth = enrolled(service)
+    first, second = prepared(service), prepared(service)
+    for identifier, at in ((first, 1000), (second, 1500)):
+        approve(service, auth, identifier)
+        decision = service.store.get(identifier)["decision"]
+        with service.store.transaction() as db:     # two reservations cannot coexist otherwise
+            db.execute("UPDATE requests SET state='dispatched' WHERE id=?", (identifier,))
+            service.store.event(db, identifier, at, "dispatched", {})
+        assert decision
+    assert dict(service.store.dispatched()) == {first: 1000, second: 1500}
+
+
+def test_unknown_challenge_spends_no_github_request(service):
+    calls = []
+    service.github.owner = lambda: calls.append(1)
+    for unknown in ("unknown", "a.b", "", "a.b.c", None):
+        with pytest.raises(Refused, match="challenge_expired_or_consumed"):
+            service.decide(unknown, {})
+    assert calls == []

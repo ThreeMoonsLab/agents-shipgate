@@ -19,7 +19,14 @@ evaluator and its author exclusion remain unchanged.
 - Head and base must be ready before preparation, with every configured check
   successful from its configured GitHub App. The active ruleset must require
   those checks pinned to their exact App IDs, strict up-to-date checks, and PRs.
-  A required context accepting any source is refused. Extra GitHub requirements still
+  A required context accepting any source is refused. Every applicable ruleset
+  must answer `current_user_can_bypass: never` to the merge App's own token. A
+  missing answer is refused. GitHub returns a ruleset's `bypass_actors` only to a
+  caller that can write the ruleset, which this App cannot, so an absent list is
+  not treated as an empty one. When the list is returned it must be empty.
+  A ruleset inherited from the organization is read through the repository's
+  own endpoint. Confirm in the pilot that the App's read shows `always` once the
+  App is added as a bypass actor; the check is only as good as that answer. Extra GitHub requirements still
   apply at the merge API, including any independent review requirement.
 - Static verification may be `passed`, or have only non-blocking low/medium
   `SHIP-VERIFY-TRUST-ROOT-TOUCHED` review items. The boundary comparison may have
@@ -34,6 +41,7 @@ evaluator and its author exclusion remain unchanged.
 The service preserves static findings, release decisions and old control files.
 Its `shipgate.owner_operation_control/v1` permits only `request_execution` through
 this executor. It never grants a coding agent direct `gh pr merge` authority.
+The service keeps one checkout, for the range it verified last.
 The executor's versioned policy evaluates the real owner decision and all current
 obligations together. `report_merged` becomes true only after an actual merge is
 observed and its output tree is checked. Consumers of the old control contract
@@ -47,7 +55,10 @@ decision key, enrollment secret and GitHub App key all belong to that boundary.
 Storing them in a different directory of the same unrestricted agent account
 does not establish isolation. Agent-side credentials grant only request/query/
 execute access. Do not also give that agent an unrestricted repository-admin
-token and assume this service controls every possible merge path.
+token and assume this service controls every possible merge path. The same holds
+for any identity of the agent that satisfies the ruleset by itself: this service
+refuses rulesets with bypass actors, so the ruleset cannot reserve merging for
+the App, and a GitHub token that may merge can merge without this service.
 
 Initial enrollment is an operator ceremony. The operator registers the stable
 GitHub user ID and login, verifies that this is the intended owner, then delivers
@@ -107,7 +118,19 @@ Key recovery is an external operator action and invalidates pending approvals.
 
 Serve the loopback HTTP listener behind an HTTPS proxy at the configured exact
 origin. Preserve Host and Origin, bound request bodies to 64 KiB, and rate-limit
-public ceremony endpoints. The application disables CORS, verifies Host/Origin,
+public ceremony endpoints. The Origin check stops a browser on another site. It
+does not authenticate a caller that writes its own headers, so the ceremony
+endpoints are reachable by anyone who can reach the proxy. Such a caller can
+obtain challenges but cannot answer one. Challenges are authenticated values
+that the service does not store, so no number of them displaces the one the
+owner is answering. Only a completed decision records its nonce, until it
+expires. A restart ends outstanding challenges. The owner's GitHub role is read
+only for an unexpired challenge this service issued.
+
+Rate-limit `/agent/*` as well. One verification or dispatch runs at a time. A
+second agent call is refused with `service_busy` instead of waiting, so agent
+calls cannot occupy the worker threads that also serve the owner's revocation.
+The execution that follows an approval waits its turn. The application disables CORS, verifies Host/Origin,
 requires JSON for POSTs and serves its own scripts with a restrictive CSP.
 
 ```sh
@@ -138,10 +161,11 @@ args = ["--origin", "https://approve.example.com", "--agent-token-file", "/absol
 
 The operator configures this outside candidate-controlled repo configuration.
 The adapter implements newline-delimited stdio MCP with protocol 2025-03-26.
-Its four tools are `review.prepare`, `review.status`, `merge.execute` and
-`merge.result`. There is no approve tool.
+Its four tools are `review_prepare`, `review_status`, `merge_execute` and
+`merge_result`. There is no approve tool. The names use only letters, digits and
+underscores, the set every tool-calling client accepts.
 
-1. Codex finishes changes and GitHub checks, then calls `review.prepare` with
+1. Codex finishes changes and GitHub checks, then calls `review_prepare` with
    the PR number. The service fetches current metadata and independently verifies
    the exact committed range in its own checkout.
 2. The owner opens the returned URL, inspects the full diff, hashes and all
@@ -149,13 +173,31 @@ Its four tools are `review.prepare`, `review.status`, `merge.execute` and
    response proves user verification for a one-time challenge bound in the
    protected ledger to that exact request and action.
 3. The service signs the decision and schedules execution. Codex can also call
-   `merge.execute` for an approved request, including after a service restart.
+   `merge_execute` for an approved request, including after a service restart.
 4. Execution verifies the signature, expiry, current owner role, policy, diff,
    rules, checks, engine and committed evidence again. Any changed scope causes
    refusal. The service never runs commands supplied by a request.
-5. The executor atomically reserves the request, calls the synchronous GitHub
-   merge API with the exact approved head and squash method, and checks the
-   observed merge commit/tree before producing a signed receipt.
+5. The executor obtains its GitHub token and reads the PR once more: still open,
+   same base branch, base, head and title. It then atomically reserves the
+   request, calls the synchronous GitHub merge API with that token, the exact
+   approved head, squash method and commit text, and checks the observed merge
+   commit, its complete message and its tree before producing a signed receipt.
+
+The squash commit text is part of the signed scope. Its title is the PR title as
+observed at preparation followed by ` (#N)`, and its message names the approved
+head and tree. The service sends both to GitHub explicitly. GitHub's default
+would take the title from the PR, which its author can edit after approval, and a
+title such as `[skip ci]` changes what runs on `main`. A title edited after
+preparation changes the scope and needs a new request. This replaces the
+repository's configured default squash message for merges made by this service.
+The readback compares the whole message. If GitHub alters a message it was
+given, for example by adding a trailer, the merge is recorded `failed` without a
+receipt; the pilot must show one clean receipt before this is relied on.
+
+The merge API pins the head commit and nothing else. The base branch is read
+immediately before the call, which leaves an edit of the PR the time of one
+request. A merge into another branch in that time is refused at readback and
+recorded as `failed`.
 
 Approval validity defaults to 15 minutes and a passkey challenge to 3 minutes.
 The default is a policy value, adjustable within the schema's explicit bounds.
@@ -176,13 +218,36 @@ is within the approved base-to-head history. This is not a promise that the
 base SHA cannot change during the API call. Administrator bypass and concurrent
 ruleset weakening are outside the service's enforcement boundary.
 
+A failure to obtain the GitHub token, or a PR that changed since verification,
+is found before the reservation. The request stays `approved` and can be
+executed again while the approval is valid. The merge call uses the token it was
+handed and never obtains one.
+
 A network failure after dispatch leaves the request `dispatched`. Further calls
 only reconcile GitHub's result and never resend that merge mutation. An unknown
-outcome blocks subsequent requests in this single-repository service. Explicit
-GitHub 400/403/404/405/409/422 refusals are recorded as failed. Prepare and approve
-a new request after repairing the cause. For an unresolved remote outcome, an
-operator must investigate GitHub's audit/history before restoring operation.
-Do not reset the row to approved or replay an old grant.
+outcome blocks subsequent requests in this single-repository service. It ends in
+one of these ways, each recorded in the ledger. None of them replays a grant.
+
+- GitHub shows the approved merge. The request becomes `merged` with a receipt.
+- GitHub refused with 400, 401, 403, 404, 405, 409, 422 or 429. These are sent
+  before any merge is performed, and the request becomes `failed` at once.
+- A read more than two minutes after dispatch shows the PR closed without a
+  merge, or at a different head. The dispatched call pinned the approved head
+  and needs an open PR. The two minutes cover a PR reopened, or a head pushed
+  back, while that call was still in flight. The request becomes `failed`.
+- A read shows a merge that is not the approved one: another head, tree, commit
+  message, merge method, base branch or base history. The request becomes `failed` with
+  that reason and no receipt. Treat it as an incident. Something other than this
+  executor's approved operation reached `main`.
+- A later read, more than 15 minutes after dispatch, still shows the PR open,
+  unmerged and at the approved head. The merge API is synchronous and GitHub ends
+  a request it cannot finish within seconds, so the dispatched call did not
+  merge. The request becomes `failed`.
+
+A read that fails, or an unreadable response, decides nothing and leaves the
+request `dispatched`. Executing any other approved request first reconciles an
+earlier dispatch. After a `failed` outcome, prepare and approve a new request.
+Do not reset a row to approved or replay an old grant.
 
 ## Validation
 
@@ -201,6 +266,11 @@ python -m ruff check integrations/owner-approval
 Tests exercise real WebAuthn registration/assertion verification and signed
 decisions with test-only credentials, changed heads/bases, expiry, revocation,
 replay, parallel dispatch, forged check issuers, unsupported findings, redirects,
-response loss, and separation of agent and human endpoints. GitHub effects are
-mocked. A real isolated-owner/passkey/GitHub App pilot is still required before
+response loss, settled and undecided remote outcomes, ruleset bypass answers,
+malformed GitHub payloads, forged and flooded challenges, concurrent agent calls
+and separation of agent and human endpoints. GitHub effects are mocked. The
+repository's `owner approval` CI job runs this suite from the hashed lock with
+the engine of the same checkout, over one pinned pair of `main` commits
+(`SHIPGATE_TEST_HEAD`). Without that variable the engine test uses the two
+newest commits of `origin/main`, which this narrow route may not support. A real isolated-owner/passkey/GitHub App pilot is still required before
 enabling merges on a production repository.

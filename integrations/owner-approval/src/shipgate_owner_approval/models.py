@@ -84,6 +84,10 @@ class Scope(StrictModel):
     evidence_id: DIGEST
     rules_id: DIGEST
     diff_sha256: DIGEST
+    # The service fixes the squash commit text. GitHub's default takes it from
+    # the PR title, which can change after the owner has approved.
+    commit_title: str = Field(min_length=1, max_length=300, pattern=r"^[^\x00-\x1f\x7f]+$")
+    commit_message: str = Field(min_length=1, max_length=1000)
     review_items: tuple[ReviewItem, ...]
 
 
@@ -104,3 +108,19 @@ class Decision(StrictModel):
 
 class Refused(ValueError):
     """A safe reason code suitable for clients. Never carry upstream response bodies."""
+
+
+class Settled(Refused):
+    """GitHub's final answer for a dispatched merge, and it is not the approved merge.
+
+    Raised only from a successful read of the PR. A transport or payload failure
+    stays a plain refusal, because it says nothing about the remote outcome.
+    """
+
+
+class Unmerged(Settled):
+    """The PR is closed or at another head, and it is not merged.
+
+    A call still in flight when this was read could yet see the PR reopened or
+    the head restored, so the service lets a short period pass before it records it.
+    """
