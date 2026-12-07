@@ -157,15 +157,19 @@ _PIN = re.compile(
 
 @dataclass(frozen=True)
 class LockTarget:
-    """A committed lock and the declarations it must satisfy."""
+    """A committed lock and the declarations it must satisfy.
+
+    ``constraints`` names locks this one is installed after, in the same
+    environment, or whose tested versions it ships (the Action's runtime). They
+    are passed to the compiler as constraints, so a distribution both pin
+    resolves to that version rather than to whatever the index offers on the
+    day; ``CO_INSTALLED`` then checks that they still agree.
+    """
 
     lock: str
     source: str
     extras: tuple[str, ...] = ()
     purpose: str = ""
-    #: Locks the resolution is constrained by (``uv pip compile --constraint``),
-    #: so a lock that ships a subset of another closure pins what that closure
-    #: tested rather than whatever the index offers on the day it is compiled.
     constraints: tuple[str, ...] = ()
 
 
@@ -201,11 +205,21 @@ LOCK_TARGETS: tuple[LockTarget, ...] = (
         purpose="the GitHub Action's engine runtime (#1032)",
         constraints=("constraints/dev.txt",),
     ),
+    # After the two locks it is installed beside, so a full regeneration
+    # compiles it against their fresh versions.
+    LockTarget(
+        lock="constraints/harness.txt",
+        source="harness/requirements.txt",
+        purpose="the adoption harness, installed beside the development closure",
+        constraints=("constraints/dev.txt", "constraints/build-backend.txt"),
+    ),
 )
 
 # Locks installed into one environment. A shared distribution pinned at two
 # versions means the second `pip install` moves what the first one placed, so
-# the closure that was tested is not the closure that ends up installed.
+# the closure that was tested is not the closure that ends up installed. The
+# first group is what CI installs for tests and builds (the dependency audit's
+# `test-build` subject); the adoption harness installs the last.
 CO_INSTALLED: tuple[tuple[str, ...], ...] = (
     ("constraints/dev.txt", "constraints/build-backend.txt"),
     # ci.yml's `dependency-floors` job installs both into one tools environment,
@@ -218,6 +232,7 @@ CO_INSTALLED: tuple[tuple[str, ...], ...] = (
     # of its own), but held to the same versions: the Action must run what the
     # suite ran.
     ("constraints/dev.txt", "constraints/action-runtime.txt"),
+    ("constraints/dev.txt", "constraints/build-backend.txt", "constraints/harness.txt"),
 )
 
 # The closure that must satisfy `[build-system]`.

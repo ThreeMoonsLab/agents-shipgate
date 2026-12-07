@@ -1,0 +1,38 @@
+[build-system]
+requires = ["hatchling>=1.32.4"]
+build-backend = "hatchling.build"
+
+[project]
+name = "agents-shipgate-owner-approval"
+version = "0.1.0"
+description = "Opt-in authenticated owner approval and bounded GitHub PR merge service"
+readme = "README.md"
+requires-python = ">=3.12"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+dependencies = [
+  "cryptography>=44.0.3",
+  "fastapi>=0.115,<1",
+  "httpx>=0.28,<1",
+  "pydantic>=2.12.5,<3",
+  "uvicorn>=0.34,<1",
+  "webauthn>=2.2,<3",
+]
+
+[project.scripts]
+shipgate-owner-approval = "shipgate_owner_approval.main:main"
+shipgate-owner-approval-mcp = "shipgate_owner_approval.mcp:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/shipgate_owner_approval"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "I", "B", "UP"]
