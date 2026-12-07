@@ -1053,14 +1053,19 @@ def test_two_sides_that_read_the_same_never_state_a_change():
     assert [(row["tool"], row["change"], row["caveats"]) for row in rows] == [("t", "not_established", [])]
 
 
-def test_a_comparison_with_a_caveat_is_never_compared():
-    # Mutation D of the #1147 review: every caveat comes from a gap that made
-    # its side partial, so the clause holds the rule rather than deciding it.
+@pytest.mark.parametrize(
+    ("row", "status"),
+    [
+        ({"change": "added", "caveats": []}, "compared"),
+        ({"change": "added", "caveats": [{"side": "base", "reason": "x", "at": "app.py:1"}]}, "partial"),
+        # Withheld by a list written to after construction, which is no gap.
+        ({"change": "not_established", "caveats": []}, "partial"),
+    ],
+)
+def test_a_comparison_with_a_row_withheld_or_caveated_is_never_compared(row, status):
     base, head = _sides()
-    stated = [{"caveats": [{"side": "base", "reason": "x", "at": "app.py:1"}]}]
     assert (base.status, head.status) == ("complete", "complete")
-    assert _comparison_status(base, head, [], stated) == "partial"
-    assert _comparison_status(base, head, [], [{"caveats": []}]) == "compared"
+    assert _comparison_status(base, head, [], [row]) == status
 
 
 def test_a_caveat_place_is_published_without_parent_steps():
