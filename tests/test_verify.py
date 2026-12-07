@@ -3927,9 +3927,11 @@ def test_verify_preview_names_unresolved_base_on_another_default_branch(tmp_path
 
     assert result.exit_code == 0, result.output
     payload = json.loads(result.output)
+    assert payload["base_status"] == "base_unresolved"
     assert payload["diff_status"]["completeness"] == "unavailable"
     assert payload["diff_status"]["reason"] == "refs_missing"
-    assert "base_unresolved" in payload["diff_status"]["detail"]
+    # Kept for one cycle, for consumers written against verifier 0.21 (#1071).
+    assert payload["diff_status"]["detail"].startswith("base_unresolved")
     assert "--base <ref>" in payload["diff_status"]["remediation"]
     action = payload["control"]["next_action"]
     assert action["kind"] == "fetch_base"
@@ -3951,6 +3953,7 @@ def test_verify_preview_reports_a_missing_head_before_detecting_the_base(tmp_pat
     status = payload["diff_status"]
     assert status["reason"] == "refs_missing"
     assert "missing-head" in status["detail"]
+    assert payload["base_status"] == "not_requested"
     assert "base_unresolved" not in status["detail"]
 
 

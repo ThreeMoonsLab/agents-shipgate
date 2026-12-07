@@ -476,25 +476,29 @@ order, and what each artifact carries, is in
 Run `agents-shipgate contract --json` before relying on hard-coded schema or
 gating assumptions; the permission-scoped agent-control model requires
 `minimum_control_contract_version: "21"`. Every command has a `--json` form.
-When agent mode is active, the errors a command handles itself emit a
-structured `next_action` line on stderr — set `AGENTS_SHIPGATE_AGENT_MODE=1`,
-or rely on auto-detection inside a coding agent harness (Claude Code exports
-`CLAUDECODE=1`, Cursor `CURSOR_TRACE_ID`). `AGENTS_SHIPGATE_AGENT_MODE=0`
-forces it off. Not every path emits the line yet
-([#1040](https://github.com/ThreeMoonsLab/agents-shipgate/issues/1040)): usage
-errors and some supporting commands print prose only; see
-[`AGENTS.md` § Agent mode](AGENTS.md#agent-mode).
+When agent mode is active, every error exit the CLI handles (`2` to `5`),
+usage errors included, emits one structured `next_action` line on stderr — set
+`AGENTS_SHIPGATE_AGENT_MODE=1`, or rely on auto-detection inside a coding agent
+harness (Claude Code exports `CLAUDECODE=1`, Cursor `CURSOR_TRACE_ID`).
+`AGENTS_SHIPGATE_AGENT_MODE=0` forces it off. `verify` reports most failures
+in the `verifier.json` it prints instead; see
+[`AGENTS.md` § Agent mode](AGENTS.md#agent-mode) for that and the other
+exceptions. Agents Shipgate 1.3.0 and earlier print prose only on some paths;
+when no JSON line appears, act on the message and the exit code.
 
 ## Exit codes
 
 | Code | Meaning |
 |---|---|
 | `0` | Success; the gate did not fail (with no `fail_on` in effect, advisory mode exits `0` on every decision, `blocked` included) |
-| `2` | Manifest config error |
-| `3` | Input parse error (file missing, malformed, path traversal blocked) |
+| `2` | Configuration or usage error (manifest missing or invalid, an option or argument rejected) |
+| `3` | Input parse error (file missing, malformed, path traversal blocked, file too large) |
 | `4` | Other Agents Shipgate error |
+| `5` | A requested write was refused and nothing was written (`apply-patches` only) |
 | `6` | Baseline integrity failure: `baseline verify --strict` reported `SHIP-BASELINE-INTEGRITY-MISMATCH` (the baseline is not backed by its audit log); no other command exits `6` |
-| `20` | Gate failure: a blocker or finding matched `fail_on` (either mode), or strict mode saw a `blocked` or `insufficient_evidence` decision, a semantic, binding or policy evidence gap, or a `blocks_release` finding; elsewhere, `skill lint`/`security`/`review` on a `fail_on` match, `fixture verify` on a changed fixture summary, `org status` on a governance violation, and an opt-in gate flag such as `audit --host --drift --fail-on-drift` that found a violation ([full rule](STABILITY.md#exit-codes)) |
+| `20` | Gate failure: a blocker or finding matched `fail_on` (either mode), or strict mode saw a `blocked` or `insufficient_evidence` decision, a semantic, binding or policy evidence gap, or a `blocks_release` finding; elsewhere, `skill lint`/`security`/`review` on a `fail_on` match, `fixture verify` or `fixture run` on a fixture that differs from its golden or recorded expectation, `org status` on a governance violation, and an opt-in gate flag such as `audit --host --drift --fail-on-drift` that found a violation |
+
+Any other code is outside the contract. Exit `1` means the run ended on an uncaught internal error (a traceback, which is a bug to report) or was interrupted. The full rule for each code: [STABILITY.md § Exit codes](STABILITY.md#exit-codes).
 
 Exit zero is not merge permission. Read the verdict.
 

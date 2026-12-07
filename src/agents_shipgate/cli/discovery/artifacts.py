@@ -179,7 +179,7 @@ def probe_suggested_source(workspace: Path, rel_path: str, source_type: str) -> 
     # Lazy imports: discovery stays loader-free for framework *scoring*
     # (see signals.py module docstring); the probe is the one deliberate
     # adapter touchpoint, used only on glob-matched candidate files.
-    from agents_shipgate.core.errors import InputParseError
+    from agents_shipgate.core.errors import InputParseError, format_exception_text
     from agents_shipgate.schemas.manifest import ToolSourceConfig
 
     if source_type == "mcp":
@@ -206,7 +206,10 @@ def probe_suggested_source(workspace: Path, rel_path: str, source_type: str) -> 
         return _probe_failure_reason(workspace, rel_path, source_type, str(exc))
     except Exception as exc:  # noqa: BLE001 - a loader bug must downgrade the
         # suggestion, not crash detect/init; scan would crash on it anyway.
-        return f"{type(exc).__name__}: {exc}"
+        # A ValidationError from building a tool is described by field (#1040).
+        return f"{type(exc).__name__}: " + format_exception_text(
+            exc, validation_label="a tool read from the file failed validation"
+        )
     return None
 
 

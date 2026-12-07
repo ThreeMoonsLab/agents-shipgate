@@ -80,7 +80,8 @@ remain separate, pending work.
 - [`report-schema.v0.27.json`](report-schema.v0.27.json) — frozen v0.27 reference schema; pre-v0.28 reports validate against this
 - [`report-schema.v0.26.json`](report-schema.v0.26.json) — frozen v0.26 reference schema; pre-v0.27 reports validate against this
 - [`report-schema.v0.25.json`](report-schema.v0.25.json) — frozen v0.25 reference schema; pre-v0.26 reports validate against this
-- [`verifier-schema.v0.21.json`](verifier-schema.v0.21.json) — current JSON Schema for `verifier.json`, including declaration review in the embedded release decision, the unchanged limits a host comparison names, what each host comparison established and the changed inputs it does not read
+- [`verifier-schema.v0.22.json`](verifier-schema.v0.22.json) — current JSON Schema for `verifier.json`, including declaration review in the embedded release decision, the unchanged limits a host comparison names, what each host comparison established, the changed inputs it does not read, and the typed no-base (`base_status: base_unresolved`) and manifest-removed (`diff_status.reason: manifest_removed`) stops
+- [`verifier-schema.v0.21.json`](verifier-schema.v0.21.json) — frozen prior reference; the changed inputs a host comparison does not read, without the typed no-base and manifest-removed stops
 - [`verifier-schema.v0.20.json`](verifier-schema.v0.20.json) — frozen prior reference; what each host comparison established, without the changed inputs it does not read
 - [`verifier-schema.v0.19.json`](verifier-schema.v0.19.json) — frozen prior reference; published by `1.0.0`, without host comparison coverage
 - [`verifier-schema.v0.16.json`](verifier-schema.v0.16.json) — frozen prior reference; no inferred structural comparison

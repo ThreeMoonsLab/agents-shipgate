@@ -851,8 +851,9 @@ def test_org_bundle_refuses_a_release_outcome_from_a_run_that_stated_none(tmp_pa
         ("0.7", True),
         ("0.8", True),
         ("0.21", True),
-        # A version newer than this build is never read as one that owes none.
         ("0.22", True),
+        # A version newer than this build is never read as one that owes none.
+        ("0.23", True),
         ("1.0", True),
         (None, True),
     ],

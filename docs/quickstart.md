@@ -164,6 +164,25 @@ binding limitations; a partial comparison does not establish the application's
 full tool surface. This link names the input, not a released-build score or
 an existing Action deployment.
 
+This repository runs the route on its own pull requests that change a sample
+or the Action's files, in
+[`agents-shipgate-application.yml`](../.github/workflows/agents-shipgate-application.yml),
+scoped to `samples/openai_agents_sdk_agent`. That workflow uses the Action
+from its own checkout, so it also installs the CLI from source. It first ran
+four times on 2026-11-29 on `ubuntu-latest`. Each run compared the sample
+unchanged, with no rows. The whole job took 24 to 34 seconds:
+
+- 5 to 7 seconds for the full-history checkout;
+- 10.3 to 12.4 seconds to install the CLI from source over the Action's
+  locked dependencies;
+- 4.8 to 6.5 seconds for the comparison;
+- 0.8 to 1.6 seconds to upload the artifact.
+
+The sample is small and was unchanged, so treat these figures as the
+Action's fixed cost, not an estimate for your repository. The checkout and
+the comparison take longer as history and the application source the scope
+reads grow.
+
 ## Which build you get
 
 Agents Shipgate is published through more than

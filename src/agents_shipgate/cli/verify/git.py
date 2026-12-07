@@ -85,6 +85,9 @@ class BinaryCapabilityDiffError(ConfigError):
 # making history or objects locally available; the rest are not.
 DiffInputReason = Literal[
     "not_attempted",
+    # Verifier 0.22 (#1071): verify stopped at a change that removes the
+    # configured manifest. Never fetch-repairable.
+    "manifest_removed",
     "refs_missing",
     "merge_base_missing",
     "unrelated_histories",
@@ -132,6 +135,10 @@ _DIFF_REASON_REMEDIATION: dict[str, str] = {
     "not_attempted": (
         "Verification stopped before it read any diff, so nothing is known "
         "about the change set. Clear the reported blocker and rerun."
+    ),
+    "manifest_removed": (
+        "A human decides whether Shipgate may be removed. To verify the "
+        "change instead, restore the manifest and rerun."
     ),
     "refs_missing": (
         "Fetch the missing ref locally (for example "

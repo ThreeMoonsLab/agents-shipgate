@@ -167,6 +167,7 @@
   "tests/test_evidence_gap_ranking.py": 1.9,
   "tests/test_evidence_packet.py": 22.0,
   "tests/test_exec_equivalent_permissions.py": 21.4,
+  "tests/test_exit_codes.py": 21.2,
   "tests/test_explain_finding.py": 3.7,
   "tests/test_external_helper_constructor_ownership.py": 122.6,
   "tests/test_fastmcp_injection_contract.py": 0.0,
@@ -435,6 +436,7 @@
   "tests/test_workspace_input_guard.py": 0.3,
   "tests/test_zero_install_detector.py": 34.3,
   "tests/test_action_application.py": 43.7,
+  "tests/test_action_application_dogfood.py": 35.9,
   "tests/test_application_source_identity.py": 20.7,
   "tests/test_agent_field_lists.py": 7.0,
   "tests/test_builder_construction_conditions.py": 3.1,
@@ -473,6 +475,8 @@
   "tests/test_import_layers.py": 3.0,
   "tests/test_config_error_attribution.py": 66.2,
   "tests/test_workflow_hardening.py": 1.1,
+  "tests/test_action_check_run_evidence.py": 189.7,
+  "tests/test_validation_error_messages.py": 6.9,
   "tests/test_application_observed_rows.py": 36.5
  },
  "measured_at": "cbff1ef0b101",
@@ -994,6 +998,50 @@
    },
    "case_count": 60,
    "command": "python -m pytest tests/test_workflow_hardening.py --junitxml=workflow-hardening.xml",
+   "time_basis": "JUnit testcase time; original full-suite measurements retained"
+  },
+  {
+   "source": "junit",
+   "measured_at": "21dcb3fc43f9 with issue #1165 review cycle 3 increment",
+   "report_sha256": "fac00138803a471824de4e68d397cccf48313c3364451eeccc0a2c16008c15a5",
+   "files": {
+    "tests/test_action_check_run_evidence.py": 189.7
+   },
+   "case_count": 36,
+   "command": "python -m pytest tests/test_action_check_run_evidence.py -n 4 --junitxml=check-run-evidence.xml",
+   "time_basis": "JUnit testcase time; original full-suite measurements retained"
+  },
+  {
+   "source": "junit",
+   "measured_at": "40a7122c199b plus the #1222 final review round with issue #1040 validation-message sweep",
+   "report_sha256": "956a28c5ade6503c5bb547d3cc691ce22fa168487760d131ab8d5137d72c7800",
+   "files": {
+    "tests/test_validation_error_messages.py": 6.9
+   },
+   "case_count": 156,
+   "command": "python -m pytest -m \"not perf and not slow\" tests/test_validation_error_messages.py tests/test_agent_mode.py --junitxml=i1040-weights.xml",
+   "time_basis": "JUnit testcase time; original full-suite measurements retained. One test, the package source walk, builds the package index and is 6.8 s of the file; the synthetic cases index only their own source. The same run put the 17 cases #1040 added to tests/test_agent_mode.py at 0.2 s, so that file keeps its full-suite weight"
+  },
+  {
+   "source": "junit",
+   "measured_at": "59835f24a9 plus the #1239 review round with issue #1045 exit-code table (load average ~16, -n 0)",
+   "report_sha256": "a300b2b9c058fbac95f71e7a2a681ceaf8589bfb7a514927a2eceadc5169579c",
+   "files": {
+    "tests/test_exit_codes.py": 21.2
+   },
+   "case_count": 35,
+   "command": "python -m pytest tests/test_exit_codes.py --junitxml=exit-codes.xml",
+   "time_basis": "JUnit testcase time; original full-suite measurements retained"
+  },
+  {
+   "source": "junit",
+   "measured_at": "c184fcbe414f with issue #915 application dogfood increment (review round), on a loaded machine",
+   "report_sha256": "dbbb4307af68b83c7f30e60ec013d074072dd2c54697ce73dfc0d63604a75c37",
+   "files": {
+    "tests/test_action_application_dogfood.py": 35.9
+   },
+   "case_count": 14,
+   "command": "python -m pytest tests/test_action_application_dogfood.py -n 4 --junitxml=dogfood-timing.xml",
    "time_basis": "JUnit testcase time; original full-suite measurements retained"
   },
   {
