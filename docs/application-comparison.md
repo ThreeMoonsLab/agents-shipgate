@@ -238,8 +238,9 @@ recognise as only reading it — a call it is handed to (`drop(agent.tools)`,
 reached on it (`agent.tools.__delitem__(0)`, `agent.__dict__.update(...)`), a
 value it becomes — and the attribute set or reached by name
 (`object.__setattr__(agent, "tools", …)`, `operator.attrgetter("tools")`). A
-change on a value the reader cannot identify bears on the agents of its file;
-the census's on every agent. On a side that constructs the agent and records
+change on a value the reader cannot identify, or one the census records, bears
+on the agents of its file, and the census's also on an agent whose row names
+that module (the module that retains or uses it). On a side that constructs the agent and records
 one, the list was not read: the binding read from the construction may be one
 the agent no longer holds. So a row that would state its change is withheld
 there and names that change, whether its own reasons are all the rest of the

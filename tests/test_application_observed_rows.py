@@ -1204,7 +1204,10 @@ def test_an_agent_copy_whose_source_list_is_not_established_is_not_read(repo):
 def test_a_list_change_counts_only_on_a_side_that_constructs_the_agent():
     # The census names no agent. On a side that does not construct this one,
     # its change cannot be to this agent's list.
-    reason = "the constructor identity is not established: a framework constructor or namespace is retained or used opaquely in app.py:40"
+    reason = (
+        "the constructor identity is not established: an import at other.py:1 retains the constructed value from "
+        "app.py:9 through 'a'"
+    )
     census = (
         "An object's tools, handoffs, MCP servers or sub-agents are changed at other.py:3, in a module the comparison "
         "does not read for that; agents it reaches are not established."
@@ -1222,6 +1225,38 @@ def test_a_list_change_counts_only_on_a_side_that_constructs_the_agent():
     [row], _ = compare(base, head)
     assert (row["change"], row["candidate_change"], row["caveats"]) == ("not_established", "added", [])
     assert row["uncertainty"] == {"head": [reason, census]}
+
+
+@pytest.mark.parametrize(
+    ("reason", "withheld"),
+    [
+        # The module that changes some object's lists retains this agent.
+        ("the constructor identity is not established: an import at other.py:1 retains the constructed value "
+         "from app.py:9 through 'a'", True),
+        # Nothing ties the other module's change to this agent: a row with no
+        # reason of its own is stated, as it was (an ADK `a.tools.append(...)`
+        # in one file left another file's agent's additions unstated).
+        (None, False),
+    ],
+    ids=["retained-there", "unrelated"],
+)
+def test_the_census_bears_on_an_agent_in_another_file_only_where_the_row_names_it(reason, withheld):
+    census = (
+        "An object's tools, handoffs, MCP servers or sub-agents are changed at other.py:3, in a module the comparison "
+        "does not read for that; agents it reaches are not established."
+    )
+    base, head = Observations(scope="."), Observations(scope=".")
+    for side, digest in ((base, "a" * 64), (head, "b" * 64)):
+        side.agents[("app.py", "a")] = {"name": "a", "source": "app.py", "location": "app.py:9"}
+        side.bindings[("app.py", "a", "t")] = _binding("t", digest)
+        side.gap(census, source="other.py")
+        if reason:
+            side.gap(reason, source="app.py", agent="a", tool="t")
+
+    [row], _ = compare(base, head)
+
+    assert (row["change"] == "not_established") is withheld
+    assert any(census in reasons for reasons in row["uncertainty"].values()) is withheld
 
 
 def test_a_change_on_a_value_the_reader_cannot_identify_bears_on_the_agents_of_its_file():

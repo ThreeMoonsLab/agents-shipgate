@@ -1677,6 +1677,15 @@ def _capability_escapes(
     def call_reads(call: ast.Call, *_: object) -> bool:
         return _string_method(call) or _leaves_arguments_alone(call, bindings_at)
 
+    # ``import svc.app.tools`` makes ``svc.app.tools`` a module, not a list.
+    modules = {
+        ".".join(alias.name.split(".")[: depth + 1])
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Import)
+        for alias in node.names
+        if alias.asname is None
+        for depth in range(alias.name.count(".") + 1)
+    }
     found: list[tuple[ast.expr, ast.stmt | ast.Call]] = []
     for node in ast.walk(tree):
         if isinstance(node, ast.Assign | ast.AugAssign | ast.AnnAssign | ast.Delete):
@@ -1688,6 +1697,8 @@ def _capability_escapes(
             if receiver is not None:
                 found.append((receiver, node))
                 continue
+        if isinstance(node, ast.Attribute) and dotted_name(node) in modules:
+            continue
         receiver = _capability_list(node, capabilities)
         if receiver is None:
             receiver = _namespace_of(node)

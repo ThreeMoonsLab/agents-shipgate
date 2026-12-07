@@ -228,14 +228,14 @@ class Observations:
                 found[reason] = found.get(reason, frozenset()) | (kinds or frozenset({UNCLASSIFIED}))
         return found
 
-    def list_changes(self, key: tuple[str, str, str]) -> list[str]:
+    def list_changes(self, key: tuple[str, str, str], named: frozenset[str] = frozenset()) -> list[str]:
         """Each recorded change to this agent's capability lists after construction (#1249 review).
 
         Only where this side constructs an agent of that name: one recorded
-        for the agent, one recorded for a file it is constructed in (a value
-        the reader could not identify there), and one the census records,
-        which names no agent and whose reach is not established, so it may
-        reach this one wherever it is.
+        for the agent, and one recorded for no agent in a file it is
+        constructed in. The census's names no agent and its reach is not
+        established: it also bears where the row's own reasons name its file
+        (``named``), the module that retains or uses the agent.
         """
 
         paths = {path for path, name in self.agents if name == key[1]}
@@ -246,8 +246,8 @@ class Observations:
             source = gap["source"]
             return (
                 source is None
-                or reach_unknown(gap["reason"])
                 or any(path == source or path.startswith(source + "/") for path in paths)
+                or (reach_unknown(gap["reason"]) and source in named)
             )
 
         return sorted(
@@ -1631,7 +1631,10 @@ def _settle_row(
         # A list changed after construction (``agent.tools.remove(t)``,
         # ``agent.tools = [...]``) was not read where it is changed: a row
         # that would state its change is withheld and names it (#1249 review).
-        changed = {side: observed.list_changes(key) for side, observed in sides.items()}
+        changed = {
+            side: observed.list_changes(key, _named_files(uncertainty.get(side, [])))
+            for side, observed in sides.items()
+        }
         if any(changed.values()):
             return "not_established", _with_reasons(uncertainty, changed), []
     if caveated:
@@ -1640,6 +1643,12 @@ def _settle_row(
         # row states its change and carries those reasons (#1147, D1).
         return kind, {}, _caveats(uncertainty, key, before, after, base, head)
     return ("not_established" if uncertainty else kind), uncertainty, []
+
+
+def _named_files(reasons: list[str]) -> frozenset[str]:
+    """Every file a side's reasons name (``main.py`` of ``an import at main.py:1 retains …``)."""
+
+    return frozenset(place.rsplit(":", 1)[0] for reason in reasons for place in _REASON_PLACE.findall(reason))
 
 
 def _with_reasons(uncertainty: dict[str, list[str]], more: dict[str, list[str]]) -> dict[str, list[str]]:
