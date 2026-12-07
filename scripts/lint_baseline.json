@@ -229,7 +229,7 @@
     {"path": "src/agents_shipgate/cli/verify/orchestrator.py", "function": "_write_artifacts", "rule": "C901", "value": 25},
     {"path": "src/agents_shipgate/cli/verify/orchestrator.py", "function": "_write_artifacts", "rule": "PLR0915", "value": 147},
     {"path": "src/agents_shipgate/cli/verify/orchestrator.py", "function": "run_preview", "rule": "C901", "value": 39},
-    {"path": "src/agents_shipgate/cli/verify/orchestrator.py", "function": "run_preview", "rule": "PLR0915", "value": 158},
+    {"path": "src/agents_shipgate/cli/verify/orchestrator.py", "function": "run_preview", "rule": "PLR0915", "value": 157},
     {"path": "src/agents_shipgate/cli/verify/orchestrator.py", "function": "run_verify", "rule": "C901", "value": 84},
     {"path": "src/agents_shipgate/cli/verify/orchestrator.py", "function": "run_verify", "rule": "PLR0915", "value": 380},
     {"path": "src/agents_shipgate/core/agent_bindings.py", "function": "_observations", "rule": "C901", "value": 46},
