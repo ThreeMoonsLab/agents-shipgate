@@ -378,8 +378,9 @@ the Action tag) for reproducible CI.
 ## Migration Note: Unreleased — a changed settings key no reader compares is named beside the file's rows (#1153)
 
 No schema, member, status, check ID or `minimum_control_contract_version`
-moves: verifier stays `0.21`, `diff --json` stays `0.4`, host-grants stays
-`0.9`. What changes is what one coverage item may carry, and where it sorts.
+moves: verifier stays `0.21`, `diff --json` stays `0.4`, host-grants inventory
+and baseline stay `0.10` and drift `0.9`. What changes is what one coverage
+item may carry, and where it sorts.
 
 **What was wrong.** Since 1.3.0 (#1027) a Claude Code settings file whose keys
 no reader compares changed was named, `Changed, not compared: <file> (keys this

@@ -1618,8 +1618,11 @@ same `detail` and its line names the keys after the row count:
 (keys this entry does not compare: someFutureSetting)` (`not compared (…)`
 for a file only one side has). Such an item sorts with the changes no row
 describes, so the coverage cap does not count it away; the rows lead, so no
-`Changed, not compared` headline is printed (#1153). For a key neither reads,
-`check` names the same key as `unknown_host_config_key` evidence. `check` also
+`Changed, not compared` headline is printed (#1153). For a key neither reads
+that the head adds, or changes other than in a value this entry redacts,
+`check` names the same key as `unknown_host_config_key` evidence. It names
+none the head removes, and none on its own list of known settings, which holds
+some keys named here, such as `model` and `forceLoginMethod`. `check` also
 names `enabledPlugins` and `extraKnownMarketplaces` that way, which the
 comparison reads as plugin grants and shows as rows. The Cursor reader
 publishes no such keys, so a `.cursor/cli.json` key it does not compare is not
