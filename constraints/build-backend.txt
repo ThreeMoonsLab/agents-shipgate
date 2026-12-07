@@ -22,11 +22,12 @@
 # scripts/verify_dependency_lock.py enforces that. The same holds for
 # constraints/release-publish.txt, which CI's `dependency-floors` job installs
 # beside this file and which also pins `packaging`, so refresh the three
-# together.
+# together. constraints/harness.txt is compiled against this file and dev.txt
+# and installed beside them, so the same command recompiles it after them.
 #
 # Regenerate with:
 #
-#     python scripts/update_locks.py constraints/build-backend.txt constraints/dev.txt constraints/release-publish.txt
+#     python scripts/update_locks.py constraints/build-backend.txt constraints/dev.txt constraints/release-publish.txt constraints/harness.txt
 #     python scripts/verify_dependency_lock.py
 #
 # (that runs `uv pip compile --universal --generate-hashes` and restores this
