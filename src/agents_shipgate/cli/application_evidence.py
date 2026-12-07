@@ -2621,6 +2621,47 @@ def _pieces(node: ast.Constant, parent: ast.AST | None, messages: dict[int, bool
     return [*((segment, True) for segment in fields.split(text) if segment), (text, True)]
 
 
+_SCOPES = ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda | ast.ClassDef
+
+
+def _read_outside(scope: ast.AST) -> list[ast.AST]:
+    """The parts of a function or class that are read in the scope around it."""
+
+    parts = [*getattr(scope, "decorator_list", []), *getattr(scope, "bases", []), *getattr(scope, "keywords", [])]
+    return [*parts, *(part for part in (getattr(scope, "args", None), getattr(scope, "returns", None)) if part is not None)]
+
+
+def _parameters(scope: ast.AST) -> frozenset[str]:
+    arguments = getattr(scope, "args", None)
+    if not isinstance(arguments, ast.arguments):
+        return frozenset()
+    named = [*arguments.posonlyargs, *arguments.args, *arguments.kwonlyargs, arguments.vararg, arguments.kwarg]
+    return frozenset(argument.arg for argument in named if argument is not None)
+
+
+def _otherwise_bound(scope: ast.AST) -> frozenset[str]:
+    """The names a function or class imports or declares ``global`` or ``nonlocal``, and those it binds
+    any other way that are not its parameters; nothing a function or class inside it binds."""
+
+    chosen: set[str] = set()
+    stored: set[str] = set()
+    body = getattr(scope, "body", [])
+    pending = list(body) if isinstance(body, list) else [body]
+    while pending:  # Ends: each step replaces a node by those inside it.
+        node = pending.pop()
+        if isinstance(node, ast.Import | ast.ImportFrom):
+            chosen.update(alias.asname or alias.name.split(".", 1)[0] for alias in node.names)
+        elif isinstance(node, ast.Global | ast.Nonlocal):
+            chosen.update(node.names)
+        elif isinstance(node, ast.Name) and not isinstance(node.ctx, ast.Load):
+            stored.add(node.id)
+        else:
+            # A function or class inside it, ``except … as e``, ``case {**rest}``.
+            stored.update(name for name in (getattr(node, "name", None), getattr(node, "rest", None)) if isinstance(name, str))
+            pending.extend(_read_outside(node) if isinstance(node, _SCOPES) else ast.iter_child_nodes(node))
+    return frozenset(chosen | (stored - _parameters(scope)))
+
+
 class _CallerScan:
     """One file's first place that may call a builder (:class:`_CallerSearch`)."""
 
@@ -2662,6 +2703,7 @@ class _CallerScan:
         #: message, and whether a name is only read for other attributes.
         self.messages: dict[int, bool] = {}
         self.plain: dict[str, bool] | None = None
+        self.bound: dict[int, tuple[frozenset[str], frozenset[str]]] = {}
 
     def first(self) -> tuple[int, str] | None:
         self._bind()
@@ -2778,11 +2820,8 @@ class _CallerScan:
             self._place(node, f"uses {node.value.attr}.{node.attr}")
 
     def _name(self, node: ast.Name, parent: ast.AST | None) -> None:
-        if node.id in self.builders:
-            called = isinstance(parent, ast.Call) and parent.func is node
-            self._place(node, f"{'calls' if called else 'uses'} {self.builders[node.id]}")
-        if node.id in self.modules:
-            self._chain(node)
+        if (node.id in self.builders or node.id in self.modules) and not self._is_parameter(node):
+            self._imported(node, parent)
         if node.id in {"exec", "eval"} and not self._literal_code(node, parent):
             self._place(node, f"may run code from a string ({node.id})")
         if node.id in self.sys_modules:
@@ -2795,6 +2834,45 @@ class _CallerScan:
             target = parent.args[0]
             if isinstance(target, ast.Name) and target.id in self.machinery:
                 self._place(node, f"reads {node.id}({target.id})")
+
+    def _imported(self, node: ast.Name, parent: ast.AST | None) -> None:
+        """A use of a builder, or of a module on the way to one, that the file imports."""
+
+        if node.id in self.builders:
+            called = isinstance(parent, ast.Call) and parent.func is node
+            self._place(node, f"{'calls' if called else 'uses'} {self.builders[node.id]}")
+        if node.id in self.modules:
+            self._chain(node)
+
+    def _is_parameter(self, name: ast.Name) -> bool:
+        """Whether ``name`` is a parameter of a function it is read in, so not what the file imports under it.
+
+        Only a parameter: not where a function it is read in imports the name,
+        declares it ``global`` or ``nonlocal``, or assigns it without its being
+        a parameter. A default value, an annotation and a decorator are read
+        outside the function.
+        """
+
+        child: ast.AST = name
+        scope = self.parents.get(id(name))
+        in_function = False
+        while scope is not None:  # Ends: each step climbs to the node's one parent.
+            if isinstance(scope, _SCOPES) and not any(child is part for part in _read_outside(scope)):
+                # A function reads no name of a class it is defined in.
+                if not (in_function and isinstance(scope, ast.ClassDef)):
+                    parameters, others = self._bound_in(scope)
+                    if name.id in others or name.id in parameters:
+                        return name.id not in others
+                in_function = in_function or not isinstance(scope, ast.ClassDef)
+            child, scope = scope, self.parents.get(id(scope))
+        return False
+
+    def _bound_in(self, scope: ast.AST) -> tuple[frozenset[str], frozenset[str]]:
+        """A function's parameters, and each name it binds any other way; a class has none of the first."""
+
+        if id(scope) not in self.bound:
+            self.bound[id(scope)] = _parameters(scope), _otherwise_bound(scope)
+        return self.bound[id(scope)]
 
     def _own_namespace_reaches(self) -> bool:
         """Whether this module binds a builder, or a module on the way to one."""
