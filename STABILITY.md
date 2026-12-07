@@ -373,6 +373,46 @@ the Action tag) for reproducible CI.
 
 ---
 
+<a id="unmodelled-keys-beside-rows-1153"></a>
+
+## Migration Note: Unreleased — a changed settings key no reader compares is named beside the file's rows (#1153)
+
+No schema, member, status, check ID or `minimum_control_contract_version`
+moves: verifier stays `0.21`, `diff --json` stays `0.4`, host-grants inventory
+and baseline stay `0.10` and drift `0.9`. What changes is what one coverage
+item may carry, and where it sorts.
+
+**What was wrong.** Since 1.3.0 (#1027) a Claude Code settings file whose keys
+no reader compares changed was named, `Changed, not compared: <file> (keys this
+entry does not compare: …)`, only when the file gave no row. Adding such a key
+beside a modelled edit, such as `defaultMode: bypassPermissions`, printed the
+row and `<file> (claude-code): compared; 1 row`, and the key appeared nowhere in
+`diff`'s text or `--json`, `verify`'s host comparison or the PR comment.
+`check` on the same change named it (`unknown_host_config_key`).
+
+**What changes.**
+
+- **Coverage.** A `compared` item with `rows` may carry the same `detail` the
+  no-row statuses carry, `keys this entry does not compare: …`, whenever those
+  keys changed. A `compared` item with no row never carries it. A key the same
+  on both sides is not named.
+- **Order.** Such an item sorts with the changes no row describes, ahead of a
+  source only one side published, one not proven unchanged and the other
+  sources with rows, so the cap of ten never counts it away behind sources the
+  rows already name. Items without it keep their order.
+- **Text.** Its line reads `<file> (claude-code): compared; 1 row; changed, not
+  compared (keys this entry does not compare: …)`, or `read in head only; 1 row;
+  not compared (…)` for a file only one side has, in `diff`, `verify` and the
+  PR comment. The rows and every headline are unchanged.
+
+**Compatibility.** The published verifier `0.21` schema already allows
+`detail` on every item. A reader that applies an earlier build's cross-field
+rule, which refused `detail` on any `compared` item, refuses such an item, as
+it did #1027's on the no-row statuses. A consumer that reads `detail` only on the no-row statuses should read
+it on a `compared` item with rows too.
+
+---
+
 <a id="unchanged-directory-links-1004"></a>
 
 ## Migration Note: Unreleased — an unchanged in-tree directory link is named, not a refusal (#1004)
@@ -1602,7 +1642,10 @@ run either. The check step now posts only the payload this run built.
   complete. After a run that completed, a receipt counts only when the
   verification plan it binds names the evaluated workspace's repository and
   the commit the run step's `--head` resolves to, read with the engine's own
-  Git helpers.
+  Git helpers. After a `verify_mode: scan` run, a `verifier.json` in the
+  directory is an earlier run's, since `scan` writes none, and the directory
+  is refused: a scan of several manifests writes each report beneath it and
+  leaves its top level as it found it.
 - **A run that completed:** the outputs step publishes as before when the
   directory validates, and fails with empty outputs when it does not. Its
   internal `evidence` output is `validated`.
@@ -1650,11 +1693,26 @@ run either. The check step now posts only the payload this run built.
 - **The uploaded report artifact** is still the output directory. For a run
   without a validated result it is kept for diagnosis only: nothing in it is
   validated as that run's result.
+- **The output directory is checked before anything touches it.** Before the
+  run step removes the Action's own files or runs the CLI, it applies the
+  verifier's own output-directory checks (`github_action_outputs.py
+  --check-output-directory`), in `scan` mode too. An `output_dir` that is the
+  workspace root or an ancestor of it, is not a directory, is reached through
+  a link inside the checkout, overlaps the manifest, `baseline`, `diff_from`,
+  `registry_path` or a policy pack, lies inside `.git`, or holds repository
+  content by the rule `verify` refuses an output directory by (files
+  committed there, staged or untracked files that are not Shipgate artifacts,
+  a trust root; with engine `1.0.0`, which predates that rule, tracked files
+  and a trust root) is refused. The run step records `exit_code` `2` and runs no CLI, and no
+  later step reads, writes or uploads the directory: the outputs step is
+  skipped, so its outputs are empty, and no Check Run is created for that
+  run. The PR comment, when enabled, is the no-result note, and the job fails.
 
 **What does not change.** No input or Action output is added, renamed or
 removed; `evidence`, `payload_sha256` and the environment the steps read are
 internal to the composite. No schema, contract version, check ID, exit code or
-merge verdict moves. A run that completes keeps its outputs, annotations,
+merge verdict moves, except the `exit_code` of a run whose `output_dir` is
+refused, above. A run that completes keeps its outputs, annotations,
 comment, attestation, org bundle and check conclusion under every policy:
 `mergeable` passes, `blocked` fails, and `human_review_required` is `neutral`
 under `advisory` and `blocked-fails` and `failure` under `require-mergeable`.
@@ -1679,10 +1737,20 @@ The check still mirrors the verdict and never replaces the release gate.
   use wrote is published again, and if it completes, the first use's
   attestation, org bundle, host grants, org status, annotations and payload
   are gone before it runs. A later step that read one of those files after the
-  second use, expecting the first use's, must copy it elsewhere in between.
+  second use, expecting the first use's, must copy it elsewhere in between. A
+  `scan` use that finds an earlier use's `verifier.json` still there, as a
+  scan of several manifests does, fails its outputs step and states no
+  verdict; give each use an `output_dir` of its own.
 - If the payload step itself fails, no check is created for that run. A branch
   protection rule that requires the check then waits, rather than reading an
-  earlier payload.
+  earlier payload. The same holds for a run whose `output_dir` is refused.
+- A workflow whose `output_dir` holds repository content (anything committed
+  there, or staged or untracked files that are not Shipgate artifacts) must
+  point it at a directory that holds nothing but Shipgate's own uncommitted
+  artifacts. `verify` already refused such a directory, but the Action's later
+  steps went on to read and upload it. `scan` does not refuse it, so a
+  `verify_mode: scan` workflow whose `output_dir` holds, say, a committed
+  `.gitkeep` or files of its own used to run and now fails with exit code `2`.
 - A workflow that reads files from the uploaded artifact of a failed run must
   treat them as unvalidated.
 

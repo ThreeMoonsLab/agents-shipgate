@@ -153,15 +153,17 @@ class ActionInvocation:
 
     ``exit_code`` is the code it recorded for the CLI (``steps.scan.outputs.exit_code``),
     ``head`` the ``--head`` it passed (``head_ref``, else the workflow's
-    ``github.sha``), and ``workspace`` the ``--workspace`` it passed. A receipt
-    is admitted as this invocation's evidence only when the CLI completed and
-    the receipt's verification subject is the repository and head this
-    invocation evaluated.
+    ``github.sha``), ``workspace`` the ``--workspace`` it passed, and
+    ``verify_mode`` the input that chose ``verify`` or ``scan``. A receipt is
+    admitted as this invocation's evidence only when the CLI completed, ran
+    ``verify``, and the receipt's verification subject is the repository and
+    head this invocation evaluated.
     """
 
     exit_code: str
     head: str
     workspace: Path = Path(".")
+    verify_mode: str = "verify"
 
     @classmethod
     def from_env(cls, environ: Mapping[str, str] | None = None) -> ActionInvocation:
@@ -169,11 +171,21 @@ class ActionInvocation:
         # The run step's own selection, byte for byte: `head_ref` when it is
         # not empty, else `github.sha`.
         head = env.get("INPUT_HEAD_REF") or env.get("EVALUATED_HEAD_SHA") or ""
-        return cls(exit_code=(env.get("SHIPGATE_EXIT_CODE") or "").strip(), head=head)
+        return cls(
+            exit_code=(env.get("SHIPGATE_EXIT_CODE") or "").strip(),
+            head=head,
+            verify_mode=env.get("VERIFY_MODE", "verify"),
+        )
 
     @property
     def completed(self) -> bool:
         return self.exit_code in COMPLETED_RUN_EXIT_CODES
+
+    @property
+    def scan(self) -> bool:
+        """Whether the run step ran `scan`: only for exactly ``scan``, as it does."""
+
+        return self.verify_mode == "scan"
 
     @property
     def ending(self) -> str:
@@ -527,10 +539,13 @@ def _require_this_invocation(
     Validation shows that an artifact set is internally consistent, not whose
     it is. A CLI that did not complete published no result, so after one the
     directory may state none: no receipt, no report, and a ``verifier.json``
-    with no outcome, whatever version it names. After a CLI that completed, a
-    receipt counts only for the subject the run step asked for: the plan the
-    receipt binds must name this workspace's repository and the commit its
-    ``--head`` resolves to, read with the engine's own Git helpers.
+    with no outcome, whatever version it names. A ``scan`` writes no
+    ``verifier.json``, so after one any there is an earlier run's: a scan of
+    several manifests writes each report beneath the directory and leaves its
+    top level as it found it. After a ``verify`` that completed, a receipt
+    counts only for the subject the run step asked for: the plan the receipt
+    binds must name this workspace's repository and the commit its ``--head``
+    resolves to, read with the engine's own Git helpers.
     """
 
     if not invocation.completed:
@@ -540,6 +555,12 @@ def _require_this_invocation(
             f"agents-shipgate {invocation.ending} before it published a verification result, so the "
             f"result in {output_dir} is not this run's; rerun once the run step's error "
             "is fixed"
+        )
+    if invocation.scan and (output_dir / "verifier.json").is_file():
+        raise ValueError(
+            "agents-shipgate scan writes no verifier.json, so the verification result in "
+            f"{output_dir} is not this run's; give this use of the Action an output_dir "
+            "of its own"
         )
     if receipt is None:
         return
