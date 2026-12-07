@@ -777,6 +777,13 @@ class AgentBindingObservation(BaseModel):
     #: about every definition the agent binds, the ones a list read at the other
     #: side adds or removes included (#1147 review). Internal, like the above.
     constructor_rebinds_any: bool = Field(default=False, exclude=True)
+    #: When a builder's parameters supply this agent's capability lists: the
+    #: builder functions they pass through, innermost first, as ``(path,
+    #: line, name)`` (scope-relative), and the calls that supplied them
+    #: (#1148). Any other call of one of those builders constructs another
+    #: agent under this name. Internal, like the above.
+    supplying_builders: list[tuple[str, int, str]] = Field(default_factory=list, exclude=True)
+    supplying_calls: list[str] = Field(default_factory=list, exclude=True)
     #: Internal source-label provenance; never a deployed agent-name assertion.
     source_identity_fallback: bool = Field(default=False, exclude=True)
     #: Qualified construction labels, independent of a clone's display identity.

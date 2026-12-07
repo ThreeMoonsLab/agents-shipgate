@@ -480,7 +480,8 @@
   "tests/test_application_observed_rows.py": 71.3,
   "tests/test_application_list_changes.py": 338.2,
   "tests/test_application_evidence.py": 302.4,
-  "tests/test_application_list_evidence.py": 165.7
+  "tests/test_application_list_evidence.py": 165.7,
+  "tests/test_application_outside_callers.py": 388.9
  },
  "measured_at": "cbff1ef0b101",
  "measurement": {
@@ -1099,6 +1100,17 @@
     "tests/test_application_list_evidence.py": 165.7
    },
    "case_count": 203,
+   "command": "the SHIPGATE_TIMING line the pull-request suite prints for this file",
+   "time_basis": "CI worker seconds under coverage, four workers"
+  },
+  {
+   "source": "ci_file_timing",
+   "measured_at": "2dbe3e97c92e, CI run 47918083199 suite (3)",
+   "report_sha256": "a0719236d72a2752310d321ff3c7c3beaa81b5be0709766bd8a9831fd968969e",
+   "files": {
+    "tests/test_application_outside_callers.py": 388.9
+   },
+   "case_count": 278,
    "command": "the SHIPGATE_TIMING line the pull-request suite prints for this file",
    "time_basis": "CI worker seconds under coverage, four workers"
   }

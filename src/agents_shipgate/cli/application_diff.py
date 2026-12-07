@@ -24,6 +24,7 @@ import typer
 
 from agents_shipgate.cli.application_caveats import (
     ELSEWHERE,
+    OUTSIDE_CALL_MARKER,
     UNCLASSIFIED,
     WRITE_ELSEWHERE_MARKER,
     changes_a_list,
@@ -34,6 +35,7 @@ from agents_shipgate.cli.application_evidence import (
     ADK,
     MAX_PLACES,
     SDK,
+    TEXT_SUFFIXES,
     EvidenceIndex,
     Interference,
     Stop,
@@ -47,6 +49,7 @@ from agents_shipgate.cli.application_summary import (
     DETAIL_ROW_LIMIT,
     _as_binding_reason,
     build_summary,
+    built_by,
     effect_phrase,
     summary_lines,
 )
@@ -164,12 +167,22 @@ class Observations:
     doubts: dict[tuple[str | None, str | None, str | None, str], frozenset[str]] = field(
         default_factory=dict
     )
+    #: ``(source, agent) -> (builders, calls)`` for an agent whose capability
+    #: lists a builder's caller supplies: each builder ``(path, line, name)``
+    #: the arguments pass through, and the calls that supplied them, all
+    #: scope-relative (#1148). Another call of one of those builders constructs
+    #: another agent under this name.
+    supplied: dict[tuple[str, str], tuple[list[tuple[str, int, str]], list[str]]] = field(default_factory=dict)
     #: The gaps the evidence search answered, as the readers recorded them, and
     #: the reasons it raised itself (#1147, part 2). Not published: they tell a
     #: row the readers leave no reason, which ``main`` states, from one whose
     #: every reason was answered, which only #1147 does.
     answered: list[dict[str, Any]] = field(default_factory=list)
     raised: set[str] = field(default_factory=set)
+    #: The reasons the search for a builder's other callers added (#1148). Not
+    #: published: no reader left one and the evidence search answered none, so
+    #: a row with no other reason is still ``main``'s to state, with its caveat.
+    outside_calls: set[str] = field(default_factory=set)
 
     def gap(
         self,
@@ -254,7 +267,7 @@ class Observations:
         hold the binding unread, not only what names it.
         """
 
-        return any(reason not in self.raised for reason in reasons) or any(
+        return any(reason not in self.raised and reason not in self.outside_calls for reason in reasons) or any(
             _bears_on_absence(gap, key, moves) if absent else _names_binding(gap, key) for gap in self.answered
         )
 
@@ -889,6 +902,7 @@ def observe(found: _Discovered, *, max_python_files: int, census: bool) -> Obser
     result.sources = [{"type": s.type, "path": s.path} for s in sources]
     for source in sources:
         _observe_source(result, root, source)
+    _attach_call_sites(result)
     result.unread = _unread(found)
     return result
 
@@ -1124,6 +1138,26 @@ def _read_by_scope(root: Path, target: Path) -> bool:
     )
 
 
+def _note_supplied(result: Observations, path: str, observation: Any) -> tuple[str, str]:
+    """The agent an observation constructs, ``(path, name)``, with the builders a caller's
+    arguments reach its construction through and the calls, when they do (#1148)."""
+
+    key = (path, observation.agent)
+    if observation.supplying_builders:
+        builders, calls = result.supplied.setdefault(key, ([], []))
+        builders.extend(item for item in observation.supplying_builders if item not in builders)
+        calls.extend(item for item in observation.supplying_calls if item not in calls)
+    return key
+
+
+def _attach_call_sites(result: Observations) -> None:
+    """A binding of an agent a builder's caller supplies is a binding of the agent that call builds (#1148)."""
+
+    for key, binding in result.bindings.items():
+        if key[:2] in result.supplied:
+            binding["call_sites"] = list(result.supplied[key[:2]][1])
+
+
 def _observe_source(result: Observations, root: Path, source: ToolSourceConfig) -> None:
     """Each reader's unlocated gaps cover its input file, not other sources.
 
@@ -1148,7 +1182,7 @@ def _observe_source(result: Observations, root: Path, source: ToolSourceConfig) 
     for item in loaded:
         for observation in item.binding_observations:
             path = _source_path(root, observation.source)
-            constructed.add((path, observation.agent))
+            constructed.add(_note_supplied(result, path, observation))
             if observation.handoff_issues:
                 guessed_handoffs.setdefault((path, observation.agent), {}).update(observation.handoff_issues)
             if observation.source_identity_fallback:
@@ -1675,6 +1709,7 @@ def _meaning(binding: dict[str, Any]) -> dict[str, Any]:
             "agent_source",
             "import_path",
             "construction_sites",
+            "call_sites",
             "reach",
             "effect_evidence",
             "object_evidence",
@@ -1753,7 +1788,10 @@ def _reads_the_same(
     )
 
 
-_REASON_PLACE = re.compile(r"[\w.\-/]+\.py:\d+")
+#: A place a reason names: a Python file's line, or any file's line the
+#: evidence search spells from the repository root (``the repository's
+#: bin/run:3``, a script or a notebook; #1148).
+_REASON_PLACE = re.compile(r"(?<=the repository's )[\w.\-/]+:\d+|[\w.\-/]+\.py:\d+")
 _IMPORT_PLACE = re.compile(r"an import at ([\w.\-/]+\.py:\d+) retains")
 
 
@@ -1816,20 +1854,26 @@ def _settle_row(
     the agent is built, withholds it, and no reason the evidence search raised
     does. One that only #1147 states, because its reasons are caveats now or
     the search answered them, is withheld by any change its program may make.
+    A call of the agent's builder that no reader reads (#1148) is a caveat on
+    either, and leaves each the row it is.
     """
 
     doubted = base.doubted_as_read(
         key, uncertainty.get("base", []), target_moves, absent=before is None or only_condition
     ) or head.doubted_as_read(key, uncertainty.get("head", []), absent=after is None or only_condition)
+    sides = {"base": base, "head": head}
     if not doubted:
-        uncertainty = {}
+        uncertainty = {
+            side: calls
+            for side, observed in sides.items()
+            if (calls := [reason for reason in uncertainty.get(side, []) if reason in observed.outside_calls])
+        }
     # Only a row that carries a difference states it: two sides that read
     # the same are no change, however their doubt is classed.
     difference = before is None or after is None or _differs(before, after, target_moves)
     # Each side's reasons are classed by what that side recorded them as
     # doubting: one text can be a definition doubt at the base (a caller's
     # namespace write, #1217) and only a constructor doubt at the head.
-    sides = {"base": base, "head": head}
     stated = [(reasons, sides[side].reason_doubts(key)) for side, reasons in uncertainty.items() if reasons]
     caveated = bool(difference and stated and all(only_caveats(reasons, doubts) for reasons, doubts in stated))
     if uncertainty and not caveated:
@@ -2057,11 +2101,7 @@ def compare(
                 "review_question": (
                     f"Resolve the named uncertainty before treating {key[1]}.{key[2]} as {candidate_change}."
                     if uncertainty
-                    else f"Should {key[1]} hold {key[2]} {_bound(after)} rather than {_bound(before)}?"
-                    if only_condition
-                    else f"Should {key[1]} have this {kind} binding to {key[2]}? Review what the tool object is and where it is built."
-                    if _noun(before, after) == "tool object"
-                    else f"Should {key[1]} have this {kind} binding to {key[2]}? Review the before/after signature and implementation locations."
+                    else _review_question(key, kind, before, after, base, head, only_condition=only_condition)
                 ),
             }
         )
@@ -2266,6 +2306,33 @@ _ASSUMPTION = (
     "(reflection, exec, computed imports). Every Python file of the repository was searched "
     "for both on each side, and a whole-program doubt is raised only where that search found one."
 )
+#: What is not seen of a builder's callers (#1148), stated once per answer
+#: whenever the caller search ran, at any scope, the repository's root
+#: included: by the reader, in the files it reads, and by the search, in the
+#: rest.
+_INSIDE_ASSUMPTION = (
+    "In the .py files read inside the read scope, a builder whose parameters supply an agent's lists "
+    "is assumed to have no caller but those the reader follows. It does not follow a name in a string "
+    "(import_string('svc.builders:build'), symbol_by_name, pydoc.locate, pkgutil.resolve_name, "
+    "sys.modules), exec, eval or another package prefix (from mypkg.svc.builders import build)."
+)
+_OUTSIDE_ASSUMPTION = (
+    "Elsewhere, such a builder is assumed to have no caller but those named. All other Python (.pyw "
+    "files, scripts without an extension and the scope's hidden, vendored, test and "
+    "virtual-environment directories included), notebooks and TOML, CFG, INI and YAML files were "
+    "searched on both sides, test code aside. Not seen: a call from outside the repository, a "
+    "submodule or another kind of file (JSON, a shell script, a Dockerfile); by a name built at run "
+    "time from pieces that spell neither the builder's module nor, after a separator, its end "
+    "('.'.join(['svc', 'builders'])); or through a package of the repository imported under another "
+    "prefix, then re-exported, star-imported or handed to other code."
+)
+
+
+def _assumptions(*, answered: bool, searched: bool) -> dict[str, list[str]]:
+    """The top-level ``assumptions`` of an answer: each search's, when it ran; nothing when neither did."""
+
+    stated = ([_ASSUMPTION] if answered else []) + ([_INSIDE_ASSUMPTION, _OUTSIDE_ASSUMPTION] if searched else [])
+    return {"assumptions": stated} if stated else {}
 
 
 def _consumer_at(root: Path, path: str, line: int, local_roots: set[str]) -> bool:
@@ -2292,10 +2359,8 @@ def _escape_at(root: Path, path: str, line: int, name: str) -> bool:
         return False
 
 
-def _repository_python(workspace: Path, commit: str) -> list[tuple[str, str, int]] | None:
-    """``(path, object, size)`` of every regular ``.py`` file in the commit, and of every
-    regular file without an extension (a script the search reads when its first
-    line runs Python), or None if unlisted."""
+def _repository_entries(workspace: Path, commit: str) -> list[tuple[bytes, bytes, str, int]] | None:
+    """``(mode, path, object, size)`` of every entry in the commit (a gitlink's size 0), or None if unlisted."""
 
     output = _run_git_bounded_output(
         workspace,
@@ -2304,31 +2369,79 @@ def _repository_python(workspace: Path, commit: str) -> list[tuple[str, str, int
     )
     if output is None:
         return None
-    files = []
+    entries = []
     for raw in output.split(b"\0"):
         meta, _, name = raw.partition(b"\t")
         fields = meta.split()
-        if fields[:1] not in ([b"100644"], [b"100755"]) or len(fields) != 4:
-            continue
-        if name.endswith(b".py") or b"." not in name.rsplit(b"/", 1)[-1]:
-            files.append((name.decode("utf-8", errors="replace"), fields[2].decode("ascii"), int(fields[3])))
-    return files
+        if len(fields) == 4:
+            size = int(fields[3]) if fields[3].isdigit() else 0
+            entries.append((fields[0], name, fields[2].decode("ascii"), size))
+    return entries
+
+
+def _regular_blobs(entries: list[tuple[bytes, bytes, str, int]]) -> list[tuple[bytes, str, int]]:
+    """``(path, object, size)`` of every regular file."""
+
+    return [(name, oid, size) for mode, name, oid, size in entries if mode in {b"100644", b"100755"}]
+
+
+def _virtualenvs(entries: list[tuple[bytes, bytes, str, int]]) -> frozenset[str]:
+    """Every directory that holds an entry named ``pyvenv.cfg``, whatever its kind: a file, a link or a directory.
+
+    The caller census skips each as a virtual environment, from the same
+    listing, so the caller search reads it (#1148).
+    """
+
+    found: set[str] = set()
+    for _mode, name, _oid, _size in entries:
+        parts = name.decode("utf-8", errors="replace").split("/")
+        found.update("/".join(parts[:depth]) for depth, part in enumerate(parts) if part == "pyvenv.cfg")
+    return frozenset(found)
+
+
+def _repository_python(workspace: Path, commit: str) -> list[tuple[str, str, int]] | None:
+    """``(path, object, size)`` of every regular ``.py`` and ``.pyw`` file in the commit, and of
+    every regular file without an extension (a script the search reads when its
+    first line runs Python), or None if unlisted."""
+
+    entries = _repository_entries(workspace, commit)
+    return None if entries is None else _python_blobs(_regular_blobs(entries))
+
+
+def _python_blobs(files: list[tuple[bytes, str, int]]) -> list[tuple[str, str, int]]:
+    return [
+        (name.decode("utf-8", errors="replace"), oid, size)
+        for name, oid, size in files
+        if name.endswith((b".py", b".pyw")) or b"." not in name.rsplit(b"/", 1)[-1]
+    ]
+
+
+def _text_blobs(files: list[tuple[bytes, str, int]]) -> list[tuple[str, str, int]]:
+    """The config and notebook files a call of a builder can be named in (#1148), test code aside."""
+
+    found = [(name.decode("utf-8", errors="replace"), oid, size) for name, oid, size in files]
+    return [item for item in found if item[0].lower().endswith(TEXT_SUFFIXES) and not _is_test_path(item[0])]
 
 
 def _evidence(workspace: Path, commit: str, cache: dict[str, EvidenceIndex]) -> EvidenceIndex:
     """One search of the commit's whole repository, shared by every scope that asks."""
 
     if commit not in cache:
-        files = _repository_python(workspace, commit)
-        if files is None:
+        entries = _repository_entries(workspace, commit)
+        if entries is None:
             cache[commit] = EvidenceIndex(incomplete="the repository's file listing could not be read")
         else:
+            files = _regular_blobs(entries)
             cache[commit] = build_index(
-                files,
+                _python_blobs(files),
                 lambda pending: _batch_blobs(workspace, pending),
                 is_test=_is_test_path,
                 read_heads=lambda pending: _batch_heads(workspace, pending),
             )
+            cache[commit].virtualenvs = _virtualenvs(entries)
+            # Read only when a caller search asks for them (#1148).
+            cache[commit].text_files = _text_blobs(files)
+            cache[commit].read_texts = lambda pending: _batch_blobs(workspace, pending)
     return cache[commit]
 
 
@@ -2647,11 +2760,18 @@ def _surely(other: set[str] | _Settled, item: Interference) -> bool:
     return item.target in other
 
 
-def _places(items: list[Interference], scope: str) -> str:
-    """Up to ``MAX_PLACES`` evidence places, spelled from the scope when inside it."""
+def _places(items: list[Interference], scope: str, *, rooted: bool = False) -> str:
+    """Up to ``MAX_PLACES`` evidence places, spelled from the scope when inside it.
+
+    ``rooted``: every place is spelled from the repository's root
+    (``the repository's svc/demo.ipynb:1``), for places in files the
+    comparison does not read, inside the scope or not (#1148).
+    """
 
     def spelled(item: Interference) -> str:
         path = PurePosixPath(item.path)
+        if rooted:
+            return f"the repository's {item.place} {item.text}"
         if scope not in {"", "."} and path.is_relative_to(scope):
             return f"{path.relative_to(scope).as_posix()}:{item.line} {item.text}"
         return f"{item.place} {item.text}" if scope in {"", "."} else f"the repository's {item.place} {item.text}"
@@ -2945,6 +3065,88 @@ def _writes_about(
     return withheld, caveats
 
 
+def _review_question(
+    key: tuple[str, str, str],
+    kind: str,
+    before: dict[str, Any] | None,
+    after: dict[str, Any] | None,
+    base: Observations,
+    head: Observations,
+    *,
+    only_condition: bool,
+) -> str:
+    """A stated row's question, asked of the agent the calls that supplied its lists build (#1148)."""
+
+    agent = _built_by(key[1], before if after is None else after, base if after is None else head)
+    if only_condition:
+        return f"Should {agent} hold {key[2]} {_bound(after)} rather than {_bound(before)}?"
+    if _noun(before, after) == "tool object":
+        return f"Should {agent} have this {kind} binding to {key[2]}? Review what the tool object is and where it is built."
+    return f"Should {agent} have this {kind} binding to {key[2]}? Review the before/after signature and implementation locations."
+
+
+def _built_by(agent: str, binding: dict[str, Any] | None, side: Observations) -> str:
+    """``agent``, or the agent the calls that supplied its lists build, spelled from the repository root (#1148)."""
+
+    sites = (binding or {}).get("call_sites") or []
+    return built_by(agent, [_location(side.scope, site) or site for site in sites])
+
+
+def _outside_callers(side: Observations, scope: str, index: Callable[[], EvidenceIndex]) -> bool:
+    """Name the calls of a builder the comparison does not read, for an agent its caller supplies (#1148).
+
+    Each call of a builder whose parameters supply an agent's lists
+    constructs its own agent under the name the construction gives. The
+    reader follows the calls in the ``.py`` files inside the read scope; one
+    anywhere else builds an agent of that name with lists the comparison
+    never read, so a binding of the one that was read is not a statement
+    about every agent of the name. So, at any scope, the repository's root
+    included, the evidence search looks for such a call in every product
+    file the comparison does not read: a Python file outside the scope and,
+    wherever it is, a script without an extension, a notebook or a config
+    file (``application_evidence._CallerSearch``). One found, or a search
+    that did not finish, is a caller census the comparison did not
+    establish: every row of the agent states its change as read, about the
+    call that supplied it, with the places as a caveat (#1147). Returns
+    whether the search ran: what it cannot see is then the answer's
+    assumptions (``_INSIDE_ASSUMPTION``, ``_OUTSIDE_ASSUMPTION``).
+    """
+
+    if not side.supplied:
+        return False
+    evidence = index()
+    sources = {item["path"]: item["type"] for item in side.sources}
+    for (source, agent), (builders, _calls) in sorted(side.supplied.items()):
+        found, incomplete = evidence.outside_callers(
+            [(str(_location(scope, path)), name) for path, _line, name in builders], scope
+        )
+        if not found and incomplete is None:
+            continue
+        spelled = " and ".join(f"`{name}` ({path}:{line})" for path, line, name in builders)
+        detail = []
+        if found:
+            detail.append(_places(found, scope, rooted=True))
+        if incomplete is not None:
+            # Spelled so that the cause's own words cannot change how the
+            # reason is classed (``application_caveats``).
+            detail.append(f"the search did not finish ({incomplete.replace(' could not be read', ' was not readable')})")
+        location = (side.agents.get((source, agent)) or {}).get("location")
+        lead = (
+            f"Google ADK agent {agent!r}"
+            if sources.get(source) == "google_adk"
+            else f"OpenAI Agents SDK agent {agent!r}" + (f" at {location}" if location else "")
+        )
+        message = (
+            f"{lead}: its constructor caller census is not established: a call of its "
+            f"builder{'s' if len(builders) > 1 else ''} {spelled} {OUTSIDE_CALL_MARKER} {agent!r}: {'; '.join(detail)}."
+        )
+        side.outside_calls.add(message)
+        bindings = [key[2] for key in side.bindings if key[:2] == (source, agent)]
+        for tool in [None, *bindings]:
+            side.gap(message, source=source, agent=agent, tool=tool, doubts=(DOUBT_CONSTRUCTION,))
+    return True
+
+
 def _caveat_place(scope: str, place: str | None) -> str | None:
     """A caveat's place spelled from the repository root, with any ``..`` resolved."""
 
@@ -2986,6 +3188,8 @@ def _published_binding(binding: dict[str, Any] | None, scope: str) -> dict[str, 
         result["construction_sites"] = [
             _location(scope, site) for site in result["construction_sites"]
         ]
+    if "call_sites" in result:
+        result["call_sites"] = [_location(scope, site) for site in result["call_sites"]]
     if "target_source" in result:
         result["target_source"] = _location(scope, result["target_source"])
     if "object_evidence" in result and result["object_evidence"].get("agent_source"):
@@ -3445,6 +3649,9 @@ def _compare_scopes(
         head_index = functools.partial(_evidence, workspace, head_commit, evidence)
         old_root, new_root = scratch / "base" / old_scope, scratch / "head" / scope
         answered = _weigh_evidence((old, old_root, base_index), (new, new_root, head_index))
+        # A call of a builder in a file the comparison does not read builds
+        # another agent under the name its construction gives (#1148).
+        searched = _outside_callers(old, old_scope, base_index) | _outside_callers(new, scope, head_index)
         moves = _align_exact_moves(workspace, base_commit, head_commit, old, new)
         target_moves = {m["base_source"]: m["head_source"] for m in moves}
         _unobserved_agent_gaps(
@@ -3478,7 +3685,7 @@ def _compare_scopes(
         **({"read_same": read_same} if read_same else {}),
         # What the answer assumes where it raised no whole-program doubt
         # (#1147, part 2): present only when a doubt was answered so.
-        **({"assumptions": [_ASSUMPTION]} if answered else {}),
+        **_assumptions(answered=bool(answered), searched=searched),
         "limits": list(_LIMITS),
     }
 
@@ -3583,10 +3790,9 @@ def _combined(
             for row in item["rows"]
         ],
         **({"read_same": read_same} if read_same else {}),
-        **(
-            {"assumptions": [_ASSUMPTION]}
-            if any(item.get("assumptions") for item in comparisons)
-            else {}
+        **_assumptions(
+            answered=any(_ASSUMPTION in item.get("assumptions", []) for item in comparisons),
+            searched=any(_OUTSIDE_ASSUMPTION in item.get("assumptions", []) for item in comparisons),
         ),
         "comparisons": comparisons,
         "scope_selection": scope_selection,
@@ -3659,6 +3865,7 @@ def _print_rows(payload: dict[str, Any], _one_line: Any) -> None:
                     f"  {side}: {_one_line(value.get('signature') or value['tool'])} at {_one_line(value.get('binding_location'))}"
                     + (f" (also listed at {_one_line(', '.join(also))})" if also else "")
                 )
+                _print_call_sites(value, _one_line)
                 if value.get("agent_settings"):
                     settings = value["agent_settings"]
                     typer.echo("    declared settings: " + ", ".join(f"{key}={item}" for key, item in settings.items()))
@@ -3699,6 +3906,14 @@ def _print_rows(payload: dict[str, Any], _one_line: Any) -> None:
     for side in ("base", "head"):
         for limit in payload[side]["limits"]:
             typer.echo(f"  {side} limit: {_one_line(limit)}")
+
+
+def _print_call_sites(value: dict[str, Any], _one_line: Any) -> None:
+    """The calls that built the agent a side is about, when a builder's caller supplies its lists (#1148)."""
+
+    sites = value.get("call_sites") or []
+    if sites:
+        typer.echo(f"    built by the call{'s' if len(sites) > 1 else ''} at {_one_line(', '.join(sites))}")
 
 
 def _print_caveats(row: dict[str, Any], _one_line: Any) -> None:

@@ -25,6 +25,7 @@ Also not read, and not tied to a row above: 17 limits on build_decision_agent@ap
 Detail:
 NOT_ESTABLISHED  Finance_Agent → load_and_validate
   before: load_and_validate() -> dict at app/Agent/financeAgent.py:91 (also listed at app/Agent/financeAgent.py:128, app/Agent/pipeline.py:111, app/Agent/validated_pipeline.py:125)
+    built by the calls at app/Agent/financeAgent.py:128, app/Agent/pipeline.py:111, app/Agent/validated_pipeline.py:125
     implementation: app/tools/FinanceAgent/tools.py:48 (d9a88e789d41)
     imported: app/Agent/financeAgent.py:110 → app/tools/FinanceAgent/tools.py:48
     effect: write (provisional: unknown effect)
@@ -33,6 +34,7 @@ NOT_ESTABLISHED  Finance_Agent → load_and_validate
     reach limit: app/tools/FinanceAgent/finance_data.py:51 calls _fetch, more than 3 helper calls from the tool; not read
     reach limit: and 78 more
   after: load_and_validate() -> dict at app/Agent/financeAgent.py:92 (also listed at app/Agent/financeAgent.py:133, app/Agent/pipeline.py:111, app/Agent/validated_pipeline.py:125)
+    built by the calls at app/Agent/financeAgent.py:133, app/Agent/pipeline.py:111, app/Agent/validated_pipeline.py:125
     implementation: app/tools/FinanceAgent/tools.py:74 (6020204afe40)
     imported: app/Agent/financeAgent.py:111 → app/tools/FinanceAgent/tools.py:74
     effect: write (provisional: unknown effect)
@@ -168,4 +170,6 @@ ADDED  Finance_Agent_Preflight → load_service_catalog
   head limit: The source initializer names 'reconcile_bank', but its binding is not established: the constructor caller census is not established: 'run_validated_pipeline' (app/Agent/validated_pipeline.py:208)'s retained namespace is used through computed access or as a value at app/api.py:26; OpenAI Agents SDK agent 'Finance_Agent' at app/Agent/financeAgent.py:92 uses a dynamic tools expression; its binding graph is incomplete. Not read: the caller's returned agent handle may change its capability list (app/Agent/financeAgent.py:100).; the constructor identity is not established: the constructor caller census is not established: 'run_validated_pipeline' (app/Agent/validated_pipeline.py:208)'s retained namespace is used through computed access or as a value at app/api.py:26
 Test files not read as the application (7): decision_agent_sample/test_decision_agent.py, tests/__init__.py, tests/test_contract_service.py, tests/test_finance_preflight.py, tests/test_pipeline_contracts.py, and 2 more
 Assumed: Framework names are assumed not to be rebound, and agents' tools, handoffs and sub-agents not to be changed, by code outside the repository or by names built at run time (reflection, exec, computed imports). Every Python file of the repository was searched for both on each side, and a whole-program doubt is raised only where that search found one.
+Assumed: In the .py files read inside the read scope, a builder whose parameters supply an agent's lists is assumed to have no caller but those the reader follows. It does not follow a name in a string (import_string('svc.builders:build'), symbol_by_name, pydoc.locate, pkgutil.resolve_name, sys.modules), exec, eval or another package prefix (from mypkg.svc.builders import build).
+Assumed: Elsewhere, such a builder is assumed to have no caller but those named. All other Python (.pyw files, scripts without an extension and the scope's hidden, vendored, test and virtual-environment directories included), notebooks and TOML, CFG, INI and YAML files were searched on both sides, test code aside. Not seen: a call from outside the repository, a submodule or another kind of file (JSON, a shell script, a Dockerfile); by a name built at run time from pieces that spell neither the builder's module nor, after a separator, its end ('.'.join(['svc', 'builders'])); or through a package of the repository imported under another prefix, then re-exported, star-imported or handed to other code.
 This comparison is advisory evidence and supplies no release verdict or merge permission.

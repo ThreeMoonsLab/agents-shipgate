@@ -223,20 +223,22 @@ decides, as it does for a reason no reader classified:
 | --- | --- | --- |
 | Not read | The list, the tool or the construction was not read: a dynamic tools expression, an unresolved tool, an ambiguous structural match, a wrapper with no resolvable function, no supported construction, more than one construction, a list changed in place or passed in as a parameter, an unreadable implementation, a changed agent identity, a tool object or a factory value read only in part, an agent copy (`clone`) whose source's lists are not established. A reason that names what it did not read (`… Not read: …`: a tools list, MCP servers or sub-agents read in part) is this kind whatever its unread part says, unless all it names is a caller's returned agent handle. A reason the comparison does not recognise is this kind. | `not_established`, with `candidate_change` |
 | A caller might change the list | The list was read, but a caller's returned agent handle may change it, or another binding of the agent is incomplete. Whether these become caveats is not decided. | `not_established`, with `candidate_change` |
-| The rest of the program | The constructor's identity, its builder's callers (the caller census), the import search. | States its change, with these as `caveats` |
+| The rest of the program | The constructor's identity, its builder's callers (the caller census, a call in a file the comparison does not read included), the import search. | States its change, with these as `caveats` |
 
 A list changed after its agent is built was not read where it is changed, so
 what a row read from the construction may not be what the agent holds. A row
 that would state its change is then withheld, and names that one:
 
-- **A row with no reason of its own** is withheld only by a write to its own
-  agent's list, in the file that builds the agent: `agent.tools = [...]`,
+- **A row with no reason of its own**, or with none but a call of its builder
+  in a file the comparison does not read
+  ([A builder's other callers](#a-builders-other-callers)), is withheld only by
+  a write to its own agent's list, in the file that builds the agent: `agent.tools = [...]`,
   `del agent.tools[0]`, `agent.tools.remove(t)`, `setattr(agent, "tools", …)`,
   or the agent replaced under its own name (`agent = agent.clone(tools=[...])`).
   A write that takes no tool out (`agent.tools.append(t)`,
   `agent.tools = [*agent.tools, t]`, `agent.tools.reverse()`) is the limit on
   the agent it is below.
-- **A row whose every reason is the rest of the program**, and one whose every
+- **Any other row whose every reason is the rest of the program**, and one whose every
   reason [the search below](#when-a-doubt-is-raised-at-all) answered, is stated
   only where nothing in the files read may have changed the list, on a side that
   builds the agent. It is withheld by a write to a list of that kind in any file,
@@ -263,7 +265,9 @@ framework's own runner included), a file outside the scope (which the search
 below reads, for an agent it answered a doubt of), a test, a notebook or a
 script not named `*.py`. Nor is a method called with the agent as its
 `self` (`Cleaner.strip(agent)`), since a method's `self.tools` is taken as its
-own instance's. The `Caveats:` line says that a row is only as read.
+own instance's. The `Caveats:` line says that a row is only as read, and that
+no file read was seen to change its list only where every row it counts was
+read for that: not where one has no caveat but a call of its builder.
 
 A comparison with any caveat, as with any withheld candidate, is `partial`;
 `compared` keeps its meaning. The text leads with the findings that state a
@@ -394,6 +398,152 @@ answers `+issue_refund` with no caveat and `compared`; with
 withheld and names that line. Stops not answered here — a decorator or class
 hook the reader does not follow, a framework name handed to other code,
 reflection or `exec` machinery — keep their doubts as read.
+
+### A builder's other callers
+
+When a builder's parameters supply an agent's tools, handoffs, MCP servers or
+sub-agents (`def build(tools): return Agent(name="records", tools=tools)`),
+every call of it builds its own agent under the name the construction gives.
+The reader follows the calls inside the read scope. A row about such an agent
+is about the agent those calls build: each side of the row lists them in
+`call_sites`, its detail prints `built by the call at svc/default_agent.py:3`,
+and its review questions name it (`Is it intended that records, as built by
+the call at svc/default_agent.py:3, no longer holds delete_record?`) (#1148).
+
+The comparison reads the `.py` files its caller census walks inside the
+read scope, and no other file. The census skips a hidden directory
+(`.github/`, `.claude/`), `__pycache__`, `node_modules`, `site-packages`, a
+virtual environment (a directory holding `pyvenv.cfg`) and a test directory
+(`test_data/`), with all under them. A call anywhere else builds another
+agent of that name with lists the comparison never read. So at any scope —
+derived from the change, chosen with `--scope`, or the repository's root —
+the same whole-repository pass looks, in every product file the comparison
+does not read, for code that may reach one of the builders the arguments pass
+through: every other Python file (outside the scope, or under a directory
+the census skips inside it) and, wherever it is, the root included, a `.pyw`
+file, a script without an extension that runs Python (its first line names
+it or PyPy, or is `uv run --script`), a notebook, and a TOML, CFG, INI or
+YAML file. Test code is not searched, by the path rule
+discovery uses: a file under a `test/` or `tests/` directory, or named
+`test_*`, `*_test.py`, `test.py`, `tests.py` or `conftest.py`. So
+`test/run.py` and `scripts/test_smoke.py` are not read, but `tests_util.py`
+and `testing/run.py` are, and a file in a directory named `test_*`
+(`test_data/run.py`), which the census skips, is searched. The census's own
+rule differs in one way: it reads `test.py` and `tests.py`, so inside the
+scope a call in one is read as a caller, and outside it is test code. A
+file is such a caller when it uses a name it
+imports from a module that binds a builder —
+the builder's own, or one that re-exports it, through any chain of imports,
+star imports and module-level aliases (`make = build`, `REGISTRY = {"r":
+build}`), but not where the name is a parameter of the function it is read in
+(`def wrap(build): …`); reads a builder's own name from a package above it
+that binds no such name, which may hand it on lazily (`from svc import
+build`, with a module `__getattr__` or `lazy_loader.attach_stub` in
+`svc/__init__.py`); follows a module that binds one, or a package above one, to it
+(`svc.builders.build`, `b.build` after `from svc import builders as b`) or to
+its namespace (`__dict__`), or hands such a module on as a value
+(`getattr(builders, name)`); loads a module by a name or path that may be one
+of those (`importlib.import_module("svc.builders")`, `sys.modules[…]`,
+`pkgutil.resolve_name`, `runpy.run_path`, a loader under another name or held
+as a value), or by one it computes, unless what it loads is discarded or only
+read for attributes that are no builder's name and no module's on the way to
+one (`pydoc.locate` too); spells, in any string but a docstring, a module that
+binds a builder or one on the way to it, whatever reads the string
+(`"svc.builders"`, `"svc.builders:build"`, `"builders.build"`,
+`"svc/builders.py"`, `"mypkg.svc.builders"`); builds such a name at run time
+from a piece that is only a package's or module's spelling and the separator
+the computed rest follows (`f"svc.{name}"`, `"builders." + rest`, an f-string
+with no spaces in its text, a `+` or `%` operand, the text between a
+`.format` or `%` template's placeholders), or from a piece that starts with a
+separator and spells the end of such a module's path, a builder after it, or a
+builder alone, appended to a name computed before it (`PKG + ".builders"`,
+`f"{PKG}.builders"`, `"{}.builders".format(PKG)`, `"%s.builders" % PKG`,
+`root + "/builders.py"`, `MOD + ".build"`); follows any value to a
+builder through its module's name (`x.builders.build`); reads its own
+namespace while it binds a builder (`globals()`, `sys.modules[__name__]`); or
+may run code from a string (`exec`, `eval`, unless given a literal that spells
+none of these), reads a frame's or a function's globals, or reaches every live
+object (`gc`). An import is matched to repository files by path suffix, and
+also when a file's path ends with what follows a leading package that is no
+top-level name of the repository (`mypkg.svc.builders` is `svc/builders.py`
+or `src/svc/builders.py`, a package installed under another prefix or from a
+source directory, `package_dir={"mypkg": "src"}`; `from mypkg import builders
+as b` is `src/builders.py`, since that module binds a builder), so a
+coincidence errs toward a caller. A package above a builder's module matched
+on one component after such a prefix (`mypkg.svc` for `src/svc/`, or
+`agents.Agent` for a repository directory `app/Agent/`) may be either, so the
+name it binds is followed but not settled: it is a caller where an attribute
+or a lookup of it reaches a builder's module (`svc.builders`,
+`getattr(svc, "builders")`, `getattr(svc, name)`), never for being used
+itself (`Agent(name=…)`, `print(Agent)`), and no re-export carries it. A
+string remaps only on two components (`"x.builders"` is no module of the
+repository's). Otherwise only an import, an attribute chain or a spelling that
+provably names something else is set aside: `"svc.builders.read_record"` and
+`"svc.default_agent:app"` leave the module for a name that is no builder, and
+a lone word (`"chippi"`, a sentence ending `the agent.`) or a message
+(`f"backend.{key} is required"`) is no module's name. The same search reads
+every TOML, CFG, INI and YAML file for a dotted or colon
+spelling (an entry point, `records = "svc.builders:build"`; a path in a
+workflow's filter runs nothing), and every notebook's code cells, in format 4
+(`cells[].source`) or 3 (`worksheets[].cells[].input`), as IPython runs them:
+magics and shell lines (and their `\` continuations) are no Python statement,
+a cell under a cell magic other than `%%time`, `%%timeit`, `%%capture` or
+`%%prun` is not Python, and top-level `await` parses. What IPython runs that
+is not Python — each such line, each such cell (`%time build(…)`,
+`!python -c "…"`, `%%python3`, `%%writefile run.py`) — and a cell that still
+does not parse are each a caller when their text, read as Python reads names
+(NFKC), spells a builder's name or a module on the way to one (in a shell or
+magic line, a word joined to a hyphen is a package or an option, not a module:
+`!pip install openai-agents`); so is a notebook the search cannot read
+(invalid JSON, another format). These files, `.pyw` files and scripts
+without an extension are searched wherever they are, inside the scope and at
+the repository's root too, since no reader reads them; so one that cannot be
+read leaves every search open.
+
+One found is a caller census the comparison did not establish: every row of
+the agent states its change with it as a caveat, which names the first such
+line of each file (those that call a builder first, up to three files, then
+how many more) and is placed, as every caveat is, at the last place it names;
+the answer is `partial`. For the issue's four files, where `main.py` at the root
+still calls `build([read_record, delete_record])`:
+
+```text
+Application comparison: partial (…)
+scope: svc (derived: svc: svc/default_agent.py is an agent file)
+records [partial]: -delete_record (…; 1 caveat below)
+  Review: Is it intended that records, as built by the call at svc/default_agent.py:3, no longer holds delete_record?
+Caveats: 1 row states its change as read; the rest of the program was not proven to leave it so (1 cause).
+  - OpenAI Agents SDK agent 'records' at builders.py:14: its constructor caller census is not established: a call of its builder `build` (builders.py:13) in a file the comparison does not read may build another agent named 'records': the repository's main.py:3 calls build. [1 row, base/head]
+```
+
+A search that does
+not finish — over the bounds above, a file that does not parse or read,
+config and notebook files past their own bounds (20,000 files, 128 MB), one
+of them over 16 MB or unreadable wherever it is, re-exports through more than 16 rounds, a builder's module the search
+did not read — is the same caveat, naming why. With no such call the row is
+established as before.
+
+Whenever the search runs, the answer's `assumptions` states what was not
+seen, in two entries (`Assumed: …`):
+
+- **Inside the read scope**, a call is seen only where the comparison's reader
+  follows it. The routes above are the search's, for the files the comparison
+  does not read. In a `.py` file it does read, a call through a string
+  (`import_string('svc.builders:build')`, `symbol_by_name`, `pydoc.locate`,
+  `pkgutil.resolve_name`, `sys.modules['svc.builders']`), `exec` or `eval`, or
+  another package prefix (`from mypkg.svc.builders import build`) is not seen.
+- **Everywhere else**, the search does not see a call from code outside the
+  repository or a submodule, from another kind of file (JSON, a shell script,
+  a Dockerfile), by a name built at run time from pieces none of which spells
+  the builder's module or, after a separator, the end of it
+  (`'.'.join(['svc', 'builders'])`), or through a package of the repository
+  imported under another prefix and then re-exported, star-imported or handed
+  to other code (`from mypkg.svc import *`, `inspect.getmembers(svc)`).
+
+At the repository's root the comparison reads every `.py` file its census
+walks, so a builder called with different lists from more than one of them
+stays a named limit; the search still runs there, for the files no reader
+reads, and both are stated.
 
 ## A scope derived from the change
 
@@ -532,8 +682,11 @@ now carry caveats and a consumer that read a stated row as established checks
 them (see [Observed changes and their caveats](#observed-changes-and-their-caveats));
 and the summary gains `counts.with_caveats`, `caveats[]`,
 `findings[].caveats` and `findings[].tools[].caveats`, and lists the findings
-that state a change first. Neither version has a published schema document
-yet (#1044).
+that state a change first. #1148 extends it too: a row's side gains
+`call_sites`, present only when a builder's caller supplies the agent's lists,
+naming the calls that built the agent the row is about (see
+[A builder's other callers](#a-builders-other-callers)). Neither version has a
+published schema document yet (#1044).
 This is a separate advisory
 artifact from the existing host diff JSON and verifier receipt.
 
