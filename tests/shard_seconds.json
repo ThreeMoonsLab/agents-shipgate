@@ -478,7 +478,7 @@
   "tests/test_action_check_run_evidence.py": 189.7,
   "tests/test_validation_error_messages.py": 6.9,
   "tests/test_application_observed_rows.py": 71.3,
-  "tests/test_application_list_changes.py": 80.0
+  "tests/test_application_list_changes.py": 338.2
  },
  "measured_at": "cbff1ef0b101",
  "measurement": {
@@ -1061,12 +1061,22 @@
    "measured_at": "8028efc5d559 with issue #1147 list-change increment, on a loaded machine",
    "report_sha256": "603867ea576a5701d83a856657d7bfdd646e41bb506899597af18ad93bf62ca1",
    "files": {
-    "tests/test_application_observed_rows.py": 71.3,
-    "tests/test_application_list_changes.py": 80.0
+    "tests/test_application_observed_rows.py": 71.3
    },
    "case_count": 643,
    "command": "python -m pytest tests/test_application_list_changes.py tests/test_application_observed_rows.py -n 2 --junitxml=application-list-changes.xml",
    "time_basis": "JUnit testcase time; original full-suite measurements retained"
+  },
+  {
+   "source": "ci_file_timing",
+   "measured_at": "18e6a032e0b9, CI run 47873473389 suite (1)",
+   "report_sha256": "ec4d2399c26f5330bf6eef670d6895863cc0d0f6efde15958d3b391a391ba2fc",
+   "files": {
+    "tests/test_application_list_changes.py": 338.2
+   },
+   "case_count": 555,
+   "command": "the SHIPGATE_TIMING line the pull-request suite prints for this file",
+   "time_basis": "CI worker seconds under coverage, four workers; the local time without coverage (80.0 s) overfilled its shard"
   }
  ]
 }
