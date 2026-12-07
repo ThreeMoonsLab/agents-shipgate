@@ -13,12 +13,14 @@ receipt path. These tests run ``verify`` on a git-initialised copy of
 from __future__ import annotations
 
 import ast
+import copy
 import hashlib
 import importlib
 import json
 import re
 import shutil
 import subprocess
+from collections import Counter
 from pathlib import Path
 
 import jsonschema
@@ -27,6 +29,10 @@ from typer.testing import CliRunner
 
 from agents_shipgate.cli.main import app
 from agents_shipgate.schemas.attestation import ATTESTATION_SCHEMA_VERSION
+from agents_shipgate.schemas.legacy_verifier_shapes import (
+    LEGACY_VERIFIER_SHAPES,
+    has_legacy_verifier_shape,
+)
 from agents_shipgate.schemas.verification_identity import (
     VERIFIER_SCHEMA_VERSIONS_BEFORE_RECEIPTS,
     requires_verification_receipt,
@@ -54,6 +60,17 @@ RECEIPT_ERA_FIELDS = (
     "decision_id",
 )
 RECEIPT = "verification-receipt.json"
+LEGACY_VERSIONS = sorted(VERIFIER_SCHEMA_VERSIONS_BEFORE_RECEIPTS)
+#: One ``verifier.json`` per legacy version, as the build that wrote it wrote
+#: it, with only the run's absolute paths replaced by ``/workspace``. Each is
+#: ``verify`` on a git-initialised copy of that tree's
+#: ``samples/clean_read_only_agent`` (decision ``passed``):
+#:
+#: - ``0.1``: tag ``v0.15.0``, the last release that wrote ``0.1``;
+#: - ``0.2``: ``d4407d816b``, the last commit that wrote ``0.2``;
+#: - ``0.3``: ``15beff67ee``, the last commit that wrote ``0.3``;
+#: - ``0.4``: ``358f7eec5d`` (#272), the one commit that wrote ``0.4``.
+LEGACY_FIXTURES = REPO_ROOT / "tests" / "fixtures" / "legacy_verifier"
 
 runner = CliRunner()
 
@@ -146,6 +163,19 @@ def _bundle(repo: Path, out: Path) -> object:
             "--json",
         ],
     )
+
+
+def _legacy(version: str) -> dict:
+    return _json(LEGACY_FIXTURES / f"verifier.v{version}.json")
+
+
+def _legacy_run(root: Path, verifier: dict) -> Path:
+    """A verify output directory holding only ``verifier.json``, as a legacy run left it."""
+
+    out = root / "legacy-out"
+    out.mkdir()
+    (out / "verifier.json").write_text(json.dumps(verifier, indent=2), encoding="utf-8")
+    return out
 
 
 def _tamper(out: Path, field: str) -> None:
@@ -463,34 +493,114 @@ def test_a_missing_receipt_fails_closed_in_all_three_consumers(
         extract_outputs(out)
 
 
-@pytest.mark.parametrize("legacy", sorted(VERIFIER_SCHEMA_VERSIONS_BEFORE_RECEIPTS))
+@pytest.mark.parametrize("legacy", LEGACY_VERSIONS)
 def test_a_verifier_from_before_receipts_owes_none(
-    run: tuple[Path, Path], tmp_path: Path, legacy: str
+    verified: tuple[Path, Path], tmp_path: Path, legacy: str
 ) -> None:
-    repo, out = run
-    (out / RECEIPT).unlink()
-    verifier = _json(out / "verifier.json")
-    verifier["verifier_schema_version"] = legacy
-    for field in RECEIPT_ERA_FIELDS:
-        verifier.pop(field, None)
-    (out / "verifier.json").write_text(json.dumps(verifier, indent=2), encoding="utf-8")
+    """What a ``0.1``-``0.4`` build wrote is read by all three, with no receipt."""
 
-    if legacy == "0.4":
-        # 0.1-0.3 are re-read through the verifier model, which this current
-        # payload relabelled by hand does not claim to satisfy.
-        attest = _attest(out, tmp_path / "attestation.json")
-        assert attest.exit_code == 0, attest.output
-        attestation = _json(tmp_path / "attestation.json")
-        assert all(attestation[field] is None for field in IDENTITY_FIELDS)
-        assert attestation["verification_receipt_sha256"] is None
+    repo, _out = verified
+    verifier = _legacy(legacy)
+    assert verifier["verifier_schema_version"] == legacy
+    assert (verifier["decision"], verifier["can_merge_without_human"]) == ("passed", True)
+    out = _legacy_run(tmp_path, verifier)
 
-        bundle = _bundle(repo, out)
-        assert bundle.exit_code == 0, bundle.output
-        assert json.loads(bundle.output)["receipt_id"] is None
+    attest = _attest(out, tmp_path / "attestation.json")
+    assert attest.exit_code == 0, attest.output
+    attestation = _json(tmp_path / "attestation.json")
+    assert all(attestation[field] is None for field in IDENTITY_FIELDS)
+    assert attestation["verification_receipt_sha256"] is None
+    assert attestation["verdict"]["decision"] == "passed"
+
+    bundle = _bundle(repo, out)
+    assert bundle.exit_code == 0, bundle.output
+    assert json.loads(bundle.output)["receipt_id"] is None
 
     outputs = extract_outputs(out)
     assert all(outputs[field] == "" for field in IDENTITY_FIELDS)
     assert outputs["verification_receipt_json"] == ""
+    assert outputs["merge_verdict"] == "mergeable"
+
+
+def _with_unnamed_key(verifier: dict) -> None:
+    verifier["capability_review"]["policy_weakening_proven"] = False
+
+
+def _with_wrong_type(verifier: dict) -> None:
+    verifier["changed_files"] = "shipgate.yaml"
+
+
+@pytest.mark.parametrize("edit", [_with_unnamed_key, _with_wrong_type])
+@pytest.mark.parametrize("legacy", LEGACY_VERSIONS)
+def test_a_legacy_label_without_that_versions_shape_owes_a_receipt(
+    verified: tuple[Path, Path], tmp_path: Path, legacy: str, edit
+) -> None:
+    """A ``0.1``-``0.4`` label is honoured only on that version's shape (#1069)."""
+
+    repo, _out = verified
+    verifier = _legacy(legacy)
+    edit(verifier)
+    out = _legacy_run(tmp_path, verifier)
+
+    attest = _attest(out, tmp_path / "attestation.json")
+    assert attest.exit_code == 3
+    assert f"{RECEIPT} is missing" in attest.output
+    assert not (tmp_path / "attestation.json").exists()
+
+    bundle = _bundle(repo, out)
+    assert bundle.exit_code == 3
+    assert f"{RECEIPT} is missing" in bundle.output
+
+    with pytest.raises(ValueError, match=f"{RECEIPT} is missing"):
+        extract_outputs(out)
+
+
+@pytest.mark.parametrize("keep", ["receipt_era_removed", "label_top_level_only"])
+@pytest.mark.parametrize("legacy", LEGACY_VERSIONS)
+def test_current_output_under_a_legacy_label_owes_a_receipt(
+    run: tuple[Path, Path], tmp_path: Path, legacy: str, keep: str
+) -> None:
+    """Current ``verify`` output under each ``0.1``-``0.4`` label owes a receipt in all three.
+
+    Either with the receipt-era identity fields removed, or with only the
+    top-level keys that version's schema names (#1069).
+    """
+
+    repo, out = run
+    (out / RECEIPT).unlink()
+    verifier = _json(out / "verifier.json")
+    named = LEGACY_VERIFIER_SHAPES[legacy]["root"]["properties"]
+    verifier = {
+        key: value
+        for key, value in verifier.items()
+        if (key in named if keep == "label_top_level_only" else key not in RECEIPT_ERA_FIELDS)
+    }
+    verifier.update(
+        verifier_schema_version=legacy,
+        decision="passed",
+        merge_verdict="mergeable",
+        can_merge_without_human=True,
+    )
+    if keep == "label_top_level_only":
+        # Every top-level key is one the label's schema names.
+        assert set(verifier) <= set(named)
+    assert has_legacy_verifier_shape(verifier, legacy) is False
+    (out / "verifier.json").write_text(json.dumps(verifier, indent=2), encoding="utf-8")
+    report = _json(out / "report.json")
+    report["release_decision"]["decision"] = "passed"
+    (out / "report.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
+
+    attest = _attest(out, tmp_path / "attestation.json")
+    assert attest.exit_code == 3
+    assert f"{RECEIPT} is missing" in attest.output
+    assert not (tmp_path / "attestation.json").exists()
+
+    bundle = _bundle(repo, out)
+    assert bundle.exit_code == 3
+    assert f"{RECEIPT} is missing" in bundle.output
+
+    with pytest.raises(ValueError, match=f"{RECEIPT} is missing"):
+        extract_outputs(out)
 
 
 def test_a_relabelled_current_verifier_is_not_legacy(
@@ -730,19 +840,12 @@ def test_org_bundle_refuses_a_release_outcome_from_a_run_that_stated_none(tmp_pa
 # --- the predicate ----------------------------------------------------------
 
 
-_SUCCEEDED = {
-    "execution": "succeeded",
-    "head_status": "succeeded",
-    "decision": "blocked",
-    "merge_verdict": "blocked",
-    "can_merge_without_human": False,
-}
-
-
 @pytest.mark.parametrize(
     ("version", "expected"),
     [
         ("0.1", False),
+        ("0.2", False),
+        ("0.3", False),
         ("0.4", False),
         ("0.5", True),
         ("0.7", True),
@@ -757,10 +860,16 @@ _SUCCEEDED = {
 def test_the_predicate_names_only_the_versions_before_receipts(
     version: str | None, expected: bool
 ) -> None:
-    payload = dict(_SUCCEEDED)
-    if version is not None:
-        payload["verifier_schema_version"] = version
-    assert requires_verification_receipt(payload) is expected
+    # Output a legacy build wrote, which states a pass: a legacy label reads its
+    # own version's output; every other label, or none, reads each version's.
+    written = [version] if version in VERIFIER_SCHEMA_VERSIONS_BEFORE_RECEIPTS else LEGACY_VERSIONS
+    for source in written:
+        payload = _legacy(source)
+        if version is None:
+            del payload["verifier_schema_version"]
+        else:
+            payload["verifier_schema_version"] = version
+        assert requires_verification_receipt(payload) is expected
 
 
 @pytest.mark.parametrize(
@@ -793,16 +902,217 @@ def test_the_predicate_reads_the_outcome_a_verifier_states(
 
 @pytest.mark.parametrize("field", RECEIPT_ERA_FIELDS)
 def test_a_legacy_label_on_a_receipt_era_payload_is_not_believed(field: str) -> None:
-    legacy = {"verifier_schema_version": "0.4", **_SUCCEEDED}
-    assert requires_verification_receipt(legacy) is False
-    # 0.3 and 0.4 wrote `control` and `execution`, so those stay legacy.
-    assert requires_verification_receipt({**legacy, "control": {"state": "complete"}}) is False
-    # A field only receipt-era output carries, even null, is never legacy.
-    assert requires_verification_receipt({**legacy, field: None}) is True
+    for written in LEGACY_VERSIONS:
+        legacy = _legacy(written)
+        assert requires_verification_receipt(legacy) is False
+        # A field only receipt-era output carries, even null, is never legacy.
+        assert requires_verification_receipt({**legacy, field: None}) is True
     # A relabelled run that states no outcome still owes nothing.
     assert requires_verification_receipt(
         {"verifier_schema_version": "0.4", "execution": "not_run", field: None}
     ) is False
+
+
+# --- the legacy shapes (#1069) ------------------------------------------------
+
+
+_SHAPE_KEYWORDS = ("type", "properties", "additionalProperties", "items", "anyOf", "oneOf", "$ref")
+
+
+def _shape_of(node: object) -> object:
+    """A published schema node reduced to the keywords that decide a shape."""
+
+    if isinstance(node, bool):
+        return node
+    assert isinstance(node, dict)
+    shape: dict = {}
+    for keyword in _SHAPE_KEYWORDS:
+        if keyword not in node:
+            continue
+        value = node[keyword]
+        if keyword == "properties":
+            shape[keyword] = {name: _shape_of(child) for name, child in value.items()}
+        elif keyword in ("anyOf", "oneOf"):
+            assert "anyOf" not in shape
+            shape["anyOf"] = [_shape_of(branch) for branch in value]
+        elif keyword == "$ref":
+            assert value.startswith("#/$defs/")
+            shape[keyword] = value.removeprefix("#/$defs/")
+        elif keyword in ("additionalProperties", "items"):
+            shape[keyword] = _shape_of(value)
+        else:
+            shape[keyword] = value
+    # The check reads a reference, or a union, on its own.
+    for alone in ("$ref", "anyOf"):
+        assert alone not in shape or len(shape) == 1, shape
+    return shape
+
+
+@pytest.mark.parametrize("version", LEGACY_VERSIONS)
+def test_the_frozen_legacy_shapes_are_the_published_schemas(version: str) -> None:
+    name = f"verifier-schema.v{version}.json"
+    raw = (REPO_ROOT / "docs" / name).read_bytes()
+    pins = _json(REPO_ROOT / "scripts" / "published_schema_pins.json")["sha256"]
+    assert pins[name] == hashlib.sha256(raw).hexdigest()
+    schema = json.loads(raw)
+    assert schema["properties"]["verifier_schema_version"]["const"] == version
+    frozen = LEGACY_VERIFIER_SHAPES[version]
+
+    # The allow-lists are the published property sets, object by object.
+    assert schema["additionalProperties"] is False
+    assert set(frozen["root"]["properties"]) == set(schema["properties"])
+    assert frozen["root"]["additionalProperties"] is False
+    assert set(frozen["defs"]) == set(schema["$defs"])
+    for definition, published in schema["$defs"].items():
+        assert set(frozen["defs"][definition].get("properties", {})) == set(
+            published.get("properties", {})
+        )
+        assert frozen["defs"][definition].get("additionalProperties") == published.get(
+            "additionalProperties"
+        )
+    assert frozen == {
+        "root": _shape_of(schema),
+        "defs": {definition: _shape_of(node) for definition, node in schema["$defs"].items()},
+    }
+
+
+def test_the_legacy_shapes_are_the_versions_before_receipts() -> None:
+    assert set(LEGACY_VERIFIER_SHAPES) == VERIFIER_SCHEMA_VERSIONS_BEFORE_RECEIPTS
+    for shape in LEGACY_VERIFIER_SHAPES.values():
+        assert not set(RECEIPT_ERA_FIELDS) & set(shape["root"]["properties"])
+
+
+@pytest.mark.parametrize("legacy", LEGACY_VERSIONS)
+def test_legacy_output_has_its_versions_shape(legacy: str) -> None:
+    verifier = _legacy(legacy)
+
+    assert has_legacy_verifier_shape(verifier, legacy) is True
+    assert requires_verification_receipt(verifier) is False
+    # The same payload under a receipt-era label owes one: it states a pass.
+    assert requires_verification_receipt({**verifier, "verifier_schema_version": "0.5"}) is True
+
+
+_SHAPE_EDITS = {
+    "top-level key the schema does not name": lambda v: v.update(diff_status=None),
+    "nested key the schema does not name": lambda v: v["capability_review"].update(
+        policy_weakening_proven=False
+    ),
+    "key a closed list item does not name": lambda v: v["capability_review"].update(
+        top_changes=[{"id": "cap", "extra": None}]
+    ),
+    "top-level value of another type": lambda v: v.update(changed_files="shipgate.yaml"),
+    "nested value of another type": lambda v: v["capability_review"].update(added="1"),
+    "object where only a string or null is allowed": lambda v: v.update(headline={}),
+    "boolean where an integer is allowed": lambda v: v.update(head_exit_code=True),
+}
+
+
+@pytest.mark.parametrize("edit", sorted(_SHAPE_EDITS))
+@pytest.mark.parametrize("legacy", LEGACY_VERSIONS)
+def test_the_predicate_owes_a_receipt_off_the_labelled_shape(legacy: str, edit: str) -> None:
+    verifier = _legacy(legacy)
+    _SHAPE_EDITS[edit](verifier)
+
+    assert has_legacy_verifier_shape(verifier, legacy) is False
+    assert requires_verification_receipt(verifier) is True
+
+
+@pytest.mark.parametrize(
+    ("written", "label"), [("0.1", "0.3"), ("0.2", "0.4"), ("0.3", "0.1"), ("0.4", "0.2")]
+)
+def test_one_legacy_versions_output_is_not_anothers(written: str, label: str) -> None:
+    """``0.3`` replaced ``agent_controller`` with ``control`` (#270), so the label is checked."""
+
+    verifier = {**_legacy(written), "verifier_schema_version": label}
+
+    assert requires_verification_receipt(verifier) is True
+
+
+_JSON_VALUES = [
+    None, 0, 1.0, 1.5, "x", True, [], [None, {}], {"x": [1, {"y": None}]}, {"state": []},
+]
+
+
+@pytest.mark.parametrize("value", _JSON_VALUES)
+def test_the_shape_check_reads_any_json_value(value: object) -> None:
+    for legacy in LEGACY_VERSIONS:
+        verifier = _legacy(legacy)
+        for key in ("capability_review", "fix_task", "release_decision", "trigger", "artifacts"):
+            assert isinstance(has_legacy_verifier_shape({**verifier, key: value}, legacy), bool)
+        assert has_legacy_verifier_shape(value, legacy) is False
+    for version in (None, "0.5", ["0.4"], 0.4):
+        assert has_legacy_verifier_shape(_legacy("0.4"), version) is False
+
+
+def _as_json_schema(node: object) -> object:
+    """A frozen shape node written as JSON Schema again, for ``jsonschema`` to read."""
+
+    if isinstance(node, bool):
+        return node
+    assert isinstance(node, dict)
+    schema: dict = {}
+    for keyword, value in node.items():
+        if keyword == "$ref":
+            schema[keyword] = f"#/$defs/{value}"
+        elif keyword == "properties":
+            schema[keyword] = {name: _as_json_schema(child) for name, child in value.items()}
+        elif keyword == "anyOf":
+            schema[keyword] = [_as_json_schema(branch) for branch in value]
+        elif keyword in ("additionalProperties", "items"):
+            schema[keyword] = _as_json_schema(value)
+        else:
+            schema[keyword] = value
+    return schema
+
+
+def _shape_corpus() -> list[dict]:
+    """Legacy output, the edits above, and every JSON value at each key and nested key."""
+
+    corpus = []
+    for written in LEGACY_VERSIONS:
+        verifier = _legacy(written)
+        corpus.append(verifier)
+        for edit in _SHAPE_EDITS.values():
+            edited = copy.deepcopy(verifier)
+            edit(edited)
+            corpus.append(edited)
+        for key, value in verifier.items():
+            corpus.extend({**verifier, key: other} for other in _JSON_VALUES)
+            if isinstance(value, dict):
+                for inner in value:
+                    corpus.extend(
+                        {**verifier, key: {**value, inner: other}} for other in _JSON_VALUES
+                    )
+    return corpus
+
+
+@pytest.mark.parametrize("label", LEGACY_VERSIONS)
+def test_the_shape_check_agrees_with_jsonschema_on_the_frozen_shapes(label: str) -> None:
+    shape = LEGACY_VERIFIER_SHAPES[label]
+    schema = {
+        **_as_json_schema(shape["root"]),
+        "$defs": {name: _as_json_schema(node) for name, node in shape["defs"].items()},
+    }
+    validator = jsonschema.Draft202012Validator(schema)
+    readings = Counter()
+
+    for payload in _shape_corpus():
+        reading = has_legacy_verifier_shape(payload, label)
+        assert reading is validator.is_valid(payload), payload
+        readings[reading] += 1
+
+    assert readings[True] and readings[False]
+
+
+def test_the_shape_check_reads_a_deeply_nested_value() -> None:
+    deep: dict = {}
+    node = deep
+    for _ in range(5000):
+        node["x"] = {}
+        node = node["x"]
+    verifier = {**_legacy("0.4"), "trigger": deep}
+
+    assert has_legacy_verifier_shape(verifier, "0.4") is True
 
 
 @pytest.mark.parametrize(
@@ -818,8 +1128,12 @@ def test_a_legacy_label_on_a_receipt_era_payload_is_not_believed(field: str) -> 
 def test_a_report_beside_a_receipt_era_verifier_owes_a_receipt(
     version: str, report: dict | None, expected: bool
 ) -> None:
-    no_outcome = {"verifier_schema_version": version, "execution": "not_run"}
-    assert requires_verification_receipt(no_outcome, report_payload=report) is expected
+    if version in VERIFIER_SCHEMA_VERSIONS_BEFORE_RECEIPTS:
+        # Output that version's build wrote.
+        verifier = _legacy(version)
+    else:
+        verifier = {"verifier_schema_version": version, "execution": "not_run"}
+    assert requires_verification_receipt(verifier, report_payload=report) is expected
 
 
 _CONSUMERS = (

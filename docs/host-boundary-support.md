@@ -260,6 +260,8 @@ the changed inputs the candidate rules at the end of this section name (#821):
   [endpoint, trust and loader names](#claude-code-commands-and-env). Unlike
   the surfaces above, they are named: a change to one gives no row, but its
   coverage item names the key and the headline reads `Changed, not compared`.
+  Beside a row from the same file, the file's coverage line names it after
+  the row count (#1153).
   A change only to such an `env` entry's value is redacted, so it is named as
   a changed file with no key. One shaped as a command Claude Code runs is a
   blocking limit instead.
@@ -1610,6 +1612,21 @@ host-grant changes detected`. The same headline names, without keys, any
 other settings, MCP or hook file that changed with no row (an `env` value
 this entry does not model, a reordered rule, a plugin manifest's `hooks`
 reference). A workflow or instruction document keeps its own coverage line.
+When the same file also gives a row, its `compared` coverage item carries the
+same `detail` and its line names the keys after the row count:
+`.claude/settings.json (claude-code): compared; 1 row; changed, not compared
+(keys this entry does not compare: someFutureSetting)` (`not compared (…)`
+for a file only one side has). Such an item sorts with the changes no row
+describes, so the coverage cap does not count it away; the rows lead, so no
+`Changed, not compared` headline is printed (#1153). For a key neither reads
+that the head adds, or changes other than in a value this entry redacts,
+`check` names the same key as `unknown_host_config_key` evidence. It names
+none the head removes, and none on its own list of known settings, which holds
+some keys named here, such as `model` and `forceLoginMethod`. `check` also
+names `enabledPlugins` and `extraKnownMarketplaces` that way, which the
+comparison reads as plugin grants and shows as rows. The Cursor reader
+publishes no such keys, so a `.cursor/cli.json` key it does not compare is not
+named, with or without a row.
 
 **Command-shaped keys no reader models.** A top-level key no reader compares
 whose value is an object holding a string `command`, or a string under a key
