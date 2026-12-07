@@ -60,7 +60,27 @@ MAX_COVERAGE_ITEMS = 10
 #: digest differs between the sides (``keys this entry does not compare: …``).
 #: ``detail`` was already an optional string on every item, so the published
 #: v0.21 schema is unchanged; only this model's cross-field rule is wider.
+#:
+#: Schema-frozen note (#1153): a ``compared`` item with ``rows`` may carry the
+#: same ``detail`` when the file's keys no reader compares also changed, so a
+#: modelled edit beside such a key no longer hides it. Its ``compared`` bullet
+#: in the published description still reads as rows only, and the item sorts
+#: with the changes no row describes, ahead of the other sources with rows: the
+#: change it names is one no row describes. A ``compared`` item with no rows
+#: never carries it. ``detail`` stays an optional string, so the published
+#: v0.21 schema is unchanged here too; the description stays as released.
 UNMODELLED_DETAIL_STATUSES = frozenset({"changed_without_grant_change", "changed_without_rows"})
+
+
+def _may_name_unmodelled_keys(status: str, rows: int) -> bool:
+    """Whether an item of this status and row count may name keys no reader compares (#1027, #1153).
+
+    A changed file with no row, or a file with rows: a ``compared`` file with
+    no row was proven unchanged, or declares no grant and did not change.
+    """
+
+    return status in UNMODELLED_DETAIL_STATUSES or (status == "compared" and rows > 0)
+
 
 #: The sentence a blocking limit's ``detail`` ends with when both sides carry
 #: it (#973), keyed by whether Git shows the file changed in this change:
@@ -239,7 +259,9 @@ class HostComparisonCoverageItem(BaseModel):
     #: A blocking limit's published issue message — followed, when both sides
     #: carry it, by one of :data:`BLOCKING_SOURCE_IDENTITY_NOTES` (#973) — for an
     #: ``external_plugin_source`` the source it names, redacted and bounded,
-    #: or for ``script_not_resolved`` the handlers it names (#702).
+    #: or for ``script_not_resolved`` the handlers it names (#702). On a
+    #: changed file, with or without rows, the keys no reader of this entry
+    #: compares that changed (:func:`_may_name_unmodelled_keys`, #1027, #1153).
     detail: str | None = None
     #: The candidate rule that named a ``changed_not_read`` item (#821).
     candidate: UnreadCandidateKind | None = None
@@ -275,10 +297,11 @@ class HostComparisonCoverageItem(BaseModel):
                 raise ValueError(
                     "an unresolved hook script names its handlers and publishes no rows"
                 )
-        elif self.status in UNMODELLED_DETAIL_STATUSES and self.detail is not None:
-            # A change in keys no reader compares, named (#1027).
-            if self.limit is not None or self.candidate is not None or self.rows:
-                raise ValueError("a change no row describes names no limit kind and no rows")
+        elif self.detail is not None and _may_name_unmodelled_keys(self.status, self.rows):
+            # A change in keys no reader compares, named (#1027), beside a
+            # file's rows too (#1153). A no-row status with rows is refused below.
+            if self.limit is not None or self.candidate is not None:
+                raise ValueError("a change in keys no reader compares names no limit kind")
         elif self.limit is not None or self.detail is not None or self.candidate is not None:
             raise ValueError("only a blocking limit names a limit kind or detail")
         if (
