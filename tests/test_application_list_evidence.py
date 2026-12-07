@@ -13,6 +13,8 @@ which caveats the search answers, so those are read for both.
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 from test_application_list_changes import (
     _ROOT,
@@ -21,45 +23,71 @@ from test_application_list_changes import (
     EDITS,
     EDITS_ELSEWHERE,
     FRAMEWORKS,
+    MAIN_READS,
     SHARED,
     SHARED_EDITS,
     STATED,
     STATED_CHANGED,
+    UNREAD,
     _change,
     _elsewhere,
+    _scoped,
     _shared,
     _side,
     app,
-    directions,
     read,
 )
+from test_application_list_changes import _no_repository as _no_repository
 
-from agents_shipgate.cli.application_diff import _comparison_status, _weigh_evidence, compare
-from agents_shipgate.cli.application_evidence import build_index
+from agents_shipgate.cli.application_diff import (
+    Observations,
+    _comparison_status,
+    _weigh_evidence,
+    compare,
+)
+from agents_shipgate.cli.application_evidence import EvidenceIndex, build_index
 from agents_shipgate.cli.discovery.signals import _is_test_path
 from agents_shipgate.inputs.agent_list_changes import HANDED_ON
 
 
-def asked(tmp_path, base: dict[str, str], head: dict[str, str]) -> tuple[dict[tuple[str, str], dict], str]:
-    """The rows, and the comparison's status, once the evidence search is asked of both sides."""
+def _search(tree: Path) -> EvidenceIndex:
+    """The evidence search of one side: every Python file its tree holds, whatever its scope leaves unread."""
 
-    sides = []
-    for side, files in (("base", base), ("head", head)):
-        index = build_index(
-            [(path, path, len(text)) for path, text in files.items()],
-            lambda pending, files=files: {path: files[path] for path, _, _ in pending},
-            is_test=_is_test_path,
-        )
-        sides.append((read(tmp_path, side, files), tmp_path / side, lambda index=index: index))
-    _weigh_evidence(*sides)
-    rows, read_same = compare(sides[0][0], sides[1][0])
-    status = _comparison_status(sides[0][0], sides[1][0], read_same, rows)
-    return {(row["agent"], row["tool"]): row for row in rows}, status
+    files = {path.relative_to(tree).as_posix(): path.read_bytes() for path in tree.rglob("*.py") if not path.is_symlink()}
+
+    def texts(pending):
+        return {path: files[path].decode() for path, _, _ in pending if files[path].isascii()}
+
+    return build_index([(path, path, len(data)) for path, data in files.items()], texts, is_test=_is_test_path)
+
+
+def weighed(base: tuple[Observations, Path], head: tuple[Observations, Path]) -> tuple[dict[tuple[str, str], dict], str]:
+    """The rows, and the comparison's status, once the evidence search is asked of each ``(side, its tree)``."""
+
+    _weigh_evidence(*((side, tree / side.scope, lambda index=_search(tree): index) for side, tree in (base, head)))
+    rows, read_same = compare(base[0], head[0])
+    return {(row["agent"], row["tool"]): row for row in rows}, _comparison_status(base[0], head[0], read_same, rows)
+
+
+def asked(tmp_path, base: dict[str, str], head: dict[str, str]) -> tuple[dict[tuple[str, str], dict], str]:
+    return weighed(*((read(tmp_path, side, files), tmp_path / side) for side, files in (("base", base), ("head", head))))
+
+
+def directions(framework: str, code: str, others: dict[str, str]) -> dict[str, tuple[dict[str, str], dict[str, str]]]:
+    """`delete_record` taken out of the list, and its body changed, with `code` on the side it is listed on."""
+
+    listed = {"app.py": app(framework, code), **others}
+    return {
+        "removed": (listed, {"app.py": app(framework, listed="read_record")}),
+        "changed": (listed, {"app.py": app(framework, code, body='x + "!"'), **others}),
+    }
 
 
 #: A framework run beside the agent: `main` withholds every row of the agent for
 #: it, and the search answers it.
 RUN = "\n\n\ndef main():\n    Runner.run_sync(src, 'hi')\n"
+#: One the search answers whole, by framework.
+RUNS = {"adk": "def helper(agent, q):\n    return Runner.run(agent, q)\n\n\ndef main():\n    helper(src, 'hi')", "sdk": RUN}
 #: The shapes of part 1's table whose caveats the search answers, by framework.
 ANSWERED = {
     "adk": {"in src.tools", "sys.path", "run helper"},
@@ -79,7 +107,7 @@ _EVERY_EDIT = {
 @pytest.mark.parametrize("edit", sorted(_EVERY_EDIT))
 def test_an_edit_still_withholds_rows_whose_doubts_were_answered(tmp_path, edit):
     code, others = _EVERY_EDIT[edit]
-    for direction, sides in directions("sdk", code + RUN, "", others).items():
+    for direction, sides in directions("sdk", code + RUN, others).items():
         found, status = asked(tmp_path / direction, *sides)
         row = found["src", "delete_record"]
         assert (row["change"], row["candidate_change"], row["caveats"]) == ("not_established", direction, [])
@@ -143,10 +171,9 @@ _LISTS = {"other.py": "def listed(thing):\n    return thing.tools\n"}
 def test_the_same_change_is_judged_by_who_states_the_row(tmp_path, framework):
     """No row has a reason left: that `main` withholds the second, for its run, is what tells it apart."""
 
-    run = {"adk": "def helper(agent, q):\n    return Runner.run(agent, q)\n\n\ndef main():\n    helper(src, 'hi')", "sdk": RUN}[framework]
-    said = {}
+    run, said = RUNS[framework], {}
     for name, code, others in (("main states", "", _LISTS), ("only #1147 states", run, _LISTS), ("nothing handed on", run, {})):
-        for direction, sides in directions(framework, code, "", others).items():
+        for direction, sides in directions(framework, code, others).items():
             found, status = asked(tmp_path / name / direction, *sides)
             row = found["src", "delete_record"]
             said.setdefault(name, set()).add((row["change"] == direction, status, *(row["uncertainty"].get("base") or [])))
@@ -157,6 +184,36 @@ def test_the_same_change_is_judged_by_who_states_the_row(tmp_path, framework):
         "only #1147 states": {(False, "partial", handed_on)},
         "nothing handed on": {(True, "compared")},
     }
+
+
+#: What the evidence search cannot read either.
+_UNSEARCHED = {"not parsed", "hidden, not parsed", "not decoded"}
+
+
+@FRAMEWORKS
+@pytest.mark.parametrize("side", ["base", "head"])
+@pytest.mark.parametrize("why", sorted(UNREAD))
+def test_a_side_not_all_read_withholds_a_row_whose_doubts_were_answered(tmp_path, framework, side, why):
+    """The search reads the repository, and answers the run; what the scope left unread it does not stand in for."""
+
+    *left, named = UNREAD[why]
+    unread = f"Not read, so what it changes of this agent's lists is not seen: {named}."
+    said = {}
+    for name, code, extra in (("answered", RUNS[framework], ()), ("unread", RUNS[framework], left), ("main states", "", left)):
+        sides = {}
+        for each, body in (("base", "x"), ("head", 'x + "!"')):
+            text = app(framework, code, body=body)
+            sides[each] = _scoped(tmp_path / name, each, text, *(extra if each == side else ())), tmp_path / name / each
+        found, status = weighed(sides["base"], sides["head"])
+        row = found["src", "delete_record"]
+        said[name] = row["change"], status, row["uncertainty"], row["caveats"]
+    assert said["answered"] == ("changed", "compared", {}, [])
+    change, status, uncertainty, caveats = said["unread"]
+    assert (change, status, caveats) == ("not_established", "partial", [])
+    # Nothing else withholds it, unless the search itself could not read the file and answered nothing.
+    assert uncertainty[side][-1] == unread and (uncertainty == {side: [unread]}) is (why not in _UNSEARCHED)
+    if why in MAIN_READS:
+        assert (said["main states"][0], said["main states"][2:]) == ("changed", ({}, []))
 
 
 @pytest.mark.parametrize(
