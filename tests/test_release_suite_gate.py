@@ -110,11 +110,12 @@ def test_the_gate_waits_for_the_suite_and_still_starts_after_a_failed_shard(
 ) -> None:
     """`needs` alone would skip the gate, and a skipped job is not a failed one.
 
-    The gate's own `if` lets it start whatever the shards did (bar
-    cancellation), so its first step can fail it by name. In CI that matters
-    because a skipped required check counts as passing, and the ruleset requires
-    only the first three shards. In release verification the sealer gets no such
-    latitude: it needs the gate and runs only if the gate succeeded.
+    The gate's own `if` lets it start whatever the shards did, so its first step
+    can fail it by name. In CI that matters because a skipped required check
+    counts as passing, and the ruleset requires only the first three shards, so
+    CI's gate starts after a cancelled run too (#1050). In release verification
+    the sealer gets no such latitude: it needs the gate and runs only if the
+    gate succeeded, so a cancellation there may skip the gate.
     """
 
     jobs = _jobs(name)
@@ -124,9 +125,10 @@ def test_the_gate_waits_for_the_suite_and_still_starts_after_a_failed_shard(
         # CI's gate also carries `mcp-extra` into a required check (#1033;
         # tests/test_workflow_hardening.py runs that step).
         assert gate["needs"] == ["suite", "mcp-extra"]
+        assert gate["if"] == "${{ always() }}"
     else:
         assert gate["needs"] in ("suite", ["suite"])
-    assert "!cancelled()" in gate["if"]
+        assert "!cancelled()" in gate["if"]
     first = gate["steps"][0]
     assert first["name"] == RESULT_CHECK
     assert first["env"]["SUITE_RESULT"] == "${{ needs.suite.result }}"

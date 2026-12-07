@@ -33,6 +33,7 @@
 /scripts/_release_support.py            @pengfei-threemoonslab
 /scripts/release_*.py                   @pengfei-threemoonslab
 /scripts/verify_*.py                    @pengfei-threemoonslab
+/scripts/audit_dependency_locks.py      @pengfei-threemoonslab
 /scripts/generate_schemas.py            @pengfei-threemoonslab
 /scripts/run_safety_qualification.py    @pengfei-threemoonslab
 
