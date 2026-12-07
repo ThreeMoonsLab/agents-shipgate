@@ -19,7 +19,7 @@ A release runs as six stages with an explicit, content-addressed handoff.
 
 | Job | Permissions | What it does |
 |---|---|---|
-| `verify` → `suite`, then `tests` | `contents: read` | `suite` runs the correctness suite in six parallel shards, `not perf` and including the `slow` tests, each installing the locked closure and checking the locks against the declarations. `tests` waits for every shard, requires each to have reported and to have tested this commit, enforces the 85% coverage floor over the combined shards, then lints, compiles, checks the schemas, runs the dependency audit and re-derives the qualification policy |
+| `verify` → `suite`, then `tests` | `contents: read` | `suite` runs the correctness suite in six parallel shards, `not perf` and including the `slow` tests, each installing the locked closure and checking the locks against the declarations. `tests` waits for every shard, requires each to have reported and to have tested this commit, enforces the 85% coverage floor over the combined shards, then lints, compiles, checks the schemas, audits the exact pins of the test-and-build locks and of the publishing lock, and re-derives the qualification policy |
 | `verify` → `artifact` | `contents: read` | Requires a changelog section for the tag, builds from the tagged source, validates the signed qualification, binds wheel to source, produces the wheel-scoped SBOM, seals and uploads the candidate bundle |
 | `stage` | `contents: write`, `actions: read` | Re-peels the tag, requires a matching rehearsal, re-derives every digest, extracts the release notes, classifies the index, creates or repairs the **draft** release |
 | `publish` | `id-token: write`, `environment: pypi` | Signs the release assets, signs the wheel's PEP 740 publish attestation, and uploads the wheel with it to PyPI once |
@@ -376,6 +376,7 @@ present. That is why the backend has a lock of its own.
 | [`constraints/release-publish.txt`](../constraints/release-publish.txt) | `stage`, `publish`, `finalize` | `uv`, `sigstore`, `pypi-attestations` |
 | [`constraints/action-runtime.txt`](../constraints/action-runtime.txt) | The GitHub Action, into a virtual environment of its own on every install route, before the engine goes in with `--no-deps`; Release Engine Smoke's local half, through the same installer and into the same environment | The runtime dependencies alone, compiled with `constraints/dev.txt` as a constraint so the Action runs what the suite ran (#1032). Its header names the runner platforms it has wheels for |
 | [`constraints/release-build.txt`](../constraints/release-build.txt) | — | Not a lock: the one hand-maintained backend pin the closure above resolves |
+| [`constraints/harness.txt`](../constraints/harness.txt) | `adoption-harness.yml` → `run`, `smoke` | The adoption harness's own dependencies, compiled against `dev.txt` and `build-backend.txt`; not part of a release |
 
 Locks installed into the same environment must pin every shared distribution to
 the same version, or the second `pip install` moves part of the first one's
@@ -483,7 +484,15 @@ Check the run's readiness summary before tagging:
 - every control row reads `pass`;
 - **Wheel bound to tagged source** reads `identical_bytes` (`identical_payload`
   means the backend pin drifted);
-- the wheel SHA-256 matches the wheel you expect to ship.
+- the wheel SHA-256 matches the wheel you expect to ship;
+- the two **Dependency audit** rows name the locks they cover. The evidence
+  behind them is the `tests` job's `release-dependency-audit` artifact: one
+  directory per subject, holding the lock snapshots, the audited pins,
+  pip-audit's report and `evidence.json`, which records the lock and inventory
+  digests, the pip-audit version, the advisory source and the run times. Both
+  audit the pins the runner's markers select, Linux and CPython 3.12. A pin
+  only another platform installs, such as `colorama` from `dev.txt` on
+  Windows, is not audited.
 
 ### The failure path is rehearsed automatically
 
@@ -1028,6 +1037,20 @@ Verification does not publish a release or upload a distribution. Inspect any
 earlier attempt before assuming that nothing was published. A transient failure
 with an unchanged candidate can be retried against the same tag and commit.
 
+A `Dependency audit` step that exits `2` could not establish complete coverage,
+most often because PyPI's advisory service did not answer. The step fails
+closed. The cause of an outage is in the step's log, where pip-audit prints it.
+`evidence.json` in the `release-dependency-audit` artifact records pip-audit's
+exit code and, when pip-audit wrote no report, only that the report is
+missing. Otherwise it lists the pins that were skipped, unsupported or not
+installed as locked. With an unchanged candidate a service outage is a
+transient failure. Exit `1` means a pinned package has a known advisory, and
+updating the lock changes the source.
+
+The artifact contains the evidence produced by the audits that ran. If the
+test-and-build audit fails, the publishing audit is skipped and the artifact
+has no evidence for that subject.
+
 If fixing the cause changes the source, fix it on the branch, cut a new version
 and use a new tag. Rebuild and refresh the qualification, signing and rehearsal
 evidence affected by the new candidate identity before tagging. Do not move or
@@ -1136,6 +1159,50 @@ A job rename needs a reviewed ruleset transition while the existing required
 contexts still report; otherwise the renamed job can leave PRs waiting forever.
 These settings do not supply a signer, recovery owner, qualified candidate or
 the remaining #573 release evidence.
+
+### Repository security controls
+
+[#1156](https://github.com/ThreeMoonsLab/agents-shipgate/issues/1156) makes
+these four settings **required repository state**. They guard the repository a
+release is cut from and the private route a reporter uses, not a step of the
+pipeline. Each is the repository owner's switch: no workflow or script here
+turns one on, and a pull request cannot. Read each back with the read-only
+command beside it, and re-read them before a release with the other settings in
+this section.
+
+| Control | What it closes | Required reading | Read-only verification |
+| --- | --- | --- | --- |
+| Secret scanning | A credential already in the repository's history going unnoticed | `enabled` | `gh api repos/ThreeMoonsLab/agents-shipgate --jq .security_and_analysis.secret_scanning.status` |
+| Push protection | A push that carries a recognised credential reaching the repository | `enabled` | `gh api repos/ThreeMoonsLab/agents-shipgate --jq .security_and_analysis.secret_scanning_push_protection.status` |
+| Dependabot security updates | A locked dependency with a published advisory waiting for the weekly version update | `enabled` | `gh api repos/ThreeMoonsLab/agents-shipgate --jq .security_and_analysis.dependabot_security_updates.status` |
+| Private vulnerability reporting | The only private route being one mailbox; it turns on the form [SECURITY.md](../SECURITY.md#reporting) links | `true` | `gh api repos/ThreeMoonsLab/agents-shipgate/private-vulnerability-reporting --jq .enabled` |
+
+GitHub returns `security_and_analysis` only to a repository admin or an
+organization owner or security manager. For anyone else the block is absent and
+`--jq` prints `null`, which is not a reading. Dependabot security updates also need Dependabot
+alerts, whose read-back is `gh api -i repos/ThreeMoonsLab/agents-shipgate/vulnerability-alerts`:
+`204 No Content` when they are on, `404` when they are off.
+
+**Observed 2026-11-15** with those commands: secret scanning `disabled`, push
+protection `disabled`, Dependabot security updates `disabled`, private
+vulnerability reporting `false`. Dependabot alerts were on (`204`). The four
+controls are therefore **not yet in the required state**. When the owner turns
+them on, add the date and the read-back here; a later reading that is off again
+is a regression to fix, not a new state to record.
+
+[`.github/CODEOWNERS`](../.github/CODEOWNERS) names the owner account
+(`pengfei-threemoonslab`) for the release's trust roots: the workflows and the
+composite action, `action.yml` and the scripts it runs, the pre-commit hook
+definitions, the trust-root and channel records, the scripts the release
+workflows run and the script modules those import, the dependency locks, build
+configuration and Dependabot rules, the manifests behind the required `verify`
+and `verify-self` checks, `SECURITY.md`, and the file itself.
+`tests/test_release_pipeline.py` fails when one of them, a script a
+`release*.yml` workflow or an action starts running, or a script module one of
+those imports has no owner. The file assigns review; it **gates nothing** while
+the main ruleset requires no code-owner review ([§ Effective configuration observed](#effective-configuration-observed--2026-09-09)).
+Requiring it is #573's ruleset change. `gh api repos/ThreeMoonsLab/agents-shipgate/codeowners/errors`
+lists rules GitHub cannot apply; an empty `errors` array is the read-back.
 
 ### The limit worth stating plainly
 
@@ -1247,5 +1314,6 @@ evidence, expected stop/resume condition, observed result and unresolved owner.
 Distinguish a document walkthrough from a successfully exercised recovery.
 No tabletop, access recovery, owner acceptance or effective protection is claimed
 by this procedure. Before closing #494, the owner must supply those results and
-accept the 1.x support/response commitment; #572 links that evidence alongside
-#509's signing and #573's platform controls.
+accept the 1.x response commitment (the 1.x support policy was accepted on
+2026-11-15, in #1156); #572 links that evidence alongside #509's signing and
+#573's platform controls.

@@ -23,18 +23,22 @@ import io
 import itertools
 import json
 import re
+import shlex
 import urllib.error
 import urllib.request
 import urllib.response
 import zipfile
+from fnmatch import fnmatch
 from pathlib import Path
 from typing import Any
 
 import pytest
 import yaml
 
+from agents_shipgate.core.manifest_protection import manifest_protection
 from scripts import release_publication
 from scripts._release_support import ReleaseError
+from scripts.audit_dependency_locks import SUBJECTS as AUDIT_SUBJECTS
 from scripts.release_cadence import (
     INTERVAL_DAYS,
     OVERDUE_DAYS,
@@ -1788,12 +1792,16 @@ def test_the_publication_lock_carries_the_signer() -> None:
     # command naming only some of them fails scripts/verify_dependency_lock.py
     # as soon as `packaging` has a newer release than one left out pins. Both
     # headers name all.
+    # The adoption harness's lock is compiled against dev.txt and
+    # build-backend.txt and installed beside them (#1033), so a refresh that
+    # moves dev.txt's closure has to recompile it too.
     chain = _co_installed_chain("constraints/release-publish.txt", CO_INSTALLED)
     assert chain == {
         "constraints/release-publish.txt",
         "constraints/build-backend.txt",
         "constraints/dev.txt",
         "constraints/action-runtime.txt",
+        "constraints/harness.txt",
     }
     for lock in ("constraints/release-publish.txt", "constraints/build-backend.txt"):
         lock_header = (REPO_ROOT / lock).read_text(encoding="utf-8").split(DECLARATION_SENTINEL)[0]
@@ -2010,8 +2018,9 @@ def test_release_does_not_weaken_the_coverage_floor() -> None:
     assert "coverage combine" in combined
     assert "--fail-under=85" in combined
     # And the gate has to wait for every shard, or it would combine whatever
-    # happened to have finished.
-    assert ci["jobs"]["coverage"]["needs"] == ["suite"]
+    # happened to have finished. It also waits for `mcp-extra`, which no
+    # required check names otherwise (#1033; tests/test_workflow_hardening.py).
+    assert ci["jobs"]["coverage"]["needs"] == ["suite", "mcp-extra"]
 
     for name in _RELEASE_VERIFICATIONS:
         release_test = _release_suite_step(name)
@@ -2256,6 +2265,106 @@ def test_trust_roots_are_committed_and_fail_closed_while_unset() -> None:
     assert "configure the qualification trust root before releasing" in commands
 
 
+def _with_imported_script_modules(scripts: set[str]) -> set[str]:
+    """``scripts`` and every ``scripts/`` module they import, transitively.
+
+    An owned script that imports an unowned module is owned one edit deep, so
+    the ``from scripts.<module> import`` closure is owned too. A module named
+    but absent is kept, so the caller's existence check reports it.
+    """
+
+    closure = set(scripts)
+    pending = sorted(script for script in closure if (REPO_ROOT / script).is_file())
+    while pending:
+        source = (REPO_ROOT / pending.pop()).read_text(encoding="utf-8")
+        for module in re.findall(r"^\s*from scripts\.([A-Za-z0-9_]+) import\b", source, re.MULTILINE):
+            imported = f"scripts/{module}.py"
+            if imported not in closure:
+                closure.add(imported)
+                if (REPO_ROOT / imported).is_file():
+                    pending.append(imported)
+    return closure
+
+
+def _release_trust_root_paths() -> list[str]:
+    """Every path `.github/CODEOWNERS` must own, as repository-relative paths.
+
+    The scripts and manifests are read out of the files that run them, so a
+    script a release workflow or an action starts running, a script module one
+    of those imports, or a manifest a required Shipgate check starts reading,
+    is enumerated without editing this list. Every `release*.yml` is read, not
+    only `release.yml`: the release runs `release-verify.yml` and
+    `release-advisory-verify.yml` as reusable workflows, and their scripts gate
+    the same tag.
+    """
+
+    paths = {
+        "action.yml",
+        ".pre-commit-hooks.yaml",
+        ".github/release-trust-roots.json",
+        ".github/release-channels.json",
+        ".github/dependabot.yml",
+        "pyproject.toml",
+        "hatch_build.py",
+        "SECURITY.md",
+        ".github/CODEOWNERS",
+    }
+    for directory in (".github/workflows", ".github/actions", "constraints"):
+        paths.update(
+            path.relative_to(REPO_ROOT).as_posix()
+            for path in (REPO_ROOT / directory).rglob("*")
+            if path.is_file()
+        )
+    runners = [
+        *sorted(WORKFLOWS.glob("release*.yml")),
+        REPO_ROOT / "action.yml",
+        *(REPO_ROOT / ".github/actions").rglob("action.yml"),
+    ]
+    scripts: set[str] = set()
+    for runner in runners:
+        scripts.update(re.findall(r"\bscripts/[A-Za-z0-9_]+\.py\b", runner.read_text(encoding="utf-8")))
+    paths.update(_with_imported_script_modules(scripts))
+    for workflow in ("agents-shipgate.yml", "agents-shipgate-self.yml"):
+        for job in _load_workflow(workflow)["jobs"].values():
+            for step in job.get("steps") or []:
+                if step.get("uses") == "./":
+                    paths.add(step["with"]["config"])
+    return sorted(paths)
+
+
+def test_codeowners_owns_every_release_trust_root() -> None:
+    """`.github/CODEOWNERS` names an owner for each trust root and for itself.
+
+    Read with the engine's own CODEOWNERS reader, so the last matching rule
+    decides and a rule with no valid owner removes ownership, as on GitHub.
+    The file records ownership; it gates nothing until the main ruleset
+    requires code-owner review (#573), and the runbook says so (#1156).
+    """
+
+    paths = _release_trust_root_paths()
+    # The enumeration itself must reach the scripts it exists to find: one
+    # `release.yml` runs itself, one an action runs, one the release reaches
+    # only through its reusable verification workflows, and one a release
+    # verifier only imports.
+    assert {
+        "scripts/release_publication.py",
+        "scripts/install_action_engine.py",
+        "scripts/generate_schemas.py",
+        "scripts/run_safety_qualification.py",
+    } <= set(paths)
+    assert {"shipgate.yaml", "shipgate-self.yaml"} <= set(paths)
+    # A rule for a path that no longer exists owns nothing; a renamed trust
+    # root must fail here rather than leave its new name unowned.
+    missing = [path for path in paths if not (REPO_ROOT / path).is_file()]
+    assert not missing, f"Trust-root paths that do not exist: {missing}"
+
+    unowned = [path for path in paths if not manifest_protection(REPO_ROOT / path).covered]
+    assert not unowned, f"Add a .github/CODEOWNERS rule for: {unowned}"
+
+    runbook = (REPO_ROOT / "docs/release-runbook.md").read_text(encoding="utf-8")
+    assert "### Repository security controls" in runbook
+
+
 # --------------------------------------------------------------------------
 # Review round 2 — the handoff, the tag, and the public release
 # --------------------------------------------------------------------------
@@ -2309,6 +2418,7 @@ def test_the_handoff_is_sealed_by_a_job_that_runs_no_candidate_tests() -> None:
     # The sealing job runs no suite, no plugins, no audit.
     assert "pytest" not in commands
     assert "pip_audit" not in commands
+    assert _AUDIT_SCRIPT not in commands
     # And installs no editable project and no ranged dev extra: an unlocked
     # resolve here could rewrite the verifier and the digests it seals.
     assert "pip install -e" not in commands
@@ -3187,8 +3297,33 @@ def test_every_publication_side_job_constrains_what_it_installs() -> None:
             _re.MULTILINE,
         )
     }
-    allowed = set(_re.findall(r"[a-z0-9][a-z0-9-]*", install.split("grep -oE")[0]))
+    allowed = _allowlisted_names()
     assert locked <= allowed, f"not allowlisted: {sorted(locked - allowed)}"
+
+
+def _allowlisted_names() -> set[str]:
+    """The names the guard's `allowed=` assignments list, and nothing else.
+
+    This used to collect every lowercase word before a `grep -oE` the script no
+    longer contained (#1033), so the "allowlist" was every word in the step,
+    comments included, and a lock adding `build` or `hooks` passed it while the
+    guard itself refused them.
+    """
+
+    script = _allowlist_script()
+    assignments = re.findall(r'^\s*allowed="(?:\$\{allowed\} )?([^"$]*)"\s*$', script, re.MULTILINE)
+    names = {name for assignment in assignments for name in assignment.split()}
+    assert {"uv", "sigstore"} <= names, assignments
+    return names
+
+
+def test_the_allowlist_parse_is_the_guards_own() -> None:
+    """The test above is only as good as the parse it compares against."""
+
+    names = _allowlisted_names()
+
+    for word in ("the", "pip", "token", "build", "hooks", "lockfile", "evilpkg"):
+        assert word not in names, word
 
 
 # --------------------------------------------------------------------------
@@ -3634,6 +3769,315 @@ def test_the_dev_lock_pins_and_hashes_the_whole_closure() -> None:
     assert lockfile.count("--hash=sha256:") > 100
     # No ranged requirement outside the header prose.
     assert not [line for line in _requirement_lines(lockfile) if ">=" in line]
+
+
+# --------------------------------------------------------------------------
+# #1167 — the dependency audit covers the locks the pipelines install
+# --------------------------------------------------------------------------
+
+#: The job in each pipeline that installs the locked closure and audits it.
+_AUDITING_JOBS = (
+    ("ci.yml", "test"),
+    ("release-verify.yml", "tests"),
+    ("release-advisory-verify.yml", "tests"),
+)
+_AUDIT_SCRIPT = "scripts/audit_dependency_locks.py"
+
+
+def _code_lines(script: str) -> list[str]:
+    """A `run:` script's command lines: continuations joined, comments and
+    blank lines dropped, so an explanation of a flag never stands in for it."""
+
+    joined = script.replace("\\\n", " ")
+    return [line for line in joined.splitlines() if line.strip() and not line.lstrip().startswith("#")]
+
+
+def _audits_a_fresh_resolution(script: str) -> bool:
+    """Whether a script runs pip-audit on a project path, which resolves the
+    project's declared ranges in a new environment instead of auditing pins."""
+
+    for line in _code_lines(script):
+        tokens = line.split()
+        for index, token in enumerate(tokens):
+            if token in {"pip_audit", "pip-audit"} or token.endswith("/pip-audit"):
+                if any(argument in {".", "./"} for argument in tokens[index + 1 :]):
+                    return True
+    return False
+
+
+def _expected_audit_argv(subject: str, install: str) -> list[str]:
+    """The one command a subject's step may run. `--check-installed` exactly
+    where the job's `Install` put all of the subject's pins: elsewhere it would
+    fail on pins the job never installs."""
+
+    installed_here = all(f"--requirement {lock}" in install for lock in AUDIT_SUBJECTS[subject])
+    return [
+        "python",
+        _AUDIT_SCRIPT,
+        "--subject",
+        subject,
+        *(["--check-installed"] if installed_here else []),
+        "--out",
+        f"${{RUNNER_TEMP}}/dependency-audit/{subject}",
+    ]
+
+
+def _checked_audit(step: dict[str, Any], install: str) -> str | None:
+    """The subject a step audits, once the step is held to that exact command,
+    or None for a step that runs no audit.
+
+    The script's exit code must be the step's. GitHub runs a step with
+    `bash -e {0}` and no `pipefail`, so `|| true`, `| tee log`, a later line or
+    a step-level `shell:` would each let a failed audit pass. Exit 1
+    (advisories) and exit 2 (incomplete) both fail the job, so the step also
+    carries no `if:` and no `continue-on-error`. Nor does it carry an `env:` or
+    `working-directory:`: `RUNNER_TEMP` redirected elsewhere would leave the
+    evidence outside what the upload step collects. A step holds only its
+    `name` and its `run`.
+    """
+
+    script = str(step.get("run", ""))
+    if _AUDIT_SCRIPT not in script:
+        return None
+    where = step.get("name")
+    lines = _code_lines(script)
+    assert len(lines) == 1, (where, lines)
+    argv = shlex.split(lines[0])
+    assert "--subject" in argv[:-1], (where, argv)
+    subject = argv[argv.index("--subject") + 1]
+    assert subject in AUDIT_SUBJECTS, (where, subject)
+    expected = _expected_audit_argv(subject, install)
+    assert argv == expected, (where, argv)
+    # The quoting too, which `shlex` discards: a single-quoted or escaped
+    # `${RUNNER_TEMP}` parses to the same arguments, but bash leaves it
+    # unexpanded and writes the evidence under the workspace, where the upload
+    # step does not look.
+    assert lines[0].split() == [*expected[:-1], f'"{expected[-1]}"'], (where, lines[0])
+    extra = sorted(set(step) - {"name", "run"})
+    assert not extra, f"audit step {where!r} may hold only `name` and `run`, not {extra}"
+    return subject
+
+
+def _audit_steps(workflow: str, job: str) -> dict[str, dict[str, Any]]:
+    """Each subject a job audits, with its step, position and arguments."""
+
+    install = _install_command(workflow, job)
+    audits: dict[str, dict[str, Any]] = {}
+    for index, step in enumerate(_load_workflow(workflow)["jobs"][job]["steps"]):
+        subject = _checked_audit(step, install)
+        if subject is None:
+            continue
+        assert subject not in audits, (workflow, subject)
+        argv = shlex.split(_code_lines(step["run"])[0])
+        audits[subject] = {
+            "index": index,
+            "step": step,
+            "argv": argv,
+            "out": argv[argv.index("--out") + 1],
+        }
+    return audits
+
+
+#: Edits to an audit step the check refuses. Most would let a failed audit
+#: pass. A redirect would only hide its output, dropping `--check-installed`
+#: would stop comparing the pins with what ran, and an `env:`, a
+#: `working-directory:` or an `--out` whose `${RUNNER_TEMP}` bash does not
+#: expand could move the evidence away from the upload.
+_FAIL_OPEN_AUDITS: tuple[tuple[str, Any], ...] = (
+    ("or-true", lambda step: {**step, "run": step["run"] + " || true"}),
+    ("tee", lambda step: {**step, "run": step["run"] + " | tee audit.log"}),
+    ("semicolon", lambda step: {**step, "run": step["run"] + "; true"}),
+    ("and", lambda step: {**step, "run": step["run"] + " && echo done"}),
+    ("redirect", lambda step: {**step, "run": step["run"] + " > audit.log"}),
+    ("background", lambda step: {**step, "run": step["run"] + " &"}),
+    ("later-line", lambda step: {**step, "run": step["run"] + "\ntrue"}),
+    ("earlier-line", lambda step: {**step, "run": "set +e\n" + step["run"]}),
+    ("no-check-installed", lambda step: {**step, "run": step["run"].replace(" --check-installed", "")}),
+    ("shell", lambda step: {**step, "shell": "bash {0}"}),
+    ("continue-on-error", lambda step: {**step, "continue-on-error": True}),
+    ("if", lambda step: {**step, "if": "github.event_name == 'push'"}),
+    ("env", lambda step: {**step, "env": {"RUNNER_TEMP": "/tmp/not-uploaded"}}),
+    ("working-directory", lambda step: {**step, "working-directory": "docs"}),
+    ("single-quoted-out", lambda step: {**step, "run": step["run"].replace('"', "'")}),
+    (
+        "escaped-out",
+        lambda step: {
+            **step,
+            "run": step["run"].replace('"${RUNNER_TEMP}', "\\${RUNNER_TEMP}").removesuffix('"'),
+        },
+    ),
+)
+
+
+@pytest.mark.parametrize(
+    "mutate", [mutate for _, mutate in _FAIL_OPEN_AUDITS], ids=[name for name, _ in _FAIL_OPEN_AUDITS]
+)
+def test_an_audit_step_that_could_pass_on_a_failed_audit_is_refused(mutate: Any) -> None:
+    job = _load_workflow("ci.yml")["jobs"]["test"]
+    install = _test_step_command(job, "Install")
+    step = _named_step(job, "Dependency audit (test and build locks)")
+
+    # The control: the committed step passes the same check.
+    assert _checked_audit(step, install) == "test-build"
+    with pytest.raises(AssertionError):
+        _checked_audit(mutate(step), install)
+
+
+def test_the_fresh_resolution_detector_recognises_the_form_it_replaced() -> None:
+    assert _audits_a_fresh_resolution("python -m pip_audit .")
+    assert _audits_a_fresh_resolution("# comment\npip-audit --strict \\\n  .")
+    assert not _audits_a_fresh_resolution("# python -m pip_audit .")
+    assert not _audits_a_fresh_resolution("python -m pip_audit --requirement locked.txt --no-deps")
+    assert not _audits_a_fresh_resolution(f"python {_AUDIT_SCRIPT} --subject test-build --out ./x")
+
+
+@pytest.mark.parametrize(("workflow", "job"), _AUDITING_JOBS)
+def test_every_pipeline_audits_each_locked_subject_in_its_own_step(workflow: str, job: str) -> None:
+    """`python -m pip_audit .` resolved the six runtime ranges in a fresh
+    environment, so a green step said nothing about the pytest, hatchling,
+    twine or Sigstore versions the pipeline installed (#1167). Every subject
+    the audit script defines is audited here, under a name that says which
+    locks it covers."""
+
+    document = _load_workflow(workflow)
+    steps = document["jobs"][job]["steps"]
+    # Each step is held to its exact command, `--check-installed` included.
+    audits = _audit_steps(workflow, job)
+
+    assert set(audits) == set(AUDIT_SUBJECTS), workflow
+    names = [audit["step"]["name"] for audit in audits.values()]
+    assert all(name.startswith("Dependency audit (") for name in names), names
+    assert len(set(names)) == len(names), names
+    # No default shell replaces `bash -e` for the job's steps either.
+    for scope in (document, document["jobs"][job]):
+        assert "shell" not in ((scope.get("defaults") or {}).get("run") or {}), workflow
+    install_index = [step.get("name") for step in steps].index("Install")
+    assert all(audit["index"] > install_index for audit in audits.values()), workflow
+    # Not vacuous: the tested-and-built closure is compared with what ran.
+    assert "--check-installed" in audits["test-build"]["argv"]
+    assert "--check-installed" not in audits["release-publishing"]["argv"]
+
+
+def test_no_gating_step_audits_a_fresh_resolution_or_borrows_the_audit_name() -> None:
+    """A fresh-index runtime audit may come back, but only as advice under a
+    name of its own. It can never again be the step called `Dependency audit`."""
+
+    audited = 0
+    for path in sorted(WORKFLOWS.glob("*.yml")):
+        for job_name, job in (_load_workflow(path.name).get("jobs") or {}).items():
+            for step in job.get("steps") or []:
+                script, name = str(step.get("run", "")), str(step.get("name", ""))
+                where = (path.name, job_name, name)
+                if _audits_a_fresh_resolution(script):
+                    assert step.get("continue-on-error") is True, where
+                    assert not name.startswith("Dependency audit"), where
+                if name.startswith("Dependency audit"):
+                    assert _AUDIT_SCRIPT in "\n".join(_code_lines(script)), where
+                    audited += 1
+    assert audited == len(_AUDITING_JOBS) * len(AUDIT_SUBJECTS)
+
+
+@pytest.mark.parametrize(("workflow", "job"), _AUDITING_JOBS)
+def test_the_audit_evidence_is_uploaded_even_when_an_audit_fails(workflow: str, job: str) -> None:
+    document = _load_workflow(workflow)
+    steps = document["jobs"][job]["steps"]
+    audits = _audit_steps(workflow, job)
+    uploads = [
+        (index, step)
+        for index, step in enumerate(steps)
+        if "actions/upload-artifact" in str(step.get("uses"))
+        and "dependency-audit" in str(step["with"]["path"])
+    ]
+
+    assert len(uploads) == 1, workflow
+    index, upload = uploads[0]
+    assert index > max(audit["index"] for audit in audits.values()), workflow
+    # A failed audit is when its evidence is read.
+    assert upload["if"] == "always()", workflow
+    root = upload["with"]["path"].replace("${{ runner.temp }}", "${RUNNER_TEMP}").rstrip("/") + "/"
+    assert all(audit["out"].startswith(root) for audit in audits.values()), (root, workflow)
+    # The same pinned action the workflow already uploads with.
+    assert len(
+        {
+            step["uses"]
+            for other in document["jobs"].values()
+            for step in other.get("steps") or []
+            if "actions/upload-artifact" in str(step.get("uses"))
+        }
+    ) == 1, workflow
+    # No download in the workflow takes the evidence for something else, such
+    # as a coverage fragment or a shard's record.
+    name = upload["with"]["name"]
+    for other in document["jobs"].values():
+        for step in other.get("steps") or []:
+            if "actions/download-artifact" in str(step.get("uses")):
+                selector = step.get("with") or {}
+                assert "name" in selector or "pattern" in selector, (workflow, step.get("name"))
+                assert selector.get("name") != name, workflow
+                assert not fnmatch(name, str(selector.get("pattern", ""))), (workflow, step.get("name"))
+
+
+@pytest.mark.parametrize("workflow", _RELEASE_VERIFICATIONS)
+def test_the_readiness_summary_has_a_row_for_each_audited_subject(workflow: str) -> None:
+    jobs = _load_workflow(workflow)["jobs"]
+    summary = "\n".join(_code_lines(_named_step(jobs["artifact"], "Readiness summary")["run"]))
+    rows = [line for line in summary.splitlines() if "| Dependency audit" in line]
+
+    assert len(rows) == len(AUDIT_SUBJECTS), rows
+    for locks in AUDIT_SUBJECTS.values():
+        assert any(all(Path(lock).name in row for lock in locks) for row in rows), (locks, rows)
+    # The runbook says where a reviewer reads the evidence behind those rows.
+    evidence = next(
+        step["with"]["name"]
+        for step in jobs["tests"]["steps"]
+        if "actions/upload-artifact" in str(step.get("uses"))
+        and "dependency-audit" in str(step["with"]["path"])
+    )
+    assert f"`{evidence}`" in (REPO_ROOT / "docs/release-runbook.md").read_text(encoding="utf-8")
+
+
+def test_the_sealing_toolchain_pins_only_versions_an_audit_queries() -> None:
+    """`constraints/release-seal.txt`, the toolchain that builds and seals the
+    candidate, has no audit subject of its own. Advisories are looked up by
+    name and version, so it is covered as long as every pin it selects is one
+    an audit queries on the same runner. A pin outside the audited locks fails
+    here and needs a subject of its own."""
+
+    from packaging.markers import Marker
+
+    seal = "constraints/release-seal.txt"
+    runners = set()
+    for path in sorted(WORKFLOWS.glob("*.yml")):
+        for job in (_load_workflow(path.name).get("jobs") or {}).values():
+            commands = _job_commands(job)
+            if f"--requirement {seal}" in commands or _AUDIT_SCRIPT in commands:
+                python = _named_step(job, "Set up Python")["with"]["python-version"]
+                runners.add((job["runs-on"], python))
+    # The sealers and the audits evaluate markers in one environment.
+    assert len(runners) == 1, runners
+    ((runner, python),) = runners
+    assert runner == "ubuntu-latest", runner
+    environments = [
+        environment
+        for environment in SUPPORTED_ENVIRONMENTS
+        if environment["sys_platform"] == "linux" and environment["python_version"] == python
+    ]
+    assert environments, python
+
+    def selected(locks: tuple[str, ...], environment: dict[str, str]) -> set[tuple[str, str | None]]:
+        return {
+            (name, pin.version)
+            for lock in locks
+            for name, pins in parse_lock(REPO_ROOT / lock).items()
+            for pin in pins
+            if not pin.marker or Marker(pin.marker).evaluate(environment)
+        }
+
+    for environment in environments:
+        audited = set().union(*(selected(locks, environment) for locks in AUDIT_SUBJECTS.values()))
+        sealing = selected((seal,), environment)
+        assert sealing, environment
+        assert sealing <= audited, sorted(sealing - audited)
 
 
 def _lock_pair(
@@ -4103,6 +4547,34 @@ def test_every_compiled_lock_is_gated_and_regenerated_by_one_command() -> None:
     assert compile_command(dev)[-3:] == ["--extra", "dev", "pyproject.toml"]
 
 
+def test_a_lock_installed_after_others_is_compiled_against_them() -> None:
+    """#1033: the adoption harness installs its own lock on top of the
+    development closure. Compiled alone, it resolved typer 0.29.1 where
+    `constraints/dev.txt` pins 0.27.3, so the third install would move the
+    closure the first one placed."""
+
+    from scripts.verify_dependency_lock import CO_INSTALLED
+
+    order = [target.lock for target in LOCK_TARGETS]
+    harness = next(target for target in LOCK_TARGETS if target.lock == "constraints/harness.txt")
+
+    assert harness.source == "harness/requirements.txt"
+    assert harness.constraints == ("constraints/dev.txt", "constraints/build-backend.txt")
+    assert compile_command(harness)[-5:] == [
+        "--constraint",
+        "constraints/dev.txt",
+        "--constraint",
+        "constraints/build-backend.txt",
+        "harness/requirements.txt",
+    ]
+    for target in LOCK_TARGETS:
+        for constraint in target.constraints:
+            # A full regeneration compiles the constraint first, and the gate
+            # checks the two still agree.
+            assert order.index(constraint) < order.index(target.lock), target.lock
+            assert any({constraint, target.lock} <= set(group) for group in CO_INSTALLED)
+
+
 # --------------------------------------------------------------------------
 # #345 / re-review — the publication jobs must be able to start at all
 # --------------------------------------------------------------------------
@@ -4163,11 +4635,13 @@ def _allowlist_script() -> str:
     return str(step["run"])
 
 
-def _run_allowlist(tmp_path: Path, lockfile: str) -> tuple[int, str]:
+def _run_allowlist(tmp_path: Path, lockfile: str | bytes) -> tuple[int, str]:
     import subprocess
-    import sys
 
-    (tmp_path / "release-toolchain.txt").write_text(lockfile, encoding="utf-8")
+    # Bytes, exactly: which bytes split a line is what these tests are about,
+    # so no newline translation may happen on the way to the file.
+    data = lockfile if isinstance(lockfile, bytes) else lockfile.encode("utf-8")
+    (tmp_path / "release-toolchain.txt").write_bytes(data)
     script = tmp_path / "allowlist.sh"
     script.write_text(_allowlist_script(), encoding="utf-8")
     result = subprocess.run(
@@ -4177,17 +4651,219 @@ def _run_allowlist(tmp_path: Path, lockfile: str) -> tuple[int, str]:
         text=True,
         check=False,
     )
-    del sys
     return result.returncode, result.stdout + result.stderr
 
 
+def _requested_by_the_guard(tmp_path: Path) -> set[str]:
+    return set((tmp_path / "requested-toolchain.txt").read_text(encoding="utf-8").split())
+
+
+def _normalized(name: str) -> str:
+    return re.sub(r"[-_.]+", "-", name).lower()
+
+
+def _pinned_names(lockfile: bytes) -> set[str]:
+    """The pins a well-formed lock carries, read independently of the guard."""
+
+    return {
+        _normalized(name)
+        for name in re.findall(
+            r"^([A-Za-z0-9][A-Za-z0-9._-]*)==", lockfile.decode("utf-8"), re.MULTILINE
+        )
+    }
+
+
+def _pip_requirement_names(path: Path) -> set[str]:
+    """What pip itself would install from a requirements file, read offline.
+
+    A requirement pip resolves on the index is its distribution name. One it
+    reads as a link instead, to a URL or a local file, is `<link: …>`, so a
+    comparison with the guard's names also fails when pip installs the right
+    name from the wrong place: `uv==0.13.6.tar.gz` is a file to pip, not `uv`.
+
+    pip's parser is internal API, so this skips rather than fails when it is
+    not importable; the guard's own tests do not depend on it.
+    """
+
+    try:
+        from pip._internal.network.session import PipSession
+        from pip._internal.req.constructors import install_req_from_parsed_requirement
+        from pip._internal.req.req_file import parse_requirements
+    except ImportError as exc:  # pragma: no cover - depends on the pip installed
+        pytest.skip(f"pip's requirements-file parser is not importable: {exc}")
+
+    read = set()
+    for parsed in parse_requirements(str(path), session=PipSession()):
+        requirement = install_req_from_parsed_requirement(parsed)
+        if requirement.link is not None or not requirement.name:
+            read.add(f"<link: {parsed.requirement.strip()}>")
+        else:
+            read.add(_normalized(requirement.name))
+    return read
+
+
+_RELEASE_LOCKS = sorted(
+    path.relative_to(REPO_ROOT).as_posix()
+    for path in (REPO_ROOT / "constraints").glob("release-*.txt")
+)
+
+
 def test_the_committed_publication_lockfile_passes_the_allowlist(tmp_path: Path) -> None:
-    code, output = _run_allowlist(
-        tmp_path, (REPO_ROOT / "constraints/release-publish.txt").read_text("utf-8")
-    )
+    lockfile = (REPO_ROOT / "constraints/release-publish.txt").read_bytes()
+    code, output = _run_allowlist(tmp_path, lockfile)
 
     assert code == 0, output
     assert "every locked distribution is on the allowlist" in output
+    assert _requested_by_the_guard(tmp_path) == _pinned_names(lockfile)
+
+
+@pytest.mark.parametrize("lock", _RELEASE_LOCKS)
+def test_the_guard_reads_every_committed_release_lock(tmp_path: Path, lock: str) -> None:
+    """Every `constraints/release-*.txt` is in the shape the guard accepts.
+
+    Only `release-publish.txt` is installed through the guard. The sealing and
+    build locks name `build` and `hatchling`, which the publication jobs must
+    never install, so for them the guard has to get as far as the allowlist,
+    with every pin read, and refuse there: not on the file's format.
+    """
+
+    assert {
+        "constraints/release-build.txt",
+        "constraints/release-publish.txt",
+        "constraints/release-seal.txt",
+    } <= set(_RELEASE_LOCKS)
+    lockfile = (REPO_ROOT / lock).read_bytes()
+    code, output = _run_allowlist(tmp_path, lockfile)
+
+    requested = _requested_by_the_guard(tmp_path)
+    assert requested == _pinned_names(lockfile), output
+    if lock == "constraints/release-publish.txt":
+        assert code == 0, output
+    else:
+        assert code != 0
+        [error] = [line for line in output.splitlines() if line.startswith("::error::")]
+        assert "which is not on the allowlist" in error, output
+        assert requested - _allowlisted_names(), lock
+
+
+@pytest.mark.parametrize("lock", _RELEASE_LOCKS)
+def test_the_guard_and_pip_read_the_same_requirements(tmp_path: Path, lock: str) -> None:
+    code, output = _run_allowlist(tmp_path, (REPO_ROOT / lock).read_bytes())
+
+    assert _requested_by_the_guard(tmp_path) == _pip_requirement_names(REPO_ROOT / lock), output
+
+
+# Each lockfile here is one pip reads as installing `evilpkg` beside `uv`, and
+# each passed the guard before #1033 with "OK: every locked distribution is on
+# the allowlist.": the guard and pip disagreed about where a line starts.
+_HIDDEN_REQUIREMENTS = {
+    # The reported case. pip joins a line onto the one above only when that
+    # one ends with a backslash; the guard skipped every indented line.
+    "indented-after-a-finished-requirement": (
+        b"uv==0.12.9 \\\n    --hash=sha256:aaaa\n    evilpkg==1.0 --hash=sha256:bbbb\n",
+        "line 3 is indented, but the line above it does not end with a backslash",
+    ),
+    # A comment is never continued, even one ending in a backslash, and it
+    # ends the requirement that was continued onto it.
+    "indented-after-a-continued-comment": (
+        b"uv==0.12.9 \\\n    --hash=sha256:aa \\\n    # via x \\\n    evilpkg==1.0\n",
+        "line 4 is indented, but the line above it does not end with a backslash",
+    ),
+    # `str.splitlines()` breaks a line where `read` does not.
+    "carriage-return": (
+        b"uv==0.12.9 \\\n    --hash=sha256:aa\n# note\revilpkg==1.0\n",
+        "control character",
+    ),
+    "form-feed": (
+        b"uv==0.12.9 \\\n    --hash=sha256:aa\n# note\x0cevilpkg==1.0\n",
+        "control character",
+    ),
+    "tab-indented": (
+        b"uv==0.12.9 \\\n    --hash=sha256:aa\n\tevilpkg==1.0\n",
+        "control character",
+    ),
+    "next-line": (
+        "uv==0.12.9 \\\n    --hash=sha256:aa\n# note\u0085evilpkg==1.0\n".encode(),
+        "line or paragraph separator",
+    ),
+    "line-separator": (
+        "uv==0.12.9 \\\n    --hash=sha256:aa\n# note evilpkg==1.0\n".encode(),
+        "line or paragraph separator",
+    ),
+    # pip decodes the file with a codec named in its first two lines; under
+    # `unicode_escape` the two characters `\n` in a comment are a newline.
+    "declared-encoding": (
+        b"# -*- coding: unicode_escape -*-\nuv==0.12.9 \\\n    --hash=sha256:aa\n"
+        b"# note\\nevilpkg==1.0\n",
+        "declares a text encoding",
+    ),
+}
+
+
+@pytest.mark.parametrize("case", sorted(_HIDDEN_REQUIREMENTS))
+def test_the_allowlist_refuses_a_requirement_it_would_not_have_seen(
+    tmp_path: Path, case: str
+) -> None:
+    lockfile, expected = _HIDDEN_REQUIREMENTS[case]
+
+    code, output = _run_allowlist(tmp_path, lockfile)
+
+    assert code != 0, output
+    assert expected in output
+    assert "OK:" not in output
+
+
+@pytest.mark.parametrize("case", sorted(_HIDDEN_REQUIREMENTS))
+def test_pip_installs_what_each_refused_lockfile_hides(tmp_path: Path, case: str) -> None:
+    """The refusals above are real: pip's own parser finds `evilpkg` in each."""
+
+    lockfile, _ = _HIDDEN_REQUIREMENTS[case]
+    path = tmp_path / "requirements.txt"
+    path.write_bytes(lockfile)
+
+    assert _pip_requirement_names(path) == {"uv", "evilpkg"}
+
+
+@pytest.mark.parametrize("suffix", [".tar.gz", ".zip"])
+def test_pip_reads_an_archive_suffixed_version_as_a_file_not_a_pin(
+    tmp_path: Path, suffix: str
+) -> None:
+    """The guard used to record `uv` for `uv==0.13.6.tar.gz`; pip installs a
+    local file of that name instead of `uv` from the index."""
+
+    lockfile = f"uv==0.13.6{suffix} \\\n    --hash=sha256:aa\n".encode()
+    path = tmp_path / "requirements.txt"
+    path.write_bytes(lockfile)
+
+    assert _pip_requirement_names(path) == {f"<link: uv==0.13.6{suffix}>"}
+    code, output = _run_allowlist(tmp_path, lockfile)
+    assert code != 0
+    assert "not an exact name==version pin" in output
+
+
+def test_the_allowlist_accepts_valid_hash_continuations(tmp_path: Path) -> None:
+    lockfile = (
+        "# header — non-ASCII text is fine in a comment\n"
+        "#\n"
+        "#   declares: uv==0.12.9\n"
+        "#\n"
+        "uv==0.12.9 \\\n"
+        "    --hash=sha256:aa \\\n"
+        "    --hash=sha256:bb\n"
+        "    # via\n"
+        "    #   -r constraints/release-publish.in\n"
+        "\n"
+        "cffi==2.1.1 ; platform_python_implementation != 'PyPy' \\\n"
+        "    --hash=sha256:cc\n"
+        "    # via cryptography\n"
+        "Typing_Extensions==4.16.0 \\\n"
+        "    --hash=sha512:dd"
+    )
+
+    code, output = _run_allowlist(tmp_path, lockfile)
+
+    assert code == 0, output
+    assert _requested_by_the_guard(tmp_path) == {"cffi", "typing-extensions", "uv"}
 
 
 @pytest.mark.parametrize(
@@ -4209,6 +4885,36 @@ def test_the_committed_publication_lockfile_passes_the_allowlist(tmp_path: Path)
         ),
         # An empty or comment-only lockfile must not be read as "nothing to check".
         ("# nothing here\n", "requests nothing"),
+        # #1033: an indented line is a hash on a continued line, or refused.
+        (
+            "uv==0.11.7 \\\n    evilpkg==1.0\n",
+            "continues the requirement above it with something other than one --hash",
+        ),
+        ("uv==0.11.7 \\\n    --hash=sha256:aa\n    --hash=sha256:bb\n", "line 3 is indented"),
+        ("uv==0.11.7 \\\n    --hash=sha256:aa --hash=sha256:bb\n", "other than one --hash"),
+        ("uv==0.11.7 \\\n    --hash=md5:aa\n", "other than one --hash"),
+        ("uv==0.11.7 --hash=sha256:aa\n", "not an exact name==version pin"),
+        ("uv==0.11.7\\\n    --hash=sha256:aa\n", "backslash that does not follow a space"),
+        ("uv==0.11.7 \\\n    --hash=sha256:aa \\\n", "continuing its last requirement into nothing"),
+        # pip reads a requirement line's options from its first word starting
+        # with `-`, so a marker may not contain one.
+        (
+            "uv==0.11.7 ; python_version >= '3' --index-url https://x.invalid \\\n"
+            "    --hash=sha256:aa\n",
+            "environment marker this guard does not accept",
+        ),
+        ("uv==0.11.7 ; ${MARKER} \\\n    --hash=sha256:aa\n", "environment marker"),
+        ("uv===0.11.7 \\\n    --hash=sha256:aa\n", "not an exact name==version pin"),
+        # pip reads a "version" ending in an archive suffix as a local file.
+        ("uv==0.11.7.tar.gz \\\n    --hash=sha256:aa\n", "not an exact name==version pin"),
+        ("uv==0.11.7.zip \\\n    --hash=sha256:aa\n", "not an exact name==version pin"),
+        ("uv==0.11.7.whl \\\n    --hash=sha256:aa\n", "not an exact name==version pin"),
+        # Only a normalized public version: no epoch, no local label.
+        ("uv==1!0.11.7 \\\n    --hash=sha256:aa\n", "not an exact name==version pin"),
+        ("uv==0.11.7+local \\\n    --hash=sha256:aa\n", "not an exact name==version pin"),
+        ("uv[extra]==0.11.7 \\\n    --hash=sha256:aa\n", "not an exact name==version pin"),
+        # Non-ASCII text is accepted in comments and nowhere else.
+        ("uv—x==0.11.7 \\\n    --hash=sha256:aa\n", "not an exact name==version pin"),
     ],
 )
 def test_the_allowlist_refuses_every_requirement_form_it_cannot_review(
