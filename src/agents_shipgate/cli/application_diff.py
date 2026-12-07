@@ -2752,10 +2752,13 @@ def _raise_writes(
 
     The answered doubt stood in for the question whether other code changes
     the agent after construction; the write search answers it now. A write to
-    this agent by name withholds its rows and names the line; a write the
-    search cannot tie to an agent, a copy of it with other capabilities, or a
-    hand-off to code the repository does not hold is a caveat naming the
-    line. A doubt stated for a whole file stood for every agent it builds.
+    this agent by name withholds its rows and names the line, as does one of
+    its lists handed on to code that may change it (``drop(agent.tools)``); a
+    write the search cannot tie to an agent, a copy of it with other
+    capabilities, or a hand-off to code the repository does not hold is a
+    caveat naming the line. A list handed on that the search cannot tie to an
+    agent is a caveat only beside the agent: in its module, or in one that
+    imports it. A doubt stated for a whole file stood for every agent it builds.
     """
 
     if not touched:
@@ -2794,12 +2797,15 @@ def _raise_writes(
             about = _reaches(item, names, module, others)
             if about is False or (about is None and item.kind == "escape"):
                 continue
+            beside = item.path == module or module in evidence.imports.get(item.path, ())
+            if item.handed_on and not beside and item.target not in names:
+                continue
             (withheld if about and item.kind == "capability" and not item.copy else caveats).append(item)
         bindings = [key[2] for key in side.bindings if key[:2] == (source, agent)]
         if withheld:
             message = (
-                f"Agent {agent!r}: its tools, handoffs, MCP servers or sub-agents are changed outside the "
-                f"construction the comparison read: {_places(withheld, scope)}; the list it holds may be "
+                f"Agent {agent!r}: its tools, handoffs, MCP servers or sub-agents are changed or handed on outside "
+                f"the construction the comparison read: {_places(withheld, scope)}; the list it holds may be "
                 "changed in place."
             )
             for tool in [None, *bindings]:

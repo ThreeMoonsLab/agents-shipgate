@@ -315,7 +315,12 @@ stated, so a tool the other side adds or removes stays withheld:
 - **Writes to an agent's capability fields** — `x.tools = …`,
   `x.tools.append(…)`, `setattr(x, "tools", …)` — anywhere in the repository,
   asked of every agent one of whose stops was answered, on either side. One
-  that names this agent withholds its rows and names the line. One the search
+  that names this agent withholds its rows and names the line, and so does its
+  list going anywhere the readers do not recognise as only reading it
+  (`drop(agent.tools)`, `list.remove(agent.tools, t)`, `vars(agent)["tools"] =
+  …`), in any module of the repository; a list handed on that the search cannot
+  tie to an agent is a caveat in this agent's module or one that imports it, and
+  nothing elsewhere (an MCP session's `.tools`). A write the search
   cannot tie to an agent, a copy with other capabilities (`x.clone(tools=…)`),
   or the agent handed to code the repository does not hold (an import from
   outside it, a name the module never binds, a computed callee; also inside a

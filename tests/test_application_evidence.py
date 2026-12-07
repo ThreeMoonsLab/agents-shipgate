@@ -12,8 +12,8 @@ Python file of each side's repository answers the stops it can:
   construction dunder written on any receiver, a write into a re-exported
   framework name, a repository ``agents`` package where the import finds it)
   keeps the doubt, as a caveat that names that line;
-- a write to the agent's own capability lists withholds its rows and names
-  the line; a write the search cannot tie to an agent, a copy with other
+- a write to the agent's own capability lists, or one of them handed on to code
+  that may change it, withholds its rows and names the line; a write the search cannot tie to an agent, a copy with other
   capabilities, or the agent handed to code the repository does not hold is a
   caveat naming the line;
 - what no search answers is one ``assumptions`` entry per answer.
@@ -44,7 +44,7 @@ from test_application_read_same import (
 from typer.testing import CliRunner
 
 from agents_shipgate.cli import application_evidence
-from agents_shipgate.cli.application_caveats import CALLER, reason_class
+from agents_shipgate.cli.application_caveats import CALLER, changes_a_list, reason_class
 from agents_shipgate.cli.application_evidence import (
     MAX_FILE_BYTES,
     build_index,
@@ -871,6 +871,91 @@ def test_a_write_outside_the_scope_is_withheld_or_a_caveat_never_dropped(repo, a
     else:
         assert row["change"] == "not_established" or any("main.py:3" in c["reason"] for c in row["caveats"])
         assert result["comparison_status"] == "partial"
+
+
+#: Ways `issue_refund` is taken out of the agent's list after it is built, so a
+#: row that states `removed` at the head states a change that did not happen.
+#: The search answers every doubt the README shape's row had, so nothing but
+#: the change itself can withhold it (#1249 and #1250 review).
+_LIST_EDITS = {
+    "assign": "support_agent.tools = [lookup_order]",
+    "unbound-list-remove": "list.remove(support_agent.tools, issue_refund)",
+    "helper": "def drop(items):\n    items.remove(issue_refund)\n\n\ndrop(support_agent.tools)",
+    "operator-delitem": "operator.delitem(support_agent.tools, 2)",
+    "handle": "held = support_agent.tools\nheld.remove(issue_refund)",
+    "getattr": "getattr(support_agent, 'tools').remove(issue_refund)",
+    "instance-dict-update": "support_agent.__dict__.update(tools=[lookup_order])",
+    "instance-dict-store": "vars(support_agent)['tools'] = [lookup_order]",
+    "object-setattr": "object.__setattr__(support_agent, 'tools', [lookup_order])",
+    "attrgetter": "operator.attrgetter('tools')(support_agent).remove(issue_refund)",
+}
+
+
+def _edited(where: str, edit: str, tools: str = HEAD_TOOLS) -> dict[str, str]:
+    if where == "agent-module":
+        return {"app.py": _readme(tools, after=f"\nimport operator\n\n{edit}\n" if edit else "")}
+    named = "issue_refund, lookup_order, support_agent"
+    outside = f"import operator\n\nfrom svc.app import {named}\n\n{edit}\n" if edit else ""
+    return {"svc/__init__.py": "", "svc/app.py": _readme(tools), "main.py": outside}
+
+
+@pytest.mark.parametrize("where", ["agent-module", "outside-the-scope"])
+@pytest.mark.parametrize("edit", sorted(_LIST_EDITS))
+def test_a_list_changed_after_construction_withholds_a_row_the_search_left_no_reason(repo, edit, where):
+    base = commit(repo, _edited(where, _LIST_EDITS[edit]))
+    head = commit(repo, _edited(where, "", BASE_TOOLS))
+
+    result = run(repo, base, head)
+
+    [row] = [row for row in result["rows"] if row["tool"] == "issue_refund"]
+    assert (row["change"], row["candidate_change"], row["caveats"]) == ("not_established", "removed", [])
+    assert any(changes_a_list(reason) for reason in _reasons(row)), _reasons(row)
+    assert result["comparison_status"] == "partial"
+    assert "assumptions" in result  # The row's own doubts were answered.
+
+
+@pytest.mark.parametrize("where", ["agent-module", "outside-the-scope"])
+def test_a_real_removal_is_stated_whatever_reads_the_list(repo, where):
+    reads = "print(len(support_agent.tools))\nNAMES = [tool.name for tool in support_agent.tools]"
+    base = commit(repo, _edited(where, reads))
+    head = commit(repo, _edited(where, reads, BASE_TOOLS))
+
+    result = run(repo, base, head)
+
+    [row] = result["rows"]
+    assert (row["change"], row["uncertainty"], row["caveats"]) == ("removed", {}, [])
+    assert result["comparison_status"] == "compared"
+
+
+@pytest.mark.parametrize(
+    ("files", "caveat"),
+    [
+        # Beside the agent, in a module that imports its module: it may be the agent's.
+        (
+            {"main.py": "from svc.app import issue_refund, support_agent\n\nfor one in [support_agent]:\n    list.remove(one.tools, issue_refund)\n"},
+            "main.py:4 calls list.remove(one.tools, issue_refund)",
+        ),
+        # The agent's own name, through a package that re-exports it.
+        (
+            {"svc/__init__.py": "from svc.app import support_agent\n", "main.py": "from svc import support_agent\n\nregister(support_agent.tools)\n"},
+            "main.py:3 calls register(support_agent.tools)",
+        ),
+        # Anywhere else, `.tools` is another library's: an MCP session's, a configuration's.
+        ({"main.py": "from settings import load\n\nstart(load().tools)\n", "settings.py": "def load():\n    return 1\n"}, None),
+        ({"client.py": "async def tools(session):\n    found = await session.list_tools()\n    return found.tools\n"}, None),
+    ],
+    ids=["beside-the-agent", "re-exported", "a-configuration", "an-mcp-client"],
+)
+def test_a_list_handed_on_that_names_no_agent_is_a_caveat_only_beside_the_agent(repo, files, caveat):
+    base = commit(repo, {"svc/__init__.py": "", "svc/app.py": _readme(BASE_TOOLS), **files})
+    head = commit(repo, {"svc/app.py": _readme()})
+
+    result = run(repo, base, head)
+
+    [row] = result["rows"]
+    assert (row["tool"], row["change"]) == ("issue_refund", "added")
+    assert [caveat in c["reason"] for c in row["caveats"]] == ([True, True] if caveat else [])
+    assert result["comparison_status"] == ("partial" if caveat else "compared")
 
 
 def test_a_tied_write_is_set_aside_only_for_another_agent_the_comparison_read():

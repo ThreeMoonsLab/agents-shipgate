@@ -19,7 +19,9 @@ test code excluded):
    the import can find (at the repository root, at a compared scope's root,
    or anywhere once the repository writes ``sys.path``), and a write to an
    agent's capability fields (``x.tools = …``, ``x.tools.append(…)``,
-   ``setattr(x, "tools", …)``, ``x.clone(tools=…)``).
+   ``setattr(x, "tools", …)``, ``x.clone(tools=…)``), or one of its lists going
+   anywhere the readers do not recognise as only reading it
+   (``list.remove(x.tools, t)``, ``drop(x.tools)``; #1249 review).
 2. **Constructor identity is not escape.** What ``Agent`` names at a call site
    is a question about rebinding (item 1). Whether the constructed object is
    changed later is the capability-write search. A module that imports the
@@ -51,6 +53,7 @@ from dataclasses import dataclass, field
 from pathlib import PurePosixPath
 
 from agents_shipgate.core.python_source import parse_python
+from agents_shipgate.inputs.openai_sdk_static import _capability_changes, _touches_capabilities
 from agents_shipgate.inputs.tool_reach import _BUILTIN_NAMES as _BUILTINS
 
 SDK = "openai_agents_sdk"
@@ -434,6 +437,9 @@ class Interference:
     #: only then may a write through it be set aside as another agent's
     #: (``from m import x`` then ``x = other`` may be anything; #1250 review).
     sole_import: bool = False
+    #: A list handed on, not written (``drop(x.tools)``): evidence against the
+    #: agent it names, and where the agent's module is at hand, not elsewhere.
+    handed_on: bool = False
 
     @property
     def place(self) -> str:
@@ -466,6 +472,9 @@ class EvidenceIndex:
     #: namespace write). ``"*"`` holds writes into a module the search
     #: cannot name, which may be any module (#1250 review).
     external_bindings: dict[str, set[str | None]] = field(default_factory=dict)
+    #: ``module path -> paths its imports may load``, for a module that hands
+    #: a capability list on.
+    imports: dict[str, set[str]] = field(default_factory=dict)
 
     def rebinding(self, family: str, roots: set[str], *, path_changed: bool = False) -> list[Interference]:
         """Evidence that what a framework name resolves to is not the framework's.
@@ -626,8 +635,10 @@ def _link_modules(index: EvidenceIndex, scans: dict[str, _ModuleScan], modules: 
     """What the modules do to each other: imports, writes into re-exported framework names, star imports."""
 
     for path, scan in scans.items():
-        for module in scan.import_names:
-            index.imported_paths.update(other for other in modules(module, path) if other != path)
+        imported = {other for module in scan.import_names for other in modules(module, path) if other != path}
+        index.imported_paths |= imported
+        if any(item.handed_on for item in scan.items):
+            index.imports[path] = imported
     for path, scan in scans.items():
         for module, name in scan.module_writes:
             for written in ["*"] if module is None else modules(module, path):
@@ -954,7 +965,9 @@ class _ModuleScan:
             self.module_writes.append((None, None))
         self._local_exports()
         classes = self._enclosing_classes()
+        touched = False
         for node in ast.walk(self.tree):
+            touched = touched or _touches_capabilities(node)
             if isinstance(node, ast.Assign | ast.AugAssign | ast.AnnAssign | ast.Delete):
                 if isinstance(node, ast.AnnAssign) and node.value is None:
                     continue
@@ -964,6 +977,8 @@ class _ModuleScan:
                         self._target(node, item, classes)
             elif isinstance(node, ast.Call):
                 self._call(node, classes)
+        if touched:
+            self._handed_on(classes)
 
     def forget_tree(self) -> None:
         """Drop the syntax tree once scanned: linking the modules reads only what the scan recorded.
@@ -1240,34 +1255,48 @@ class _ModuleScan:
     ) -> None:
         """A write to (or copy of) capability fields, unless its receiver is proven no agent."""
 
+        tie = self._tie(node, receiver, classes)
+        if tie is not None:
+            self._add("capability", node, text, copy=copy, **tie)
+
+    def _handed_on(self, classes: dict[int, str]) -> None:
+        """Each capability list this module sends where the readers do not model it as only read (#1249 review).
+
+        The readers' own rule, for the modules they do not read:
+        ``list.remove(x.tools, t)``, ``drop(x.tools)``, ``t = x.tools`` changed
+        later, ``vars(x)["tools"] = …``, ``object.__setattr__(x, "tools", …)``.
+        """
+
+        written = {(item.line, item.target, item.module) for item in self.items if item.kind == "capability"}
+        for receiver, site in _capability_changes(self.tree, _CAPABILITIES, escapes=True):
+            tie = self._tie(site, receiver, classes)
+            # What the search already recorded as a write at that line is not said twice.
+            if tie is not None and (site.lineno, tie.get("target"), tie.get("module")) not in written:
+                verb = "calls" if isinstance(site, ast.Call) else "runs"
+                self._add("capability", site, f"{verb} {_short(site).splitlines()[0]}", handed_on=True, **tie)
+
+    def _tie(self, node: ast.AST, receiver: ast.expr, classes: dict[int, str]) -> dict[str, object] | None:
+        """The name and module a capability write's receiver is, as far as the search can tell; None when no agent."""
+
         root = _root_name(receiver)
         if isinstance(receiver, ast.Name) and root in {"self", "cls"} and classes.get(id(node)) in self.plain_classes:
             # The instance itself, of a class this module defines that derives
             # from no agent class; ``self.agent`` may be an agent.
-            return
+            return None
         if isinstance(receiver, ast.Name) and root in self.plain_values and root not in self.agents:
-            return  # Every value this name is given is a literal or a plain class's instance.
+            return None  # Every value this name is given is a literal or a plain class's instance.
         if isinstance(receiver, ast.Name) and root is not None:
             if root in self.imported:
                 module, name, _local = self.imported[root]
-                self._add(
-                    "capability", node, text, target=name or root, module=module, copy=copy,
-                    sole_import=self._only_imported(root),
-                )
-                return
+                return {"target": name or root, "module": module, "sole_import": self._only_imported(root)}
             if root in self.agents:
-                self._add("capability", node, text, target=root, copy=copy)
-                return
+                return {"target": root}
         held = self._module_attribute(receiver)
         if held is not None:
             # ``app.support_agent.tools = …`` after ``import app``: the agent the
             # imported module holds under that name.
-            self._add(
-                "capability", node, text, target=held[1], module=held[0], copy=copy,
-                sole_import=self._only_imported(_root_name(receiver)),
-            )
-            return
-        self._add("capability", node, text, copy=copy)
+            return {"target": held[1], "module": held[0], "sole_import": self._only_imported(_root_name(receiver))}
+        return {}
 
     def _only_imported(self, name: str | None) -> bool:
         """Whether ``name``'s one binding in this module is an import."""
