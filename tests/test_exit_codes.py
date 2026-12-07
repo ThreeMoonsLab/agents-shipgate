@@ -210,7 +210,8 @@ def test_cursor_rules_list_is_the_table() -> None:
     """This repository's ``.cursorrules`` lists every code by its label, one bullet each."""
 
     bullets = "\n".join(f"- `{row.code}` {row.label}" for row in EXIT_CODES)
-    assert f"## Exit codes\n\n{bullets}\n" in _read(".cursorrules")
+    # The blank line after the last bullet: a row added by hand fails too.
+    assert f"## Exit codes\n\n{bullets}\n\n" in _read(".cursorrules")
 
 
 def test_report_1_0_contract_lists_every_code() -> None:
