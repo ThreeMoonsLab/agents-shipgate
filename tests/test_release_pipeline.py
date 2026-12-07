@@ -1786,11 +1786,12 @@ def test_the_publication_lock_carries_the_signer() -> None:
         "constraints/build-backend.txt"
     ) in header
     assert "UV_EXCLUDE_NEWER=2026-11-06T00:00:00Z" in header
-    # The pairs chain: build-backend.txt is also installed beside dev.txt, so
-    # a refresh that leaves out any lock of the chain moves `packaging` past
-    # it. Followed literally, a command naming two of the three fails
-    # scripts/verify_dependency_lock.py as soon as `packaging` has a newer
-    # release than the third pins. Both headers this change wrote name all.
+    # The pairs chain: build-backend.txt is also installed beside dev.txt, and
+    # by the Action beside action-runtime.txt (#1032), so a refresh that leaves
+    # out any lock of the chain moves `packaging` past it. Followed literally, a
+    # command naming only some of them fails scripts/verify_dependency_lock.py
+    # as soon as `packaging` has a newer release than one left out pins. Both
+    # headers name all.
     # The adoption harness's lock is compiled against dev.txt and
     # build-backend.txt and installed beside them (#1033), so a refresh that
     # moves dev.txt's closure has to recompile it too.
@@ -1799,6 +1800,7 @@ def test_the_publication_lock_carries_the_signer() -> None:
         "constraints/release-publish.txt",
         "constraints/build-backend.txt",
         "constraints/dev.txt",
+        "constraints/action-runtime.txt",
         "constraints/harness.txt",
     }
     for lock in ("constraints/release-publish.txt", "constraints/build-backend.txt"):
