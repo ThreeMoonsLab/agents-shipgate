@@ -21,7 +21,7 @@ from typing import Any
 
 import typer
 
-from agents_shipgate.cli.application_caveats import UNCLASSIFIED, only_caveats
+from agents_shipgate.cli.application_caveats import UNCLASSIFIED, changes_a_list, only_caveats
 from agents_shipgate.cli.application_scope import derive_scopes
 from agents_shipgate.cli.application_summary import (
     DETAIL_ROW_LIMIT,
@@ -222,6 +222,24 @@ class Observations:
             if tool in (None, key[2]) and agent in (None, key[1]):
                 found[reason] = found.get(reason, frozenset()) | (kinds or frozenset({UNCLASSIFIED}))
         return found
+
+    def list_changes(self, key: tuple[str, str, str]) -> list[str]:
+        """Each recorded change to this agent's capability lists after construction (#1249 review).
+
+        Only where this side constructs an agent of that name. A change the
+        census records names no agent: which agents it reaches is not
+        established, so it may reach this one.
+        """
+
+        if all(name != key[1] for _path, name in self.agents):
+            return []
+        return sorted(
+            {
+                gap["reason"]
+                for gap in self.coverage_gaps
+                if gap["agent"] in (None, key[1]) and gap["tool"] in (None, key[2]) and changes_a_list(gap["reason"])
+            }
+        )
 
     def summary(self) -> dict[str, Any]:
         return {
@@ -1576,7 +1594,9 @@ def _settle_row(
 
     A row that carries a difference and whose every reason is a whole-program
     doubt (``application_caveats``) states ``kind`` and carries those reasons
-    as caveats; any other reason withholds it as ``not_established``.
+    as caveats; any other reason withholds it as ``not_established``. So does
+    a change to the agent's lists after construction that a side records for
+    the agent rather than for the binding, which the row then names.
     """
 
     # Only a row that carries a difference states it: two sides that read
@@ -1588,11 +1608,28 @@ def _settle_row(
     sides = {"base": base, "head": head}
     stated = [(reasons, sides[side].reason_doubts(key)) for side, reasons in uncertainty.items() if reasons]
     if difference and stated and all(only_caveats(reasons, doubts) for reasons, doubts in stated):
-        # The list and the tool were read on both sides; what is not
-        # established is only what the rest of the program might do. The
-        # row states its change and carries those reasons (#1147, D1).
-        return kind, {}, _caveats(uncertainty, key, before, after, base, head)
+        changed = {side: observed.list_changes(key) for side, observed in sides.items()}
+        if not any(changed.values()):
+            # The list and the tool were read on both sides; what is not
+            # established is only what the rest of the program might do. The
+            # row states its change and carries those reasons (#1147, D1).
+            return kind, {}, _caveats(uncertainty, key, before, after, base, head)
+        # A list changed after construction (``agent.tools.remove(t)``) was
+        # not read where it is changed: the row is withheld, as it was before
+        # #1147, and names the change (#1249 review).
+        uncertainty = _with_reasons(uncertainty, changed)
     return ("not_established" if uncertainty else kind), uncertainty, []
+
+
+def _with_reasons(uncertainty: dict[str, list[str]], more: dict[str, list[str]]) -> dict[str, list[str]]:
+    """``uncertainty`` with each side's ``more`` reasons after its own, each once."""
+
+    held = {side: list(reasons) for side, reasons in uncertainty.items()}
+    for side in ("base", "head"):
+        for reason in more.get(side, []):
+            if reason not in held.setdefault(side, []):
+                held[side].append(reason)
+    return held
 
 
 def compare(

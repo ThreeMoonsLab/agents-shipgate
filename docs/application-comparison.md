@@ -222,9 +222,18 @@ decides, as it does for a reason no reader classified:
 
 | Kind | What it says | The row |
 | --- | --- | --- |
-| Not read | The list, the tool or the construction was not read: a dynamic tools expression, an unresolved tool, an ambiguous structural match, a wrapper with no resolvable function, no supported construction, more than one construction, a list changed in place or passed in as a parameter, an unreadable implementation, a changed agent identity, a tool object or a factory value read only in part. A reason that names what it did not read (`… Not read: …`: a tools list, MCP servers or sub-agents read in part) is this kind whatever its unread part says, unless all it names is a caller's returned agent handle. A reason the comparison does not recognise is this kind. | `not_established`, with `candidate_change` |
+| Not read | The list, the tool or the construction was not read: a dynamic tools expression, an unresolved tool, an ambiguous structural match, a wrapper with no resolvable function, no supported construction, more than one construction, a list changed in place or passed in as a parameter, an unreadable implementation, a changed agent identity, a tool object or a factory value read only in part, an agent copy (`clone`) whose source's lists are not established. A reason that names what it did not read (`… Not read: …`: a tools list, MCP servers or sub-agents read in part) is this kind whatever its unread part says, unless all it names is a caller's returned agent handle. A reason the comparison does not recognise is this kind. | `not_established`, with `candidate_change` |
 | A caller might change the list | The list was read, but a caller's returned agent handle may change it, or another binding of the agent is incomplete. Whether these become caveats is not decided. | `not_established`, with `candidate_change` |
 | The rest of the program | The constructor's identity, its builder's callers (the caller census), the import search. | States its change, with these as `caveats` |
+
+A change to an agent's lists after construction is recorded for the agent, or
+for the module that makes it, not for each binding: `agent.tools.remove(t)`,
+`del agent.tools[0]`, a handle to `agent.tools`, a caller's returned handle, or
+an object's lists changed in a module the comparison does not read for that,
+whose reach is not established. On a side that constructs the agent and records
+one, the list was not read: the binding read from the construction may be one
+the agent no longer holds. So a row whose own reasons are all the rest of the
+program is withheld there, and names that change too.
 
 A comparison with any caveat, as with any withheld candidate, is `partial`;
 `compared` keeps its meaning. The text leads with the findings that state a

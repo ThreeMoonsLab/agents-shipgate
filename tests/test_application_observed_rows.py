@@ -41,8 +41,10 @@ from agents_shipgate.cli.application_caveats import (
     CALLER_MARKERS,
     ELSEWHERE,
     ELSEWHERE_MARKERS,
+    LIST_CHANGE_MARKERS,
     UNREAD,
     UNREAD_MARKERS,
+    changes_a_list,
     only_caveats,
     reason_class,
 )
@@ -1087,3 +1089,150 @@ def test_the_summary_keeps_another_agents_identically_worded_limit(repo):
 
 def _with_tools(text: str) -> str:
     return text.replace("TOOLS", ALL_TOOLS).replace("REFUND", 'f"refunded {amount} on {order_id}"')
+
+
+# -- #1249 review: a list changed after construction ---------------------------
+
+#: `a` is listed at construction and taken out of the list after it, so the
+#: agent never holds it. The readers record the change for the agent (or, in a
+#: module no SDK reader reads, for the file), never for the binding; the
+#: binding carries only a constructor doubt, which #1147 made a caveat.
+_CHANGED_SDK = '''from agents import Agent, function_tool
+
+
+@function_tool
+def a(x: str) -> str:
+    return "BODY"
+
+
+@function_tool
+def b(x: str) -> str:
+    return "b"
+
+
+src = Agent(name="src", tools=LISTED)
+CHANGE
+'''
+_CHANGED_ADK = '''from google.adk.agents import Agent
+
+
+def a(x: str) -> str:
+    return "BODY"
+
+
+def b(x: str) -> str:
+    return "b"
+
+
+src = Agent(name="src", model="gemini-2.0-flash", instruction="i", tools=LISTED)
+CHANGE
+'''
+
+
+def _changed_app(template: str, listed: str, change: str = "", body: str = "a") -> str:
+    return template.replace("LISTED", listed).replace("CHANGE", change).replace("BODY", body)
+
+
+@pytest.mark.parametrize("direction", ["removed", "added", "changed"])
+@pytest.mark.parametrize(
+    ("template", "change"),
+    [
+        (_CHANGED_SDK, "src.tools.remove(a)"),
+        (_CHANGED_SDK, "del src.tools[0]"),
+        (_CHANGED_SDK, "handle = src.tools\nhandle.remove(a)"),
+        (_CHANGED_ADK, "src.tools.remove(a)"),
+    ],
+    ids=["sdk-remove", "sdk-del", "sdk-handle", "adk-remove"],
+)
+def test_a_list_changed_after_construction_withholds_its_rows(repo, template, change, direction):
+    # On `main` each of these rows was withheld by its constructor doubt; as a
+    # caveat, it stated a tool the agent never holds as removed, added or
+    # changed, because the change itself is recorded for the agent.
+    taken_out, never_listed = _changed_app(template, "[a, b]", change), _changed_app(template, "[b]")
+    base_app, head_app = {
+        "removed": (taken_out, never_listed),
+        "added": (never_listed, taken_out),
+        "changed": (taken_out, _changed_app(template, "[a, b]", change, body="a2")),
+    }[direction]
+    base = commit(repo, {"app.py": base_app})
+    head = commit(repo, {"app.py": head_app})
+
+    result = run(repo, base, head)
+
+    [row] = [row for row in result["rows"] if row["tool"] == "a"]
+    assert (row["change"], row["candidate_change"], row["caveats"]) == ("not_established", direction, [])
+    # The row names the change that withholds it, so no withheld row is left
+    # with only whole-program reasons.
+    assert not only_caveats(_reasons(row))
+    assert result["comparison_status"] == "partial"
+
+
+@pytest.mark.parametrize("template", [_CHANGED_SDK, _CHANGED_ADK], ids=["sdk", "adk"])
+def test_a_list_changed_in_a_module_that_retains_the_agent_withholds_its_rows(repo, template):
+    # The change is in another module, which the census records for that
+    # file: which agents it reaches is not established. The row's own reason
+    # is only that the module retains the constructed agent.
+    main = "from app import src\n\nsrc.tools.clear()\n"
+    base = commit(repo, {"app.py": _changed_app(template, "[a, b]"), "main.py": main})
+    head = commit(repo, {"app.py": _changed_app(template, "[a, b]", body="a2"), "main.py": main})
+
+    result = run(repo, base, head, "--scope", ".")
+
+    [row] = [row for row in result["rows"] if row["tool"] == "a"]
+    assert (row["change"], row["candidate_change"], row["caveats"]) == ("not_established", "changed", [])
+    assert any("are changed at main.py:3" in reason for reason in _reasons(row))
+
+
+def test_an_agent_copy_whose_source_list_is_not_established_is_not_read(repo):
+    # `c` copies `src`, whose list is replaced before the copy: `c` holds
+    # `[b]`. The copy's only reason is the reader's "the clone's source, method,
+    # inherited field or retained handle is not established", spelled as a
+    # constructor doubt; it stated `~a` on `c`.
+    shape = _CHANGED_SDK + 'c = src.clone(name="c")\n'
+    base = commit(repo, {"app.py": _changed_app(shape, "[a]", "src.tools = [b]")})
+    head = commit(repo, {"app.py": _changed_app(shape, "[a]", "src.tools = [b]", body="a2")})
+
+    result = run(repo, base, head)
+
+    [row] = [row for row in result["rows"] if (row["agent"], row["tool"]) == ("c", "a")]
+    assert (row["change"], row["candidate_change"], row["caveats"]) == ("not_established", "changed", [])
+    assert all(reason_class(reason) == UNREAD for reason in _reasons(row))
+
+
+def test_a_list_change_counts_only_on_a_side_that_constructs_the_agent():
+    # The census names no agent. On a side that does not construct this one,
+    # its change cannot be to this agent's list.
+    reason = "the constructor identity is not established: a framework constructor or namespace is retained or used opaquely in app.py:40"
+    census = (
+        "An object's tools, handoffs, MCP servers or sub-agents are changed at other.py:3, in a module the comparison "
+        "does not read for that; agents it reaches are not established."
+    )
+    base, head = Observations(scope="."), Observations(scope=".")
+    head.agents[("app.py", "a")] = {"name": "a", "source": "app.py", "location": "app.py:9"}
+    head.bindings[("app.py", "a", "t")] = _binding("t", "a" * 64)
+    head.gap(reason, source="app.py", agent="a", tool="t")
+    base.gap(census, source="other.py")
+
+    [row], _ = compare(base, head)
+    assert (row["change"], [c["side"] for c in row["caveats"]]) == ("added", ["head"])
+
+    head.gap(census, source="other.py")
+    [row], _ = compare(base, head)
+    assert (row["change"], row["candidate_change"], row["caveats"]) == ("not_established", "added", [])
+    assert row["uncertainty"] == {"head": [reason, census]}
+
+
+def test_every_list_change_marker_is_a_message_the_engine_writes():
+    texts = [
+        "".join(part.value if isinstance(part, ast.Constant) else "{}" for part in node.values)
+        if isinstance(node, ast.JoinedStr)
+        else node.value
+        for path in (ROOT / "src" / "agents_shipgate").rglob("*.py")
+        if path.name != "application_caveats.py"
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+        if isinstance(node, ast.JoinedStr) or (isinstance(node, ast.Constant) and isinstance(node.value, str))
+    ]
+    for marker in LIST_CHANGE_MARKERS:
+        assert any(marker in text for text in texts), marker
+        assert changes_a_list(f"x {marker} y")
+    assert not changes_a_list("the constructor identity is not established: x")

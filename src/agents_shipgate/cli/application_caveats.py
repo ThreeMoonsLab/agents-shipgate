@@ -33,6 +33,12 @@ that names what it did not read (``Not read: …``) is ``unread`` whatever else
 its text says, unless all it names is a caller's returned agent handle (D2). A
 whole-program marker inside such a tail never states a change. A reason no
 marker names is ``unread``: an unknown reason never states a change.
+
+A row's own reasons are not all a side can know about its agent: a change to
+the agent's lists after construction (``agent.tools.remove(t)``) is recorded
+for the agent, or for the file that makes it, not for each binding. A side
+that records one did not read what the agent holds, so no row of that agent
+states its change from that side's reading (``LIST_CHANGE_MARKERS``).
 """
 
 from __future__ import annotations
@@ -73,6 +79,10 @@ UNREAD_MARKERS = (
     # part's own text says, the tool was not read.
     "is read only in part",
     "this read cannot name",
+    # Not in the reference: an agent copy (``source.clone(name=…)``) holds the
+    # lists of the agent it copies, and those were not read, or may be changed
+    # (#1249 review). The reader spells it as a constructor doubt.
+    "inherited field or retained handle is not established",
 )
 #: Other code might change a list that was read (D2, open).
 CALLER_MARKERS = ("returned agent handle", "incomplete binding path")
@@ -99,6 +109,21 @@ NOT_READ_MARKER = "Not read:"
 _RETURNED_HANDLE = r"the caller's returned agent handle may change its capability list(?: \([^()]*\))?"
 #: A ``Not read:`` tail that names nothing but a caller's returned agent handle (D2).
 _RETURNED_HANDLE_ONLY = re.compile(rf"\s*{_RETURNED_HANDLE}(?:; {_RETURNED_HANDLE})*\.?\s*")
+#: A record that an agent's capability lists are changed after construction:
+#: in place or through a handle (``agent.tools.remove(t)``, ``del
+#: agent.tools[0]``, a caller's returned handle), by its builder, or in a module
+#: the comparison does not read for that (the census, which cannot say which
+#: agent the change reaches). Where a side records one for an agent, what was
+#: read from its construction may not be what it holds: none of its rows was
+#: read on both sides, whatever the row's own reasons say (#1249 review).
+LIST_CHANGE_MARKERS = (
+    "changed after construction",
+    "or MCP servers are changed at",
+    "or sub-agents are changed at",
+    "may be changed in place",
+    "may change its capability lists",
+    "returned agent handle may change",
+)
 #: A recording of a reason with no kind (``Observations.gap`` keeps it so):
 #: joined with another recording's kinds it keeps the reason unclassified,
 #: so no kind can promote it (#1147 review).
@@ -145,4 +170,10 @@ def only_caveats(reasons: list[str], doubts: Mapping[str, frozenset[str]] | None
     return bool(reasons) and all(
         reason_class(reason, (doubts or {}).get(reason, frozenset())) == ELSEWHERE for reason in reasons
     )
+
+
+def changes_a_list(reason: str) -> bool:
+    """Whether a reason records that an agent's capability lists are changed after construction."""
+
+    return any(marker in reason for marker in LIST_CHANGE_MARKERS)
 
