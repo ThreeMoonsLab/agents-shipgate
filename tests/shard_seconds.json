@@ -478,8 +478,9 @@
   "tests/test_action_check_run_evidence.py": 189.7,
   "tests/test_validation_error_messages.py": 6.9,
   "tests/test_application_observed_rows.py": 71.3,
-  "tests/test_application_list_changes.py": 80.0,
-  "tests/test_application_evidence.py": 55.0
+  "tests/test_application_list_changes.py": 338.2,
+  "tests/test_application_evidence.py": 309.7,
+  "tests/test_application_list_evidence.py": 175.0
  },
  "measured_at": "cbff1ef0b101",
  "measurement": {
@@ -1059,26 +1060,45 @@
   },
   {
    "source": "junit",
-   "measured_at": "part 2 of issue #1147 evidence-search increment",
-   "report_sha256": "22d1a8ad075f341c9dad4fd8ca9857b7b6e1ab55c9e122770001ae7262a43552",
-   "files": {
-    "tests/test_application_evidence.py": 55.0
-   },
-   "case_count": 55,
-   "command": "python -m pytest tests/test_application_evidence.py --junitxml=application-evidence.xml",
-   "time_basis": "JUnit testcase time; original full-suite measurements retained"
-  },
-  {
-   "source": "junit",
    "measured_at": "8028efc5d559 with issue #1147 list-change increment, on a loaded machine",
    "report_sha256": "603867ea576a5701d83a856657d7bfdd646e41bb506899597af18ad93bf62ca1",
    "files": {
-    "tests/test_application_observed_rows.py": 71.3,
-    "tests/test_application_list_changes.py": 80.0
+    "tests/test_application_observed_rows.py": 71.3
    },
    "case_count": 643,
    "command": "python -m pytest tests/test_application_list_changes.py tests/test_application_observed_rows.py -n 2 --junitxml=application-list-changes.xml",
    "time_basis": "JUnit testcase time; original full-suite measurements retained"
+  },
+  {
+   "source": "ci_file_timing",
+   "measured_at": "18e6a032e0b9, CI run 47873473389 suite (1)",
+   "report_sha256": "ec4d2399c26f5330bf6eef670d6895863cc0d0f6efde15958d3b391a391ba2fc",
+   "files": {
+    "tests/test_application_list_changes.py": 338.2
+   },
+   "case_count": 555,
+   "command": "the SHIPGATE_TIMING line the pull-request suite prints for this file",
+   "time_basis": "CI worker seconds under coverage, four workers; the local time without coverage (80.0 s) overfilled its shard"
+  },
+  {
+   "source": "ci_file_timing",
+   "measured_at": "0d6f7a1ab2ba, CI run 47848891270 suite (3)",
+   "report_sha256": "e292702ad7f41a9f151ddf6347106cfba548570f79f770c508e9b8eca1b6f836",
+   "files": {
+    "tests/test_application_evidence.py": 309.7
+   },
+   "case_count": 228,
+   "command": "the SHIPGATE_TIMING line the pull-request suite prints for this file",
+   "time_basis": "CI worker seconds under coverage, four workers"
+  },
+  {
+   "source": "estimate",
+   "measured_at": "6213d818cd, before its first CI run",
+   "files": {
+    "tests/test_application_list_evidence.py": 175.0
+   },
+   "case_count": 203,
+   "time_basis": "34.8 s locally without coverage, at the CI-to-local ratio of tests/test_application_list_changes.py"
   }
  ]
 }
