@@ -3,7 +3,7 @@
 These are the statements [`b_statements.py`](../b_statements.py) makes on the 49 development pull requests.
 The statements come from the probe as committed before scoring (`10787953cf`).
 Its output is [`b-statements-1149.output.json`](b-statements-1149.output.json), SHA-256 `a7d8fdbe51e4df26c92e71b458b495bf7bc51b230dc148d45a46f5082297b199`.
-The probe's two revisions after scoring, which record three kinds of unread input, reproduce that output byte for byte.
+The probe's three revisions after scoring, which record inputs it could leave unread without saying so, reproduce that output byte for byte.
 Each statement is scored by the standard in
 [source-sites-1149.md](source-sites-1149.md#how-statements-are-scored). The inventory ids in the
 *Covers* column are that file's.

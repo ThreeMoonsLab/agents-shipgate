@@ -30,14 +30,18 @@ the scored code already made. The results file lists each revision.
    bound in the same function or module, ``append``/``insert``/``extend``/
    ``+=`` on those names, names imported from a repository module,
    ``self.<attribute>`` assigned in the class or a base class in the
-   repository, the return values of repository functions, a parameter's
-   default, a parameter's callers in the repository (found with
-   ``git grep -w``; at most 25 per function, the rest recorded as not read),
+   repository, the return values of repository functions and of the class's
+   own ``self.`` methods, a parameter's default, a parameter's callers in the
+   repository (found with ``git grep -w``; a method's are its ``self.`` calls
+   in its class; at most 25 per function, the rest recorded as not read),
    function-local imports, and changes to ``agent.<argument>`` after
    ``agent = Constructor(...)`` in the same scope. ``super().__init__(...)``
    in a direct subclass is a constructor too. It follows at most four hops
    between functions or modules. Anything else is recorded as not read, with
-   its location, and so is a ``git grep`` that fails or reports an error.
+   its location, and so is a ``git grep`` that fails or reports an error. So
+   are a repository subclass that binds such an attribute or method again, a
+   method's calls from outside its class, an ``__init__``'s calls through a
+   repository subclass, and a base class past the hop limit.
 3. An element is touched when one of its own lines, or the line of a hop on
    its path, is a changed line on that side.
 4. A touched element is stated only when the same element text does not reach
@@ -270,6 +274,7 @@ class Side:
         self._greps: dict[tuple, list[str]] = {}
         self._resolved: dict[tuple, str | None] = {}
         self.callers: dict[tuple, list | None] = {}
+        self.subclasses: dict[int, list] = {}
 
     def module(self, path: str) -> Module | None:
         if path not in self._modules:
@@ -541,6 +546,9 @@ class Walk:
             self.unread(module, node, trail, f"the result of `{_short(node.func)}(...)` was not read")
             return
         callee_module, function = callee
+        if isinstance(node.func, ast.Attribute) and isinstance(node.func.value, ast.Name) \
+                and node.func.value.id == "self":
+            self._subclass_bindings(module.class_of(scope), node.func.attr, trail)
         returns = [ret for ret in _scope_nodes(function) if isinstance(ret, ast.Return) and ret.value is not None]
         if not returns:
             self.unread(module, node, trail, f"`{_short(node.func)}` returns no list that was read")
@@ -630,6 +638,8 @@ class Walk:
         elif len(callers) > _MAX_CALLERS:
             self.unread(module, function, trail,
                         f"callers of `{qualname}` beyond the first {_MAX_CALLERS} were not read")
+        for where in _callers_elsewhere(self.side, module, function, callers) if callers else ():
+            self.unread(module, function, trail, f"callers of `{qualname}` {where} were not read")
         for caller_module, call in callers[:_MAX_CALLERS]:
             self._argument(name, module, function, caller_module, call, trail)
 
@@ -653,6 +663,7 @@ class Walk:
         if isinstance(value, ast.Name) and value.id == "self" and isinstance(scope, _FUNCTIONS):
             owner = module.class_of(scope)
             if owner is not None and self._self_attribute(owner, node.attr, module, trail):
+                self._subclass_bindings(owner, node.attr, trail)
                 return
         elif isinstance(value, ast.Name) and trail.depth < _MAX_HOPS:
             imported = _imported(self.side, module, value.id, scope)
@@ -676,12 +687,20 @@ class Walk:
                           trail.hop(module.path, method, f"class attribute `{owner.name}.{attr}`"))
         for base in owner.bases:
             target = _call_target(self.side, module, base)
-            base_module = self.side.module(target[0]) if target and trail.depth < _MAX_HOPS else None
+            base_module = self.side.module(target[0]) if target else None
             base_class = base_module.toplevel.get(target[1]) if base_module else None
-            if isinstance(base_class, ast.ClassDef):
+            if isinstance(base_class, ast.ClassDef) and trail.depth >= _MAX_HOPS:
+                self.unread(module, base, trail, f"base class `{base_class.name}` was not read (hop limit)")
+            elif isinstance(base_class, ast.ClassDef):
                 hopped = trail._replace(depth=trail.depth + 1)
                 found |= self._self_attribute(base_class, attr, base_module, hopped)
         return found
+
+    def _subclass_bindings(self, owner: ast.ClassDef, attr: str, trail: Trail) -> None:
+        """Record each repository subclass of ``owner`` that binds ``attr`` again: ``self`` may be one."""
+        for sub_module, sub in _subclasses(self.side, owner):
+            if _binds(sub, attr):
+                self.unread(sub_module, sub, trail, f"`{attr}` in subclass `{sub.name}` was not read")
 
     def _attribute_binding(self, node, own: str, attr: str, module: Module, method, trail: Trail) -> bool:
         target = _self_target(node, own, attr)
@@ -844,6 +863,56 @@ def _find_callers(side: Side, module: Module, function: ast.AST) -> list:
         found += [(caller, node) for node in ast.walk(caller.tree) if isinstance(node, ast.Call)
                   and _call_target(side, caller, node.func, scope=caller.scope_of(node)) == target]
     return found
+
+
+def _callers_elsewhere(side: Side, module: Module, function: ast.AST, callers: list) -> list[str]:
+    """Where a method's callers can be that ``_find_callers`` does not read."""
+    owner = module.class_of(function)
+    if owner is None:
+        return []
+    if function.name == "__init__":
+        return [f"through subclass `{sub.name}`" for _module, sub in _subclasses(side, owner)]
+    read = {id(call) for _module, call in callers}
+    for path in side.grep(function.name, word=True):
+        caller = side.module(path)
+        if caller is not None and any(
+                isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                and node.func.attr == function.name and id(node) not in read for node in ast.walk(caller.tree)):
+            return [f"outside `{owner.name}`"]
+    return []
+
+
+def _subclasses(side: Side, owner: ast.ClassDef) -> list[tuple[Module, ast.ClassDef]]:
+    """Repository classes that name ``owner``, or one of these, as a base (matched by name)."""
+    if id(owner) in side.subclasses:
+        return side.subclasses[id(owner)]
+    found: list[tuple[Module, ast.ClassDef]] = []
+    names, queue = {owner.name}, [owner.name]
+    while queue:
+        name = queue.pop(0)
+        for path in side.grep(name, word=True):
+            module = side.module(path)
+            for node in ast.walk(module.tree) if module is not None else ():
+                if isinstance(node, ast.ClassDef) and node is not owner and all(
+                        node is not other for _module, other in found) and any(
+                        getattr(base, "id", getattr(base, "attr", None)) == name for base in node.bases):
+                    found.append((module, node))
+                    if node.name not in names:
+                        names.add(node.name)
+                        queue.append(node.name)
+    side.subclasses[id(owner)] = found
+    return found
+
+
+def _binds(owner: ast.ClassDef, attr: str) -> bool:
+    """Whether a class defines ``attr`` or binds or changes ``self.<attr>`` in one of its methods."""
+    for item in owner.body:
+        if isinstance(item, _FUNCTIONS) and (item.name == attr or item.args.args and any(
+                _self_target(node, item.args.args[0].arg, attr) is not None for node in _scope_nodes(item))):
+            return True
+        if not isinstance(item, _FUNCTIONS) and _assigned(item, attr) != (None, None):
+            return True
+    return False
 
 
 def _sinks(side: Side, module: Module, subclasses: set[str]) -> list[Sink]:

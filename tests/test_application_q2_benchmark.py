@@ -397,6 +397,78 @@ def test_b_statements_report_callers_beyond_the_limit_as_unread(tmp_path, monkey
     assert "factory.py:3: callers of `build` beyond the first 1 were not read" in reach["not_read"]
 
 
+def test_b_statements_withhold_when_a_method_is_called_outside_its_class(tmp_path) -> None:
+    # make() already gave 'X' refund at the base; only the in-class self.build call was read.
+    builder = (
+        "from agents import Agent\n\nBASE = [lookup]\n\n\nclass Builder:\n"
+        "    def build(self, tools):\n        return Agent(name='X', tools=tools)\n\n"
+        "    def default(self):\n        return self.build(BASE)\n"
+    )
+    service = "from app.builder import Builder\n\n\ndef make():\n    return Builder().build([lookup, refund])\n"
+    head = builder.replace("BASE = [lookup]", "EXTRA = [lookup, refund]").replace("build(BASE)", "build(EXTRA)")
+    result = _b_statements(tmp_path, {"app/builder.py": builder, "app/service.py": service}, {"app/builder.py": head})
+
+    assert result["statements"] == []
+    withheld, = result["withheld"]
+    assert (withheld["element"], withheld["reason"]) == (
+        "refund", "a list reaching this constructor on the other side was not read",
+    )
+
+
+_B_SUBCLASS_CASES = {
+    "an attribute a subclass sets": (
+        "from agents import Agent\n\n\nclass Base:\n    def __init__(self):\n        self.tools = [lookup]\n\n"
+        "    def build(self):\n        return Agent(name='X', tools=self.tools)\n\n\n"
+        "class Child(Base):\n    def __init__(self):\n        super().__init__()\n        self.tools = [lookup, refund]\n",
+        "        self.tools = [lookup]\n", "        self.tools = [lookup, refund]\n",
+        "app.py:12: `tools` in subclass `Child` was not read",
+    ),
+    "a method a subclass overrides": (
+        "from agents import Agent\n\n\nclass Base:\n    def get_tools(self):\n        return [lookup]\n\n"
+        "    def build(self):\n        return Agent(name='X', tools=self.get_tools())\n\n\n"
+        "class Child(Base):\n    def get_tools(self):\n        return []\n",
+        "return [lookup]", "return [lookup, refund]",
+        "app.py:12: `get_tools` in subclass `Child` was not read",
+    ),
+    "a constructor a subclass inherits": (
+        "from agents import Agent\n\n\nclass Base:\n    def __init__(self, tools):\n"
+        "        self.agent = Agent(name='X', tools=tools)\n\n\nclass Child(Base):\n    pass\n\n\n"
+        "one = Base(tools=[lookup])\ntwo = Child(tools=[lookup, refund])\n",
+        "Base(tools=[lookup])", "Base(tools=[lookup, refund])",
+        "app.py:5: callers of `Base.__init__` through subclass `Child` were not read",
+    ),
+}
+
+
+@pytest.mark.parametrize("case", sorted(_B_SUBCLASS_CASES))
+def test_b_statements_report_what_a_subclass_binds_as_not_read(tmp_path, case) -> None:
+    source, old, new, note = _B_SUBCLASS_CASES[case]
+    result = _b_statements(tmp_path, {"app.py": source}, {"app.py": source.replace(old, new, 1)})
+
+    statement, = result["statements"]
+    assert statement["element"] == "refund"
+    reach, = statement["reaches"]
+    assert reach["other_side"] == "the same list was read"
+    assert note in reach["not_read"]
+
+
+def test_b_statements_report_a_base_class_past_the_hop_limit_as_not_read(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(b_statements, "_MAX_HOPS", 0)
+    agent = (
+        "from agents import Agent\nfrom base import Base\n\n\nclass Child(Base):\n    def __init__(self):\n"
+        "        super().__init__()\n        self.tools = self.tools + [lookup]\n\n"
+        "    def build(self):\n        return Agent(name='X', tools=self.tools)\n"
+    )
+    base = "class Base:\n    def __init__(self):\n        self.tools = [audit]\n"
+    result = _b_statements(
+        tmp_path, {"base.py": base, "app.py": agent}, {"app.py": agent.replace("[lookup]", "[lookup, refund]")},
+    )
+
+    statement, = result["statements"]
+    reach, = statement["reaches"]
+    assert "app.py:5: base class `Base` was not read (hop limit)" in reach["not_read"]
+
+
 def test_the_development_corpus_is_pinned_and_unique() -> None:
     members = DEVELOPMENT["members"]
     assert len(members) == 49
