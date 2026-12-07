@@ -6,9 +6,10 @@ three things against it:
 1. **Every rendering is a projection of it.** The contract's
    ``exit_code_policy``, both ``.well-known`` maps, ``docs/errors.json``, the
    Markdown tables in ``STABILITY.md``, the README, ``AGENTS.md`` and the agent
-   guide, the one-line lists in the skill and ``docs/architecture.md``, and
-   ``cli.agent_mode``'s error table. A new hand-written ``| Code | Meaning |``
-   table anywhere in the repository fails too.
+   guide, the one-line lists in the skill and ``docs/architecture.md``, the
+   list in ``.cursorrules``, and ``cli.agent_mode``'s error table. A new
+   hand-written ``| Code | Meaning |`` table anywhere in the repository fails
+   too.
 2. **Every exit code the CLI raises is in it.** An AST walk of
    ``src/agents_shipgate/cli`` collects the code of every call that ends the
    process, however it is spelled (``typer.Exit``, ``SystemExit``, any
@@ -205,6 +206,13 @@ def test_inline_list_is_the_table(rel: str) -> None:
     assert f"**Exit codes**: {exit_codes.inline_labels()}" in _flat(_read(rel)), rel
 
 
+def test_cursor_rules_list_is_the_table() -> None:
+    """This repository's ``.cursorrules`` lists every code by its label, one bullet each."""
+
+    bullets = "\n".join(f"- `{row.code}` {row.label}" for row in EXIT_CODES)
+    assert f"## Exit codes\n\n{bullets}\n" in _read(".cursorrules")
+
+
 def test_report_1_0_contract_lists_every_code() -> None:
     codes = " / ".join(f"`{row.code}`" for row in EXIT_CODES)
     assert f"| Exit codes {codes} | stable |" in _read("docs/report-1-0-contract.md")
@@ -293,6 +301,16 @@ def _union(resolutions) -> Resolution:
     for resolution in resolutions:
         result = result | resolution
     return result
+
+
+def _resolve_constant(expr: ast.Constant) -> Resolution:
+    """``None`` exits ``0`` and an int is its own code; any other literal is a leaf."""
+
+    if expr.value is None:
+        return _codes(0)
+    if isinstance(expr.value, int) and not isinstance(expr.value, bool):
+        return _codes(expr.value)
+    return _leaf(f"constant: {expr.value!r}")
 
 
 @dataclass(frozen=True)
@@ -430,6 +448,18 @@ def _shallow_walk(node: ast.AST):
         stack.extend(ast.iter_child_nodes(child))
 
 
+def _import_from_source(node: ast.ImportFrom, package: str) -> str:
+    """The absolute module a ``from ... import`` reads, its relative level resolved."""
+
+    source_module = node.module or ""
+    if not node.level:
+        return source_module
+    base = package.split(".")
+    if node.level > 1:
+        base = base[: -(node.level - 1)]
+    return ".".join([*base, *([source_module] if source_module else [])])
+
+
 class _Module:
     _cache: dict[str, _Module] = {}
 
@@ -447,7 +477,12 @@ class _Module:
         self.classes: dict[str, ast.ClassDef] = {}
         self.constants: dict[str, ast.expr] = {}
         self.imports: dict[str, tuple[str, str | None]] = {}
-        package = name if path.name == "__init__.py" else name.rpartition(".")[0]
+        self._index_top_level()
+        self._index_imports(name if path.name == "__init__.py" else name.rpartition(".")[0])
+
+    def _index_top_level(self) -> None:
+        """The module's own functions, classes and named constants."""
+
         for node in self.tree.body:
             if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
                 self.functions[node.name] = node
@@ -460,14 +495,13 @@ class _Module:
             elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
                 if node.value is not None:
                     self.constants[node.target.id] = node.value
+
+    def _index_imports(self, package: str) -> None:
+        """Each name an import anywhere in the module binds: (module, attribute)."""
+
         for node in ast.walk(self.tree):
             if isinstance(node, ast.ImportFrom):
-                source_module = node.module or ""
-                if node.level:
-                    base = package.split(".")
-                    if node.level > 1:
-                        base = base[: -(node.level - 1)]
-                    source_module = ".".join([*base, *([source_module] if source_module else [])])
+                source_module = _import_from_source(node, package)
                 for alias in node.names:
                     self.imports[alias.asname or alias.name] = (source_module, alias.name)
             elif isinstance(node, ast.Import):
@@ -516,11 +550,7 @@ class _Resolver:
         if expr is None:
             return _codes(0)
         if isinstance(expr, ast.Constant):
-            if expr.value is None:
-                return _codes(0)
-            if isinstance(expr.value, int) and not isinstance(expr.value, bool):
-                return _codes(expr.value)
-            return _leaf(f"constant: {expr.value!r}")
+            return _resolve_constant(expr)
         if isinstance(expr, ast.IfExp):
             return self.resolve(expr.body, module, fn, depth + 1) | self.resolve(
                 expr.orelse, module, fn, depth + 1
@@ -560,55 +590,69 @@ class _Resolver:
 
     def _resolve_name(self, name: str, module: _Module, fn, depth: int) -> Resolution:
         if fn is not None:
-            key = (module.name, fn.lineno, f"<local {name}>")
-            if key in self._active:
-                # ``x = f(x)``: the self-reference adds no value the other
-                # bindings of ``x`` do not already contribute.
-                return _NOTHING
-            assigned = [
-                node
-                for node in _shallow_walk(fn)
-                if isinstance(node, ast.Assign | ast.AnnAssign | ast.AugAssign | ast.NamedExpr)
-                and name in _assigned_names(node)
-            ]
-            bound_otherwise = any(
-                isinstance(node, ast.For | ast.AsyncFor | ast.With | ast.AsyncWith | ast.ExceptHandler)
-                and name in _bound_by_statement(node)
-                for node in _shallow_walk(fn)
-            )
-            params = _parameters(fn)
-            if assigned or bound_otherwise or name in params:
-                self._active.add(key)
-                try:
-                    result = _NOTHING
-                    if bound_otherwise:
-                        result = result | _leaf(f"loop, with or except binding: {name}")
-                    for node in assigned:
-                        if isinstance(node, ast.AugAssign):
-                            result = result | _leaf(f"augmented assignment: {ast.unparse(node)}")
-                            continue
-                        position = _unpacked_position(node, name)
-                        if position is None:
-                            result = result | self.resolve(node.value, module, fn, depth + 1)
-                        elif position < 0:
-                            result = result | _leaf(f"binding pattern: {ast.unparse(node)}")
-                        else:
-                            result = result | self._resolve_element(
-                                node.value, position, module, fn, depth
-                            )
-                    if name in params:
-                        # A reassigned parameter can still reach the exit
-                        # with the value its caller passed.
-                        result = result | self._resolve_parameter(
-                            name, params.index(name), module, fn, depth
-                        )
-                    return result
-                finally:
-                    self._active.discard(key)
+            local = self._resolve_local(name, module, fn, depth)
+            if local is not None:
+                return local
             outer = module.enclosing_function(fn)
             if outer is not None:
                 # A closure reads the name from the function it is defined in.
                 return self._resolve_name(name, module, outer, depth + 1)
+        return self._resolve_module_name(name, module, depth)
+
+    def _resolve_local(self, name: str, module: _Module, fn, depth: int) -> Resolution | None:
+        """``name`` as ``fn`` binds it; ``None`` when ``fn`` does not bind it."""
+
+        key = (module.name, fn.lineno, f"<local {name}>")
+        if key in self._active:
+            # ``x = f(x)``: the self-reference adds no value the other
+            # bindings of ``x`` do not already contribute.
+            return _NOTHING
+        assigned = [
+            node
+            for node in _shallow_walk(fn)
+            if isinstance(node, ast.Assign | ast.AnnAssign | ast.AugAssign | ast.NamedExpr)
+            and name in _assigned_names(node)
+        ]
+        bound_otherwise = any(
+            isinstance(node, ast.For | ast.AsyncFor | ast.With | ast.AsyncWith | ast.ExceptHandler)
+            and name in _bound_by_statement(node)
+            for node in _shallow_walk(fn)
+        )
+        params = _parameters(fn)
+        if not (assigned or bound_otherwise or name in params):
+            return None
+        self._active.add(key)
+        try:
+            result = _NOTHING
+            if bound_otherwise:
+                result = result | _leaf(f"loop, with or except binding: {name}")
+            for node in assigned:
+                result = result | self._resolve_assignment(node, name, module, fn, depth)
+            if name in params:
+                # A reassigned parameter can still reach the exit with the
+                # value its caller passed.
+                result = result | self._resolve_parameter(
+                    name, params.index(name), module, fn, depth
+                )
+            return result
+        finally:
+            self._active.discard(key)
+
+    def _resolve_assignment(self, node: ast.AST, name: str, module: _Module, fn, depth: int):
+        """The value one assignment in ``fn`` gives ``name``."""
+
+        if isinstance(node, ast.AugAssign):
+            return _leaf(f"augmented assignment: {ast.unparse(node)}")
+        position = _unpacked_position(node, name)
+        if position is None:
+            return self.resolve(node.value, module, fn, depth + 1)
+        if position < 0:
+            return _leaf(f"binding pattern: {ast.unparse(node)}")
+        return self._resolve_element(node.value, position, module, fn, depth)
+
+    def _resolve_module_name(self, name: str, module: _Module, depth: int) -> Resolution:
+        """``name`` as a module-level constant or an imported int; else a leaf."""
+
         if name in module.constants:
             return self.resolve(module.constants[name], module, None, depth + 1)
         if name in module.imports:
@@ -722,32 +766,44 @@ class _Resolver:
 
     def _callee(self, func: ast.expr, module: _Module, fn=None):
         if isinstance(func, ast.Name):
-            scope = fn
-            while scope is not None:
-                # A function defined inside the caller or one enclosing it.
-                for node in _shallow_walk(scope):
-                    if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef) and (
-                        node.name == func.id
-                    ):
-                        return module, node
-                scope = module.enclosing_function(scope)
-            if func.id in module.functions:
-                return module, module.functions[func.id]
-            if func.id in module.imports:
-                source, attr = module.imports[func.id]
-                if attr is None:
-                    return None
-                imported = _Module.load(source)
-                if imported is not None and attr in imported.functions:
-                    return imported, imported.functions[attr]
+            return _callee_by_name(func.id, module, fn)
         if isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name):
-            bound = module.imports.get(func.value.id)
-            if bound is not None:
-                source, attr = bound
-                imported = _Module.load(source if attr is None else f"{source}.{attr}")
-                if imported is not None and func.attr in imported.functions:
-                    return imported, imported.functions[func.attr]
+            return _callee_by_attribute(func, module)
         return None
+
+
+def _callee_by_name(name: str, module: _Module, fn):
+    """The function ``name(...)`` calls: nested, of the module, or imported."""
+
+    scope = fn
+    while scope is not None:
+        # A function defined inside the caller or one enclosing it.
+        for node in _shallow_walk(scope):
+            if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef) and node.name == name:
+                return module, node
+        scope = module.enclosing_function(scope)
+    if name in module.functions:
+        return module, module.functions[name]
+    source, attr = module.imports.get(name, ("", None))
+    if attr is None:
+        return None
+    imported = _Module.load(source)
+    if imported is not None and attr in imported.functions:
+        return imported, imported.functions[attr]
+    return None
+
+
+def _callee_by_attribute(func: ast.Attribute, module: _Module):
+    """The function ``alias.name(...)`` calls, ``alias`` an imported module."""
+
+    bound = module.imports.get(func.value.id)
+    if bound is None:
+        return None
+    source, attr = bound
+    imported = _Module.load(source if attr is None else f"{source}.{attr}")
+    if imported is not None and func.attr in imported.functions:
+        return imported, imported.functions[func.attr]
+    return None
 
 
 def _assigned_names(node: ast.AST) -> set[str]:

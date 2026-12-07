@@ -12,7 +12,8 @@ it:
 - ``summary``: the tables in ``README.md``, ``AGENTS.md`` and
   ``docs/agents/any-coding-agent.md`` (:func:`markdown_table`);
 - ``label``: the one-line lists in the skill ``SKILL.md`` copies and
-  ``docs/architecture.md`` (:func:`inline_labels`);
+  ``docs/architecture.md`` (:func:`inline_labels`), and the list in this
+  repository's ``.cursorrules``;
 - ``agent_mode_error`` and ``agent_mode_message``: the error line
   ``cli.agent_mode`` adds to a handled error exit in agent mode. ``None`` marks
   a result code (``0``, ``6``, ``20``), which carries its own evidence and adds
