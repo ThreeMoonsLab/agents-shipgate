@@ -6,7 +6,7 @@ such a change (``openai_sdk_static._capability_changes``), which is a coverage
 gap and a ``scan`` warning: nothing here is published, and nothing here makes
 an agent or a comparison incomplete.
 
-A change is one of four kinds:
+A change is one of five kinds:
 
 - ``CHANGED``: a write to the list where the module spells it. ``x.tools`` is
   assigned or deleted, whatever the target (a tuple, ``for``, ``with``,
@@ -19,6 +19,8 @@ A change is one of four kinds:
   or an attribute that is not spelled is set; the list may be changed there.
 - ``REPLACED``: what holds an agent is given another one made from it
   (``x = x.clone(tools=[...])``).
+- ``COPIED``: an object is copied with a list of the copy's own
+  (``run(x.clone(tools=[...]))``), which may be run in its place.
 
 Which agent the object is, is told only where the module builds it, or copies
 it. An object that is certainly no agent -- a method's own ``self``, an
@@ -28,6 +30,8 @@ instance of a class the module defines -- is left out.
 from __future__ import annotations
 
 import ast
+from collections import defaultdict
+from collections.abc import Iterable
 from dataclasses import dataclass, replace
 from functools import cached_property
 
@@ -42,12 +46,13 @@ from agents_shipgate.inputs.openai_sdk_static import (
     _SdkNames,
 )
 from agents_shipgate.inputs.python_imports import ScopeIndex, _module_bindings
-from agents_shipgate.inputs.python_static import dotted_name
+from agents_shipgate.inputs.python_static import dotted_name, last_name
 
 CHANGED = "changed"
 KEPT = "kept"
 HANDED_ON = "handed_on"
 REPLACED = "replaced"
+COPIED = "copied"
 
 #: A list's methods, and those that take nothing out of it.
 _KEEP = frozenset({"append", "extend", "insert", "sort", "reverse"})
@@ -83,20 +88,27 @@ class ListChange:
     #: agent it builds or copies: the variable that is assigned to, and the
     #: name given there. Empty for any other object.
     names: frozenset[str] = frozenset()
-    #: The module builds that agent, with a list of its own.
+    #: The module builds that agent, with a list of its own. Where it is
+    #: ``REPLACED``: a call that builds one, or may, gave it, and not a copy.
     own_list: bool = False
     #: The ``(module tail, class)`` the object is built from, when imported.
     built_from: tuple[str, str] | None = None
 
 
-def list_changes(tree: ast.Module, text: str) -> list[ListChange]:
-    """Every place a module may change an object's capability lists, in source order."""
+def list_changes(tree: ast.Module, text: str, builders: frozenset[str] | None = None) -> list[ListChange]:
+    """Every place a module may change an object's capability lists, in source order.
 
-    builds = "Agent" in text
+    ``builders``: what the program builds its agents through
+    (``agent_builders``); the module's own, unless given.
+    """
+
+    if builders is None:
+        builders = agent_builders([(tree, text)])
+    builds = "Agent" in text or any(name in text for name in builders)
     nodes = [node for node in ast.walk(tree) if _may_change(node, builds=builds)]
     if not nodes:
         return []
-    module = _Module(tree)
+    module = _Module(tree, builders)
     for node in nodes:
         if isinstance(node, ast.Attribute):
             module.attribute(node)
@@ -107,19 +119,78 @@ def list_changes(tree: ast.Module, text: str) -> list[ListChange]:
     return sorted(module.found, key=lambda change: (change.line, change.kind))
 
 
+def agent_builders(modules: Iterable[tuple[ast.Module, str]]) -> frozenset[str]:
+    """The functions of these modules that may give back an agent, by name.
+
+    One that builds an agent, or that gives back what another of them does. A
+    name stands for every function that has it, so it may be of one that builds
+    none.
+    """
+
+    # By name: what it is also called, the functions that call it, and those that give back what it does.
+    same: dict[str | None, set[str]] = defaultdict(set)
+    called: dict[str | None, set[str]] = defaultdict(set)
+    returned: dict[str | None, set[str]] = defaultdict(set)
+    for tree, text in modules:
+        for node in ast.walk(tree) if "Agent" in text else ():
+            if isinstance(node, ast.alias) and node.asname:
+                same[node.name.rsplit(".", 1)[-1]].add(node.asname)
+            elif isinstance(node, ast.ClassDef):
+                for base in node.bases:
+                    same[last_name(base.value if isinstance(base, ast.Subscript) else base)].add(node.name)
+            elif isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+                for name in {_called(call) for call in ast.walk(node) if isinstance(call, ast.Call)}:
+                    called[name].add(node.name)
+                for name in _gives_back(node):
+                    returned[name].add(node.name)
+    classes = _reached(_AGENTS, same)
+    return _reached({name for agent in classes for name in called[agent]}, same, returned) | (classes - _AGENTS)
+
+
+def _gives_back(function: ast.FunctionDef | ast.AsyncFunctionDef) -> set[str | None]:
+    """What a function calls for what it gives back: ``return f()``; ``x = f()``, then ``return x``."""
+
+    calls, names, held = set(), set(), defaultdict(set)
+    for node in ast.walk(function):
+        value = _awaited(node.value) if isinstance(node, ast.Return | ast.Assign | ast.AnnAssign) else None
+        if isinstance(value, ast.Name) and isinstance(node, ast.Return):
+            names.add(value.id)
+        elif isinstance(value, ast.Call) and isinstance(node, ast.Return):
+            calls.add(_called(value))
+        elif isinstance(value, ast.Call) and isinstance(target := _target(node), ast.Name):
+            held[target.id].add(_called(value))
+    return calls.union(*(held[name] for name in names))
+
+
+def _reached(start: Iterable[str], *edges: dict[str | None, set[str]]) -> frozenset[str]:
+    found, pending = set(start), list(start)
+    while pending:
+        name = pending.pop()
+        more = {item for edge in edges for item in edge.get(name, ())} - found
+        found |= more
+        pending += more
+    return frozenset(found)
+
+
 def _may_change(node: ast.AST, *, builds: bool) -> bool:
     """Whether ``node`` is worth reading; ``builds``: the module may build an agent."""
 
     if isinstance(node, ast.Attribute):
         return node.attr in CAPABILITY_FIELDS or node.attr == "__dict__"
     if isinstance(node, ast.Call):
-        return _called(node) in _REACHING_CALLS
-    return builds and isinstance(node, ast.Assign | ast.AnnAssign) and _made_from_itself(node)
+        return _called(node) in _REACHING_CALLS or bool(_given_lists(node))
+    if not isinstance(node, ast.Assign | ast.AnnAssign) or not isinstance(node.value, ast.Call):
+        return False
+    return (builds or bool(_given_lists(node.value))) and _made_from_itself(node)
+
+
+_Place = tuple[str | None, int | None]
 
 
 class _Module:
-    def __init__(self, tree: ast.Module) -> None:
+    def __init__(self, tree: ast.Module, builders: frozenset[str]) -> None:
         self.tree = tree
+        self.builders = builders
         self.scopes = ScopeIndex(tree)
         self.parents = self.scopes.parents
         self.bindings = _module_bindings(tree)[0]
@@ -127,6 +198,8 @@ class _Module:
         names = _SdkNames(tree)
         self.values = _AgentValues(tree, self.scopes, self.bindings, names, _agent_subclasses(tree, names))
         self.found: list[ListChange] = []
+        #: The calls that replace an agent: a copy one makes is of that agent.
+        self.replacing: set[ast.expr] = set()
         self._names: dict[int, tuple[dict[str, list[ast.Name]], set[str]]] = {}
         self._handles: dict[tuple[int, str], str | None] = {}
 
@@ -148,20 +221,30 @@ class _Module:
         return frozenset(name for node in ast.walk(self.tree) if isinstance(node, ast.Nonlocal) for name in node.names)
 
     @cached_property
-    def agents(self) -> dict[tuple[str, int | None], list[tuple[ast.stmt, frozenset[str]]]]:
-        """What holds each agent the module builds or copies, and what that agent may be called."""
+    def agents(self) -> tuple[dict[_Place, list[tuple[ast.stmt, frozenset[str]]]], set[_Place]]:
+        """What holds an agent.
 
-        held: dict[tuple[str, int | None], list[tuple[ast.stmt, frozenset[str]]]] = {}
+        Each agent the module builds or copies, and what that agent may be
+        called; and where a call builds one, or may, whatever it is called.
+        """
+
+        named: dict[_Place, list[tuple[ast.stmt, frozenset[str]]]] = {}
+        built: set[_Place] = set()
         for node in ast.walk(self.tree):
             target = _target(node) if isinstance(node, ast.Assign | ast.AnnAssign) else None
             if target is None:
                 continue
+            value = _awaited(node.value)
             # ``self.agent = src``: the agent that ``src`` is.
-            call, name = (self._value(node.value), node.value) if isinstance(node.value, ast.Name) else (node.value, target)
-            names = self._agent_names(call, name) if isinstance(call, ast.Call) else None
+            call, name = (self._value(value), value) if isinstance(value, ast.Name) else (value, target)
+            if not isinstance(call, ast.Call):
+                continue
+            names = self._agent_names(call, name)
             if names:
-                held.setdefault(self._place(target), []).append((node, names))
-        return held
+                named.setdefault(self._place(target), []).append((node, names))
+            if self._may_build(call):
+                built.add(self._place(target))
+        return named, built
 
     # -- what changes a list ------------------------------------------------
 
@@ -183,7 +266,10 @@ class _Module:
         """A call that reaches an attribute by its name, or an object's namespace."""
 
         func, args, name = call.func, call.args, _called(call)
-        if name == "attrgetter":
+        copied = _given_lists(call)
+        if copied and call not in self.replacing:
+            self._add(COPIED, call, _copied(call), copied)
+        elif name == "attrgetter":
             self._getter(call)
         elif isinstance(func, ast.Name):
             if name == "vars" and args:
@@ -206,11 +292,15 @@ class _Module:
         """``x = x.clone(tools=[...])``: the agent ``x`` was built as is held no more."""
 
         target = _target(node)
-        assert target is not None
-        others = (names for statement, names in self.agents.get(self._place(target), []) if statement is not node)
-        names = next(others, None)
-        if names is not None:
-            self.found.append(ListChange(REPLACED, node.lineno, CAPABILITY_FIELDS, names))
+        assert target is not None and isinstance(node.value, ast.Call)
+        (named, built), place = self.agents, self._place(target)
+        names = next((names for statement, names in named.get(place, []) if statement is not node), frozenset())
+        # Whatever ``x`` was: ``x = Agent(name=x.name)``, ``x = x.clone(tools=[...])``.
+        agent = place in built or self._may_build(node.value) or bool(_given_lists(node.value))
+        if names or agent:
+            self.found.append(ListChange(REPLACED, node.lineno, CAPABILITY_FIELDS, names, own_list=agent))
+        if agent:
+            self.replacing.add(node.value)
 
     # -- how it is reached --------------------------------------------------
 
@@ -336,7 +426,7 @@ class _Module:
         parent = self.parents.get(target)
         if isinstance(parent, ast.AugAssign):
             return KEPT if isinstance(parent.op, ast.Add) else CHANGED
-        return KEPT if isinstance(parent, ast.Assign) and _keeps_members(parent.value, ast.unparse(target)) else CHANGED
+        return KEPT if isinstance(parent, ast.Assign) and _keeps_members(parent.value, _spelled(target)) else CHANGED
 
     def _scope(self, node: ast.AST) -> ast.AST:
         """The function ``node`` is in, or the module when it is in none, or in a class's body."""
@@ -404,12 +494,18 @@ class _Module:
         imported = self._import_of(call)
         return (imported[1] if imported else _called(call)) in _AGENTS
 
+    def _may_build(self, call: ast.Call) -> bool:
+        """Whether a call builds an agent, or is of something that may."""
+
+        imported = self._import_of(call)
+        return self._builds_agent(call) or (imported[1] if imported else _called(call)) in self.builders
+
     def _agent_names(self, call: ast.Call, held_by: ast.Name | ast.Attribute) -> frozenset[str]:
         """What a reader may call the agent ``call`` makes; empty when it neither builds nor copies one."""
 
         if self._builds_agent(call):
             given = [*_named(call), *call.args[:1]]
-        elif _copies(call):
+        elif _copied(call) is not None:
             given = _named(call)
         else:
             return frozenset()
@@ -418,7 +514,7 @@ class _Module:
             *([held_by.id] if isinstance(held_by, ast.Name) else []),
         })
 
-    def _place(self, target: ast.Name | ast.Attribute) -> tuple[str, int | None]:
+    def _place(self, target: ast.Name | ast.Attribute) -> _Place:
         """What holds a value: a name, in the scope that binds it; an attribute, in the class it is spelled in."""
 
         if isinstance(target, ast.Name):
@@ -427,7 +523,7 @@ class _Module:
         current = self.parents.get(target)
         while current is not None and not isinstance(current, ast.ClassDef):
             current = self.parents.get(current)
-        return ast.unparse(target), id(current) if current is not None else None
+        return _spelled(target), id(current) if current is not None else None
 
     def _own_instance(self, name: ast.Name) -> bool:
         """Whether ``name`` is the first parameter of a method: the instance, or the class, it is defined on."""
@@ -453,7 +549,8 @@ class _Module:
 
 
 def _called(call: ast.Call) -> str | None:
-    func = call.func
+    # ``Agent[Context](...)`` is a call of ``Agent``.
+    func = call.func.value if isinstance(call.func, ast.Subscript) else call.func
     return func.id if isinstance(func, ast.Name) else func.attr if isinstance(func, ast.Attribute) else None
 
 
@@ -470,40 +567,72 @@ def _made_from_itself(node: ast.Assign | ast.AnnAssign) -> bool:
     target = _target(node)
     if target is None or not isinstance(node.value, ast.Call) or _keeps_lists(node.value):
         return False
-    spelled = ast.unparse(target)
-    return any(
-        isinstance(item, type(target)) and isinstance(item.ctx, ast.Load) and ast.unparse(item) == spelled
+    spelled = _spelled(target)
+    return spelled is not None and any(
+        isinstance(item, type(target)) and isinstance(item.ctx, ast.Load) and _spelled(item) == spelled
         for item in ast.walk(node.value)
     )
+
+
+def _spelled(node: ast.expr) -> str | None:
+    """``x``, ``self.x``, ``x.y.z``; None for any other expression. A loop: an expression may be too deep to unparse."""
+
+    parts = []
+    while isinstance(node, ast.Attribute):
+        parts.append(node.attr)
+        node = node.value
+    return ".".join([node.id, *reversed(parts)]) if isinstance(node, ast.Name) else None
 
 
 def _named(call: ast.Call) -> list[ast.expr]:
     return [item.value for item in call.keywords if item.arg == "name"]
 
 
-def _copies(call: ast.Call) -> bool:
-    """``x.clone(name="y")``, ``dataclasses.replace(x, name="y")``."""
+def _copied(call: ast.Call) -> ast.expr | None:
+    """What a call copies: the ``x`` of ``x.clone(name="y")``, ``dataclasses.replace(x, name="y")``."""
 
-    method = isinstance(call.func, ast.Attribute) and call.func.attr in _COPY_METHODS
-    return method or (dotted_name(call.func) in _COPY_FUNCTIONS and bool(call.args))
+    if _spelled(call.func) in _COPY_FUNCTIONS:
+        return call.args[0] if call.args else None
+    return call.func.value if isinstance(call.func, ast.Attribute) and call.func.attr in _COPY_METHODS else None
+
+
+def _given_lists(call: ast.Call) -> frozenset[str]:
+    """The lists a copy may be given of its own: ``x.clone(tools=[...])``, ``x.model_copy(update={"tools": [...]})``."""
+
+    if _copied(call) is None:
+        return frozenset()
+    given = {item.arg for item in call.keywords if item.arg != "update"}
+    for update in [item.value for item in call.keywords if item.arg == "update"] + call.args:
+        if isinstance(update, ast.Dict):
+            given |= {key.value if isinstance(key, ast.Constant) else None for key in update.keys}
+        elif update not in call.args:
+            given.add(None)
+    return CAPABILITY_FIELDS if None in given else CAPABILITY_FIELDS & given
 
 
 def _keeps_lists(call: ast.Call) -> bool:
     """A copy given no list of its own."""
 
-    return _copies(call) and all(
-        item.arg is not None and item.arg != "update" and item.arg not in CAPABILITY_FIELDS for item in call.keywords
-    )
+    return _copied(call) is not None and not _given_lists(call)
 
 
-def _keeps_members(value: ast.expr, spelled: str) -> bool:
+def _awaited(node: ast.expr | None) -> ast.expr | None:
+    return node.value if isinstance(node, ast.Await) else node
+
+
+def _keeps_members(value: ast.expr, spelled: str | None) -> bool:
     """``[*x.tools, t]``, ``x.tools + [t]``: every member of the list ``spelled``, and more."""
 
-    if isinstance(value, ast.List):
-        return any(isinstance(item, ast.Starred) and ast.unparse(item.value) == spelled for item in value.elts)
-    if isinstance(value, ast.BinOp) and isinstance(value.op, ast.Add):
-        return _keeps_members(value.left, spelled) or _keeps_members(value.right, spelled)
-    return ast.unparse(value) == spelled
+    parts = [value]
+    while parts:
+        part = parts.pop()
+        if isinstance(part, ast.BinOp) and isinstance(part.op, ast.Add):
+            parts += [part.left, part.right]
+            continue
+        held = [item.value for item in part.elts if isinstance(item, ast.Starred)] if isinstance(part, ast.List) else [part]
+        if spelled is not None and any(_spelled(item) == spelled for item in held):
+            return True
+    return False
 
 
 def _own_list(call: ast.Call, capabilities: frozenset[str]) -> bool:
@@ -515,4 +644,4 @@ def _own_list(call: ast.Call, capabilities: frozenset[str]) -> bool:
     )
 
 
-__all__ = ["CHANGED", "HANDED_ON", "KEPT", "REPLACED", "ListChange", "list_changes"]
+__all__ = ["CHANGED", "COPIED", "HANDED_ON", "KEPT", "REPLACED", "ListChange", "agent_builders", "list_changes"]

@@ -30,7 +30,7 @@ from agents_shipgate.cli.application_summary import (
     summary_lines,
 )
 from agents_shipgate.cli.discovery import detect_workspace
-from agents_shipgate.cli.discovery.artifacts import _candidate_files, _skip_part
+from agents_shipgate.cli.discovery.artifacts import FIXTURE_DIRS, _candidate_files, _skip_part
 from agents_shipgate.cli.discovery.signals import _is_test_path
 from agents_shipgate.cli.scan.source_loading import _build_canonical_tools
 from agents_shipgate.cli.verify.git import (
@@ -66,9 +66,11 @@ from agents_shipgate.inputs.agent_construction_identity import (
 )
 from agents_shipgate.inputs.agent_list_changes import (
     CHANGED,
+    COPIED,
     HANDED_ON,
     REPLACED,
     ListChange,
+    agent_builders,
     list_changes,
 )
 from agents_shipgate.inputs.google_adk import adk_agent_subclasses, load_google_adk_artifacts
@@ -254,8 +256,11 @@ class Observations:
         for path, changes in self.changes.items():
             for change in changes:
                 tied = path in here and key[1] in change.names and change.kind in {CHANGED, REPLACED}
-                another = change.kind == REPLACED or (
-                    change.own_list and key[1] not in change.names and any((path, name) in self.agents for name in change.names)
+                known = key[1] not in change.names and any((path, name) in self.agents for name in change.names)
+                another = (
+                    known or path not in own if change.kind == COPIED
+                    else known if change.own_list
+                    else change.kind == REPLACED
                 )
                 if change.capabilities & _lists_of(binding) and (tied or (broadly and not another)):
                     found.append((not tied, change.kind, path, change.line, _change_reason(path, change, tied=tied)))
@@ -768,14 +773,14 @@ def _unread(found: _Discovered) -> list[str]:
 
     root, result = found.root, found.result
     assert root is not None
-    python = {file.relative_to(root).as_posix() for file in found.python_files} | found.linked
+    python = {file.relative_to(root).as_posix() for file in found.python_files} | found.linked | result.submodules.keys()
     for directory, names, files in os.walk(root):
         within = Path(directory)
         names[:] = [name for name in names if not (name.startswith(".") or name in _INSTALLED or (within / name / "pyvenv.cfg").exists())]
         python.update((within / name).relative_to(root).as_posix() for name in files if name.endswith(".py"))
     read = {root / path for path in result.changes}
-    unread = {path for path in python if not _is_test_path(path) and _resolved(root / path) not in read}
-    return sorted(unread | result.submodules.keys())
+    tests = {path for path in python if _is_test_path(path) or not FIXTURE_DIRS.isdisjoint(PurePosixPath(path).parts)}
+    return sorted(path for path in python - tests if _resolved(root / path) not in read)
 
 
 def _census(
@@ -833,10 +838,7 @@ def _census(
             found = adk_agent_subclasses(tree)
             if found:
                 adk_subclasses[relative] = found
-    result.changes = {
-        path: [change for change in list_changes(tree, text) if not _plain_scope_class(change.built_from, censuses)]
-        for path, (tree, text) in parsed.items()
-    }
+    result.changes = _changes(parsed, censuses)
     sdk_sources = {path for kind, path in entries if kind == "openai_agents_sdk"}
     for path, census in sorted(censuses.items()):
         if path in sdk_sources:
@@ -875,6 +877,20 @@ def _census(
                         f"{defining}:{line}; agents built from it are not read.",
                         source=path,
                     )
+
+
+def _changes(parsed: dict[str, tuple[ast.Module, str]], censuses: dict[str, Any]) -> dict[str, list[ListChange]]:
+    """What each module may change of an agent's lists; none of one nested too deep to read, which ``_unread`` names."""
+
+    found: dict[str, list[ListChange]] = {}
+    builders = agent_builders(parsed.values())
+    for path, (tree, text) in parsed.items():
+        try:
+            changes = list_changes(tree, text, builders)
+        except RecursionError:
+            continue
+        found[path] = [change for change in changes if not _plain_scope_class(change.built_from, censuses)]
+    return found
 
 
 def _subclass_users(name: str, defining: str, censuses: dict[str, Any]) -> list[str]:
@@ -1701,6 +1717,8 @@ def _change_reason(path: str, change: ListChange, *, tied: bool) -> str:
         return f"Its {lists} are changed after construction at {path}:{change.line}, which the comparison does not follow."
     if change.kind == HANDED_ON:
         return f"An object's {lists} are handed on at {path}:{change.line}, where they may be changed; it may be this agent."
+    if change.kind == COPIED:
+        return f"A copy of an object is given its own {lists} at {path}:{change.line}; it may be of this agent."
     return f"An object's {lists} are changed at {path}:{change.line}; it may be this agent."
 
 
