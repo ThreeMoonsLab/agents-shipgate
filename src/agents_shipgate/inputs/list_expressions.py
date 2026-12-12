@@ -1707,34 +1707,34 @@ class ListExpressions:
                     self._constructor_owner_results.clear()
                     self._constructor_container_results.clear()
                     generation = current_generation
-                for module, expression, field, is_handle in pending:
-                    checked.add((id(expression), field))
+                for module, expression, owner_kind, is_handle in pending:
+                    checked.add((id(expression), owner_kind))
                     view = self._foreign(module)
                     refused_models: list[str] = []
                     if is_handle:
-                        changed = self._agent_result_changed(view, expression, field, strict_container=True)
-                    elif field == "member_sink":
+                        changed = self._agent_result_changed(view, expression, owner_kind, strict_container=True)
+                    elif owner_kind == "member_sink":
                         changed = not (
                             self._uncalled_member_sink(view, expression, refused_models=refused_models)
                             or self._member_receiver_owned(view, expression)
                         )
-                    elif field == "decorator_handle":
+                    elif owner_kind == "decorator_handle":
                         changed = self._retained_callable_changes(expression, {
                             (id(module), id(expression)): Resolution(reference=expression.name, module=module, definition=expression),
                         }, factory_return=False) is not None
-                    elif field.startswith("dictionary_sink:"):
-                        changed = not self._dictionary_function_sink_owned(view, expression, field.removeprefix("dictionary_sink:"))
-                    elif field == "unused_namespace_sink":
+                    elif owner_kind.startswith("dictionary_sink:"):
+                        changed = not self._dictionary_function_sink_owned(view, expression, owner_kind.removeprefix("dictionary_sink:"))
+                    elif owner_kind == "unused_namespace_sink":
                         changed = not self._unused_namespace_sink_owned(view, expression)
-                    elif field.startswith("dictionary_class_sink:"):
-                        family = field.removeprefix("dictionary_class_sink:")
+                    elif owner_kind.startswith("dictionary_class_sink:"):
+                        family = owner_kind.removeprefix("dictionary_class_sink:")
                         _, _, _, canonical = self._resolver._constructor_dictionary_class_sinks[(family, id(expression))]
                         changed = not self._dictionary_class_sink_owned(view, expression, family, canonical)
                     else:
                         changed = self._factory_result_changed(view, expression)
                     if changed:
                         self._constructor_namespace_result = (cache_key, True)
-                        owner_phase = f"constructor namespace owner {field} in {module.ref}:{expression.lineno} refused"
+                        owner_phase = f"constructor namespace owner {owner_kind} in {module.ref}:{expression.lineno} refused"
                         self._constructor_namespace_refusal = (
                             self._constructor_namespace_result[0],
                             _source_slot_context((*refused_models, owner_phase)),

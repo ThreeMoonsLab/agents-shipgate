@@ -1,6 +1,6 @@
 {
   "comment": "Functions over the C901 and PLR0915 limits in pyproject.toml, keyed by path, qualified name and rule, with the value ruff measured. Written by `python scripts/check_lint_baseline.py --update`, never by hand; see the script's docstring (#495).",
-  "ruff_version": "0.17.4",
+  "ruff_version": "0.17.7",
   "max_complexity": 10,
   "max_statements": 50,
   "entries": [
