@@ -4,6 +4,6 @@
 # pypi-attestations signs the PEP 740 publish attestation that `publish`
 # uploads with the wheel (#573). 0.0.31 is the newest release that accepts
 # sigstore 4.5; 0.0.32 requires sigstore>=4.6, so moving it moves sigstore too.
-pypi-attestations==0.0.31
-sigstore==4.5.1
+pypi-attestations==0.0.32
+sigstore==4.6.0
 uv==0.13.6
