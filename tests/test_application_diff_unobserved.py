@@ -67,13 +67,19 @@ def test_every_agent_construction_is_observed(repo, body, agent):
     base = commit(repo, {"agent.py": _agents(body.replace("TOOLS", "[quote]"))})
     head = commit(repo, {"agent.py": _agents(body.replace("TOOLS", "[quote, send_image]"))})
     result = run(repo, base, head)
-    if agent == "Held":
-        # #1147 part 2: the caller census stops at `Holder.__init__`, but
-        # nothing in the repository rebinds a framework name, so the row is
-        # stated like the others.
-        assert any(item["name"] == agent for item in result["head"]["agents"])
-    assert result["comparison_status"] == "compared"
     assert _pairs(result) == [(agent, "send_image", "added")]
+    if agent == "Held":
+        # #1147 part 2: the caller census stops at `Holder.__init__`, and
+        # nothing in the repository rebinds a framework name, so the row is
+        # stated; but the agent is kept on whatever `Holder` instance there
+        # is, which the search does not follow (#1250 review), so it carries
+        # that caveat.
+        assert any(item["name"] == agent for item in result["head"]["agents"])
+        [row] = result["rows"]
+        assert row["caveats"] and all("agent.py:11 takes it where the search does not follow" in c["reason"] for c in row["caveats"])
+        assert result["comparison_status"] == "partial"
+        return
+    assert result["comparison_status"] == "compared"
 
 
 @pytest.mark.parametrize(

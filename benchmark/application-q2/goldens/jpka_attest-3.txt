@@ -26,5 +26,5 @@ ADDED  attest_orchestrator → remember_firm_finding
     reach limit: agents/attest_orchestrator/memory_bank.py:493 calls bank.generate_memories, which is not read
   The source now binds this callable to this agent.
   Review: Should attest_orchestrator have this added binding to remember_firm_finding? Review the before/after signature and implementation locations.
-Assumed: Framework names are assumed not to be rebound, and agents' tools, handoffs and sub-agents not to be changed, by code outside the repository or by names built at run time (reflection, exec, computed imports). Every Python file of the repository was searched for both on each side, and a whole-program doubt is raised only where that search found one.
+Assumed: Framework names are assumed not to be rebound, and agents' tools, handoffs and sub-agents not to be changed, by code outside the repository or by names built at run time (reflection, exec, computed imports). Every Python file of the repository but test code was searched for both on each side, and a whole-program doubt is raised only where that search found one.
 This comparison is advisory evidence and supplies no release verdict or merge permission.

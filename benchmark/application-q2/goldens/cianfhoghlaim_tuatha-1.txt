@@ -29,5 +29,5 @@ Scope old/scattered_agents_tuasha: partial
 Scope tuatha: partial
 Detail: 40 rows are not printed here. `--json` carries every row, gap and reach limit, and the findings above name the rows they summarize.
 Test files not read as the application (7): tuatha/education/tests/test_agent.py, tuatha/tests/conftest.py, tuatha/tests/test_curriculum_change_sensor.py, tuatha/tests/test_image_gen_router.py, tuatha/tests/test_langfuse_traces.py, and 2 more
-Assumed: Framework names are assumed not to be rebound, and agents' tools, handoffs and sub-agents not to be changed, by code outside the repository or by names built at run time (reflection, exec, computed imports). Every Python file of the repository was searched for both on each side, and a whole-program doubt is raised only where that search found one.
+Assumed: Framework names are assumed not to be rebound, and agents' tools, handoffs and sub-agents not to be changed, by code outside the repository or by names built at run time (reflection, exec, computed imports). Every Python file of the repository but test code was searched for both on each side, and a whole-program doubt is raised only where that search found one.
 This comparison is advisory evidence and supplies no release verdict or merge permission.

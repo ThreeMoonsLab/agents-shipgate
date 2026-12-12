@@ -478,11 +478,23 @@ def _index(texts):
     return build_index(files, lambda pending: {path: texts[path] for path, _, _ in pending}, is_test=lambda _: False)
 
 
-def test_an_agent_handed_to_a_name_the_module_never_binds_is_an_escape():
-    index = _index({"app.py": "from agents import Agent\nagent = Agent(name='a')\nconsume(agent)\nprint(agent)\n"})
-    assert [(item.kind, item.place, item.target) for item in index.writes_and_escapes()] == [
-        ("escape", "app.py:3", "agent")
-    ]
+@pytest.mark.parametrize(
+    ("code", "line"),
+    [
+        # #1250 review, mutation M11: a framework callee that is no consumer.
+        ("from agents import set_default\nset_default(agent)\n", 4),
+        ("consume(agent)\nprint(agent)\n", 3),
+        ("from agents import Runner\nRunner.run_sync(agent, 'x')\n", None),
+        ("from agents import Runner\nRunner.run_sync(starting_agent=agent, input='x')\n", None),
+        ("from agents import handoff\nboss = Agent(name='b', handoffs=[handoff(agent)])\n", None),
+        ("boss = Agent[int](name='b', handoffs=[agent])\n", None),
+    ],
+)
+def test_an_agent_handed_to_anything_but_a_consumer_is_not_followed(code, line):
+    from agents_shipgate.cli.application_uses import unfollowed_uses
+
+    index = _index({"app.py": "from agents import Agent\nagent = Agent(name='a')\n" + code})
+    assert [item.line for item in unfollowed_uses(index, "app.py", {"agent"}, 2)] == ([line] if line else [])
 
 
 @pytest.mark.parametrize(
@@ -771,14 +783,6 @@ def test_a_search_that_does_not_finish_keeps_every_doubt(repo):
     assert any("a_broken.py could not be parsed" in limit for limit in result["base"]["limits"])
 
 
-def test_a_framework_callee_that_is_no_consumer_is_an_escape():
-    # #1250 review, mutation M11.
-    index = _index({"app.py": "from agents import Agent, set_default\nagent = Agent(name='a')\nset_default(agent)\n"})
-    assert [(item.kind, item.place) for item in index.writes_and_escapes()] == [("escape", "app.py:3")]
-    consumer = _index({"app.py": "from agents import Agent, Runner\nagent = Agent(name='a')\nRunner.run_sync(agent, 'x')\n"})
-    assert consumer.writes_and_escapes() == []
-
-
 def test_a_framework_named_module_shadows_only_where_an_import_finds_it():
     # #1250 review, mutation M12: at the repository root, or anywhere once
     # sys.path is changed; a deep `vendor/agents/__init__.py` alone is not.
@@ -894,8 +898,10 @@ _LIST_EDITS = {
 def _edited(where: str, edit: str, tools: str = HEAD_TOOLS) -> dict[str, str]:
     if where == "agent-module":
         return {"app.py": _readme(tools, after=f"\nimport operator\n\n{edit}\n" if edit else "")}
-    named = "issue_refund, lookup_order, support_agent"
-    outside = f"import operator\n\nfrom svc.app import {named}\n\n{edit}\n" if edit else ""
+    named = "from svc.app import issue_refund, lookup_order, support_agent"
+    if edit and "svc.app" in edit:
+        named = "import svc.app"
+    outside = f"import operator\n\n{named}\n\n{edit}\n" if edit else ""
     return {"svc/__init__.py": "", "svc/app.py": _readme(tools), "main.py": outside}
 
 
@@ -919,7 +925,9 @@ def test_a_list_changed_after_construction_withholds_a_row_the_search_left_no_re
 
 @pytest.mark.parametrize("where", ["agent-module", "outside-the-scope"])
 def test_a_real_removal_is_stated_whatever_reads_the_list(repo, where):
-    reads = "print(len(support_agent.tools))\nNAMES = [tool.name for tool in support_agent.tools]"
+    # A module that imports the agent by name must hand it to the framework alone; one that reads it as the module's own need not.
+    agent = "support_agent" if where == "agent-module" else "svc.app.support_agent"
+    reads = f"print(len({agent}.tools))\nNAMES = [tool.name for tool in {agent}.tools]"
     base = commit(repo, _edited(where, reads))
     head = commit(repo, _edited(where, reads, BASE_TOOLS))
 
@@ -933,7 +941,7 @@ def test_a_real_removal_is_stated_whatever_reads_the_list(repo, where):
 @pytest.mark.parametrize(
     ("files", "caveat"),
     [
-        # Beside the agent, in a module that imports its module: it may be the agent's.
+        # In a module that imports the agent, through another name for it.
         (
             {"main.py": "from svc.app import issue_refund, support_agent\n\nfor one in [support_agent]:\n    list.remove(one.tools, issue_refund)\n"},
             "main.py:4 hands on one.tools",
@@ -945,13 +953,22 @@ def test_a_real_removal_is_stated_whatever_reads_the_list(repo, where):
             {"svc/__init__.py": "from svc.app import support_agent\n", "main.py": "from svc import support_agent\n\nregister(support_agent.tools)\n"},
             "main.py:3 hands on support_agent.tools",
         ),
-        # Anywhere else, `.tools` is another library's: an MCP session's, a configuration's.
-        ({"main.py": "from settings import load\n\nstart(load().tools)\n", "settings.py": "def load():\n    return 1\n"}, None),
-        ({"client.py": "async def tools(session):\n    found = await session.list_tools()\n    return found.tools\n"}, None),
+        # In a module no import connects to the agent's: what it is handed may be the agent's all the same.
+        ({"main.py": "from settings import load\n\nstart(load().tools)\n", "settings.py": "def load():\n    return 1\n"}, "main.py:3 hands on load().tools"),
+        ({"client.py": "async def tools(session):\n    found = await session.list_tools()\n    return found.tools\n"}, "client.py:3 hands on found.tools"),
+        # Certainly another object's, another list, or only read.
+        ({"main.py": "from models import Payload\n\npayload = Payload()\nstart(payload.tools)\n", "models.py": "class Payload:\n    tools = []\n"}, None),
+        ({"main.py": "class Registry:\n    def all(self):\n        return self.tools\n"}, None),
+        # (Another list's doubt is the agent's, so the answer is partial, but no doubt about this row.)
+        ({"main.py": "def route(request):\n    start(request.handoffs)\n"}, ""),
+        ({"main.py": "def names(request):\n    return [tool.name for tool in request.tools]\n"}, None),
     ],
-    ids=["beside-the-agent", "by-its-name", "re-exported", "a-configuration", "an-mcp-client"],
+    ids=[
+        "another-name", "by-its-name", "re-exported", "a-configuration", "an-mcp-client",
+        "a-class-the-repository-defines", "its-own-instance", "another-list", "only-read",
+    ],
 )
-def test_a_list_handed_on_that_names_no_agent_is_a_caveat_only_beside_the_agent(repo, files, caveat):
+def test_a_list_handed_on_anywhere_is_a_caveat_unless_it_is_certainly_not_this_agents(repo, files, caveat):
     base = commit(repo, {"svc/__init__.py": "", "svc/app.py": _readme(BASE_TOOLS), **files})
     head = commit(repo, {"svc/app.py": _readme()})
 
@@ -959,26 +976,60 @@ def test_a_list_handed_on_that_names_no_agent_is_a_caveat_only_beside_the_agent(
 
     [row] = result["rows"]
     assert (row["tool"], row["change"]) == ("issue_refund", "added")
-    assert [caveat in c["reason"] for c in row["caveats"]] == ([True, True] if caveat else [])
-    assert result["comparison_status"] == ("partial" if caveat else "compared")
+    assert any(caveat in c["reason"] for c in row["caveats"]) if caveat else row["caveats"] == []
+    assert result["comparison_status"] == ("compared" if caveat is None else "partial")
 
 
 @pytest.mark.parametrize(
-    ("code", "said", "handed_on", "target"),
+    ("code", "said", "target"),
     [
-        ("a.tools.clear()", "changes a.tools", False, "a"),
-        ("a.tools.append(t)", "changes a.tools", False, "a"),
-        ("drop(a.tools)", "hands on a.tools", True, "a"),
-        ("setattr(a, name, [])", "may change any list of a", True, "a"),
-        ("import operator\noperator.attrgetter('tools')(a)", "hands on an object.tools", True, None),
+        ("a.tools.clear()", "changes a.tools", "a"),
+        ("a.tools.append(t)", "changes a.tools", "a"),
+        ("a.tools.reverse()", "changes a.tools", "a"),
+        ("drop(a.tools)", "hands on a.tools", "a"),
+        ("setattr(a, name, [])", "may change any list of a", "a"),
+        ("import operator\noperator.attrgetter('tools')(a)", "hands on an object.tools", None),
+        ("match a:\n    case Agent(tools=held):\n        held.clear()", "hands on an object.tools", None),
+        ("payload = Request()\npayload.tools = []", "changes payload.tools", None),
+        ("class Proxy:\n    def __getattr__(self, name):\n        return getattr(a, name)\n\n\nproxy = Proxy()\nproxy.tools = []", "changes proxy.tools", None),
+        ("class Same:\n    def __new__(cls):\n        return a\n\n\nsame = Same()\nsame.tools = []", "changes same.tools", None),
+        ("class Plain:\n    pass\n\n\nplain = Plain()\nplain.tools = []", None, None),
+        ("@dataclass\nclass Plain:\n    pass\n\n\nplain = Plain()\nplain.tools = []", None, None),
+        # A metaclass, a decorator, or a base that stands in may put another object in its place.
+        ("class Meta(type):\n    def __call__(cls):\n        return a\n\n\nclass Same(metaclass=Meta):\n    pass\n\n\nsame = Same()\nsame.tools = []", "changes same.tools", None),
+        ("@wrap\nclass Same:\n    pass\n\n\nsame = Same()\nsame.tools = []", "changes same.tools", None),
+        ("class Base:\n    def __new__(cls):\n        return a\n\n\nclass Same(Base):\n    pass\n\n\nsame = Same()\nsame.tools = []", "changes same.tools", None),
+        # A copy given lists of its own is a copy, once, however it is spelled.
+        ("a.clone(tools=[])", "copies with new capabilities: a.clone(tools=[])", "a"),
+        ("import copy\ncopy.replace(a, tools=[])", "copies a with new capabilities", "a"),
         # A name given another object changes no list of the one it named.
-        ("from agents import Agent\nb = Agent(name='b', tools=[])\nb = harden(b)", None, None, None),
+        ("from agents import Agent\nb = Agent(name='b', tools=[])\nb = harden(b)", None, None),
     ],
 )
-def test_a_list_change_is_tied_to_what_its_module_imports(code, said, handed_on, target):
+def test_a_list_change_is_tied_to_what_its_module_imports(code, said, target):
     index = _index({"svc/app.py": "", "main.py": "from svc.app import a\n" + code + "\n"})
-    found = [(item.text, item.handed_on, item.target) for item in index.items if item.kind == "capability"]
-    assert found == ([(said, handed_on, target)] if said else [])
+    found = [(item.text, item.target) for item in index.items if item.kind == "capability"]
+    assert found == ([(said, target)] if said else [])
+    assert all(item.copy == item.text.startswith("copies") for item in index.items if item.kind == "capability")
+
+
+@pytest.mark.parametrize(
+    ("models", "said"),
+    [
+        ("class Payload:\n    pass\n", None),
+        # A class derived from one that stands in, in another module, by name.
+        ("from base import Base\n\n\nclass Payload(Base):\n    pass\n", "changes payload.tools"),
+        ("@register\nclass Payload:\n    pass\n", "changes payload.tools"),
+    ],
+)
+def test_an_instance_of_a_repository_class_is_another_object_only_if_the_class_cannot_stand_in(models, said):
+    index = _index({
+        "base.py": "class Base:\n    def __new__(cls, *args):\n        return args[0]\n",
+        "models.py": models,
+        "main.py": "from models import Payload\nfrom svc import a\npayload = Payload(a)\npayload.tools = []\n",
+    })
+    found = [item.text for item in index.items if item.kind == "capability"]
+    assert found == ([said] if said else [])
 
 
 def test_one_name_given_two_lists_is_tied_to_each():
@@ -1150,8 +1201,8 @@ def test_a_name_is_settled_only_where_every_binding_in_its_scope_is_the_agent():
     from agents_shipgate.cli.application_diff import _agent_names
 
     for location in ("app/agent.py", "app/agent.py:1"):
-        names, unread = _agent_names(Path("/nonexistent"), "app/agent.py", location, "adk_agent")
-        assert names == {"adk_agent"} and not unread.without({"x"}).holds("adk_agent"), location
+        names, unread, line = _agent_names(Path("/nonexistent"), "app/agent.py", location, "adk_agent")
+        assert names == {"adk_agent"} and not unread.without({"x"}).holds("adk_agent") and line is None, location
 
 
 _OTHER_AGENT_X = 'from agents import Agent\n\nx = Agent(name="b", instructions="x", tools=[])\n'

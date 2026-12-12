@@ -44,6 +44,8 @@ from agents_shipgate.cli.application_diff import (
     _comparison_status,
     _weigh_evidence,
     compare,
+    discover,
+    observe,
 )
 from agents_shipgate.cli.application_evidence import EvidenceIndex, build_index
 from agents_shipgate.cli.discovery.signals import _is_test_path
@@ -87,10 +89,10 @@ def directions(framework: str, code: str, others: dict[str, str]) -> dict[str, t
 #: it, and the search answers it.
 RUN = "\n\n\ndef main():\n    Runner.run_sync(src, 'hi')\n"
 #: One the search answers whole, by framework.
-RUNS = {"adk": "def helper(agent, q):\n    return Runner.run(agent, q)\n\n\ndef main():\n    helper(src, 'hi')", "sdk": RUN}
+RUNS = {"adk": "\nrunner = Runner(agent=src, app_name='a', session_service=None)\n", "sdk": RUN}
 #: The shapes of part 1's table whose caveats the search answers, by framework.
 ANSWERED = {
-    "adk": {"in src.tools", "sys.path", "run helper"},
+    "adk": {"in src.tools", "sys.path"},
     "sdk": {
         "in src.tools", "sys.path", "run", "run helper", "local handle", "a class's own list",
         "an attribute no list has", "a method",
@@ -162,21 +164,21 @@ def test_a_list_two_agents_hold(tmp_path):
 
 # -- what `main` states, and what the search answered ----------------------------
 
-#: A list handed on, in a file nothing ties to the agent: the search raises
-#: nothing for it, and only a row `main` withholds is withheld by it.
+#: A list handed on, in a file nothing ties to the agent: only a row `main`
+#: withholds is withheld by it.
 _LISTS = {"other.py": "def listed(thing):\n    return thing.tools\n"}
 
 
 @FRAMEWORKS
 def test_the_same_change_is_judged_by_who_states_the_row(tmp_path, framework):
-    """No row has a reason left: that `main` withholds the second, for its run, is what tells it apart."""
+    """The search answers every reader's reason: that `main` withholds the second, for its run, is what tells it apart."""
 
     run, said = RUNS[framework], {}
     for name, code, others in (("main states", "", _LISTS), ("only #1147 states", run, _LISTS), ("nothing handed on", run, {})):
         for direction, sides in directions(framework, code, others).items():
             found, status = asked(tmp_path / name / direction, *sides)
             row = found["src", "delete_record"]
-            said.setdefault(name, set()).add((row["change"] == direction, status, *(row["uncertainty"].get("base") or [])))
+            said.setdefault(name, set()).add((row["change"] == direction, status, *(row["uncertainty"].get("base") or [])[-1:]))
             assert row["caveats"] == []
     handed_on = "An object's tools are handed on at other.py:2, where they may be changed; it may be this agent."
     assert said == {
@@ -282,7 +284,239 @@ def test_a_reason_the_search_raised_is_no_doubt_about_what_main_states(doubt):
     sides = {"base": _side("a" * 64, doubt=doubt), "head": _side("b" * 64, doubt=doubt)}
     for side in sides.values():
         side.gap(_WRITTEN, source="app.py", agent="a", tool="t")
-        side.raised.add(_WRITTEN)
+        side.raised[_WRITTEN] = frozenset({"tools"})
     [row], _ = compare(sides["base"], sides["head"])
     assert row["change"] == "changed"
     assert any(caveat["reason"] == _WRITTEN for caveat in row["caveats"]) is doubt
+
+
+# -- outside the compared scope (#1250 review) -------------------------------------
+
+
+def outside(tmp_path, framework: str, others: dict[str, str], code: str | None = None, agent=lambda text: text) -> tuple[dict, str]:
+    """The row of `pkg/app.py`, whose scope is compared; `others` are the repository's other files, on both sides."""
+
+    sides = []
+    for side, body in (("base", "x"), ("head", 'x + "!"')):
+        text = agent(app(framework, RUNS[framework] if code is None else code, body=body))
+        for name, source in {"pkg/__init__.py": "", "pkg/app.py": text, **others}.items():
+            path = tmp_path / side / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(source, encoding="utf-8")
+        found = discover(tmp_path / side, "pkg", max_python_files=100)
+        sides.append((observe(found, max_python_files=100, census=True), tmp_path / side))
+    rows, status = weighed(*sides)
+    [row] = [row for (_, tool), row in rows.items() if tool == "delete_record"]
+    return row, status
+
+
+WITHHELD, CAVEAT, STATED_FREE = "withheld", "caveat", "stated"
+
+
+def _said(row: dict, status: str) -> str:
+    if row["change"] == "not_established" or row["caveats"]:
+        assert status == "partial"
+    return WITHHELD if row["change"] == "not_established" else CAVEAT if row["caveats"] else STATED_FREE
+
+
+_IMPORT = "from pkg.app import src\n"
+_DROP = "\n\ndef drop(held):\n    held.pop(0)\n\n\n"
+#: What a module outside the scope does with a list, and what becomes of the row.
+OUTSIDE = {
+    # The reviewer's blocker: a helper that is handed the agent hands its list on.
+    "helper": ({"main.py": _IMPORT + "from util import harden\n\nharden(src)\n", "util.py": "def harden(agent):\n    prune(agent.tools)\n" + _DROP + "prune = drop\n"}, CAVEAT),
+    "handle": ({"main.py": _IMPORT + "from util import harden\n\nharden(src)\n", "util.py": "def harden(agent):\n    held = agent.tools\n    prune(held)\n"}, CAVEAT),
+    "registry": ({"reg.py": _IMPORT + "AGENTS = {'s': src}\n", "main.py": "from reg import AGENTS\n" + _DROP + "for agent in AGENTS.values():\n    drop(agent.tools)\n"}, CAVEAT),
+    "renamed re-export": ({"bridge.py": "from pkg.app import src as helper\n", "main.py": "from bridge import helper\n" + _DROP + "drop(helper.tools)\n"}, CAVEAT),
+    "holder": ({"bridge.py": _IMPORT + "\n\nclass Service:\n    agent = src\n", "main.py": "from bridge import Service\n" + _DROP + "drop(Service.agent.tools)\n"}, CAVEAT),
+    "wrapped": ({"main.py": _IMPORT + "from svc import Wrap\n\nWrap(src).tools.clear()\n", "svc.py": "class Wrap:\n    def __new__(cls, agent):\n        return agent\n"}, CAVEAT),
+    "unconnected": ({"util.py": "def harden(agent):\n    agent.tools.clear()\n"}, CAVEAT),
+    "unconnected, handed on": ({"util.py": "def harden(agent):\n    prune(agent.tools)\n"}, CAVEAT),
+    # It names the agent.
+    "write": ({"main.py": _IMPORT + "src.tools.clear()\n"}, WITHHELD),
+    "handed on": ({"main.py": _IMPORT + _DROP + "drop(src.tools)\n"}, WITHHELD),
+    "through the module": ({"main.py": "import pkg.app\n" + _DROP + "drop(pkg.app.src.tools)\n"}, WITHHELD),
+    # It is another agent's, by name or by the agent it is handed to; another object's; a read.
+    "another module's": ({"util.py": "class Registry:\n    def add(self, tool):\n        self.tools.append(tool)\n"}, STATED_FREE),
+    "a class the repository defines": ({"models.py": "class Payload:\n    pass\n", "main.py": "from models import Payload\n\npayload = Payload()\npayload.tools = []\n"}, STATED_FREE),
+    "a read": ({"util.py": "def names(agent):\n    return [tool.name for tool in agent.tools]\n"}, STATED_FREE),
+    "nothing": ({"util.py": "x = 1\n"}, STATED_FREE),
+    # The agent itself, given to the module another way.
+    "replaced": ({"main.py": "import pkg.app\n\npkg.app.src = harden(pkg.app.src)\n"}, WITHHELD),
+    "replaced by a new one": ({"main.py": "import pkg.app as app\n\napp.src = make()\n"}, WITHHELD),
+    "replaced by name": ({"main.py": "from pkg import app\n\nsetattr(app, 'src', make())\n"}, WITHHELD),
+    "replaced in sys.modules": ({"main.py": "import sys\n\nsys.modules['pkg.app'].src = make()\n"}, WITHHELD),
+    "deleted": ({"main.py": "import pkg.app as app\n\ndel app.src\n"}, WITHHELD),
+    "replaced through the namespace": ({"main.py": "import pkg.app as app\n\nvars(app).update(src=make())\n"}, WITHHELD),
+    "replaced through __dict__": ({"main.py": "import pkg.app as app\n\napp.__dict__.update({'src': make()})\n"}, WITHHELD),
+    "another name replaced": ({"main.py": "import pkg.app as app\n\napp.other = make()\n"}, STATED_FREE),
+    "another module's name replaced": ({"lib/__init__.py": "", "lib/other.py": "src = 1\n", "main.py": "import lib.other as other\n\nother.src = make()\n"}, STATED_FREE),
+    # A module that imports it hands it to the framework alone, or does not.
+    "run by its importer": ({"main.py": "RUNNER\n" + _IMPORT + "RUNS"}, STATED_FREE),
+    "run by an importer another imports": ({"main.py": "RUNNER\n" + _IMPORT + "RUNS", "cli.py": "import main\n"}, CAVEAT),
+    "imported and stored": ({"main.py": _IMPORT + "AGENTS = [src]\n"}, CAVEAT),
+    "imported for others": ({"pkg/__init__.py": "from .app import src\n"}, CAVEAT),
+    "handed to a package": ({"main.py": _IMPORT + "from ext import Client\n\nclient = Client()\nclient.register(src)\n"}, CAVEAT),
+    "imported in a function": ({"main.py": "import ext\n\n\ndef go():\n    from pkg.app import src\n    ext.run(src)\n"}, CAVEAT),
+    "stored by setattr": ({"main.py": _IMPORT + "\n\nclass Holder:\n    pass\n\n\nsetattr(Holder, 'agent', src)\n"}, CAVEAT),
+    # Read as well as run: not the consumers' alone, as a reader that refused the import would ask.
+    "run and read": ({"main.py": "RUNNER\n" + _IMPORT + "RUNS" + "print(getattr(src, 'name', None))\n"}, CAVEAT),
+    # The module that holds it, or a package that does, used as a value.
+    "the module aliased": ({"main.py": "import ext\nimport pkg.app as app\n\nheld = app\next.run(held.src)\n"}, CAVEAT),
+    "the module asked by name": ({"main.py": "import ext\nimport pkg.app as app\n\next.run(getattr(app, 'src'))\n"}, CAVEAT),
+    "the module imported by name": ({"main.py": "import importlib\n\nimport ext\n\nheld = importlib.import_module('pkg.app')\next.run(held.src)\n"}, CAVEAT),
+    "the module looked up": ({"main.py": "import sys\n\nimport ext\n\next.run(sys.modules['pkg.app'].src)\n"}, CAVEAT),
+    "the module handed on": ({"main.py": "import ext\nfrom pkg import app\n\next.run(app)\n"}, CAVEAT),
+    "the package handed on": ({"main.py": "import ext\nimport pkg.app\n\next.run(pkg)\n"}, CAVEAT),
+    # A package's own `__getattr__` giving back its submodule (an import of it binds that anyway); any other function's `return` hands it on.
+    "a package's lazy submodule": ({"pkg/__init__.py": "def __getattr__(name):\n    if name == 'app':\n        from . import app\n        return app\n    raise AttributeError(name)\n"}, STATED_FREE),
+    "a package's submodule handed on": ({"pkg/__init__.py": "def load():\n    from . import app\n    return app\n"}, CAVEAT),
+    "the module's other names": ({"main.py": "import ext\nimport pkg.app\n\next.run(pkg.app.read_record, pkg.__name__)\n"}, STATED_FREE),
+    # A copy with lists of its own runs in its place: a caveat, as a copy, not a change of its list.
+    "copied": ({"main.py": _IMPORT + "from ext import serve\n\nserve(src.clone(tools=[]))\n"}, CAVEAT),
+    "copied by copy.replace": ({"main.py": "import copy\n\n" + _IMPORT + "from ext import serve\n\nserve(copy.replace(src, tools=[]))\n"}, CAVEAT),
+}
+RUNNER = {"adk": "from google.adk.runners import Runner", "sdk": "from agents import Runner"}
+IMPORTED_RUN = {"adk": "\nrunner = Runner(agent=src, app_name='a', session_service=None)\n", "sdk": "\nRunner.run_sync(src, 'hi')\n"}
+
+
+@FRAMEWORKS
+@pytest.mark.parametrize("shape", sorted(OUTSIDE))
+def test_a_change_outside_the_scope_is_nothing_only_when_it_is_certainly_not_this_agents(tmp_path, framework, shape):
+    others, said = OUTSIDE[shape]
+    others = {name: text.replace("RUNNER", RUNNER[framework]).replace("RUNS", IMPORTED_RUN[framework]) for name, text in others.items()}
+    assert _said(*outside(tmp_path, framework, others)) == said
+
+
+@FRAMEWORKS
+@pytest.mark.parametrize(
+    ("main", "said"),
+    [
+        ("from pkg.app import root_agent\nroot_agent.tools.clear()\n", WITHHELD),
+        ("import pkg.app\npkg.app.root_agent.tools.clear()\n", WITHHELD),
+        ("import pkg.app\npkg.app.root_agent = None\n", WITHHELD),
+        ("x = 1\n", STATED_FREE),
+    ],
+)
+def test_an_agent_is_known_by_the_variable_that_holds_it(tmp_path, framework, main, said):
+    # Google ADK names an agent by its `name=`; other modules, by its variable.
+    def agent(text):
+        return text.replace('src = Agent(name="src"', 'root_agent = Agent(name="weather"').replace("src", "root_agent")
+
+    assert _said(*outside(tmp_path, framework, {"main.py": main}, agent=agent)) == said
+
+
+@FRAMEWORKS
+@pytest.mark.parametrize(("bound", "said"), [("weather = 1", STATED_FREE), ("weather = root_agent", CAVEAT)])
+def test_a_name_only_spelled_like_the_agent_is_not_the_agent(tmp_path, framework, bound, said):
+    # `weather` is the agent's `name=`, and the module's `weather` holds it only when it is bound to it.
+    def agent(text):
+        text = text.replace('src = Agent(name="src"', 'root_agent = Agent(name="weather"').replace("src", "root_agent")
+        return text + f"\n{bound}\nimport ext\next.run(weather)\n"
+
+    assert _said(*outside(tmp_path, framework, {}, agent=agent)) == said
+
+
+@pytest.mark.parametrize(("name", "said"), [('"src"', STATED_FREE), ("NAME", CAVEAT)])
+def test_an_agent_whose_construction_is_not_placed_keeps_a_caveat(tmp_path, name, said):
+    # Google ADK's reader gives no line: the agent is placed by its literal `name=`, or its uses cannot be told apart.
+    def agent(text):
+        return text.replace('src = Agent(name="src"', f'NAME = "s" + "rc"\nsrc = Agent(name={name}')
+
+    row, status = outside(tmp_path, "adk", {"main.py": "x = 1\n"}, agent=agent)
+    assert _said(row, status) == said
+    assert any("does not place its construction" in caveat["reason"] for caveat in row["caveats"]) is (said == CAVEAT)
+
+
+#: What the agent's own module does with it beside a run, which the search answers.
+USES = {
+    "alias": ("import ext\nheld = src\next.run(held)", CAVEAT),
+    "in a dict": ("import ext\nconfig = {'agent': src}\next.run(config)", CAVEAT),
+    "in a list": ("AGENTS = [src]", CAVEAT),
+    "held by an object": ("class Service:\n    def __init__(self):\n        self.agent = src", CAVEAT),
+    "given back": ("def get():\n    return src", CAVEAT),
+    "conditional": ("import ext, os\next.run(src if os.getenv('X') else None)", CAVEAT),
+    "a package's object": ("import ext\nclient = ext.Client()\nclient.register(src)", CAVEAT),
+    "a package's attribute": ("from fastapi import FastAPI\nweb = FastAPI()\nweb.state.agent = src", CAVEAT),
+    "a helper that hands it to a package": ("import ext\n\n\ndef go(agent):\n    ext.run(agent)\n\n\ngo(src)", CAVEAT),
+    "a helper that keeps it": ("KEPT = []\n\n\ndef go(agent):\n    KEPT.append(agent)\n\n\ngo(src)", CAVEAT),
+    "a helper's helper": ("import ext\n\n\ndef go(agent):\n    then(agent)\n\n\ndef then(agent):\n    ext.run(agent)\n\n\ngo(src)", CAVEAT),
+    "a decorated helper": ("import ext\n\n\n@ext.wrap\ndef go(agent):\n    print(agent)\n\n\ngo(src)", CAVEAT),
+    "spread": ("import ext\nargs = (src,)\next.run(*args)", CAVEAT),
+    "walrus": ("import ext\next.run(held := src)", CAVEAT),
+    # The framework's own, a read, or a function that only does these.
+    "read": ("print(src)\nNAME = src.name\nok = isinstance(src, Agent)\nassert src", STATED_FREE),
+    "another agent's": ("boss = Agent(name='boss', tools=[], OTHER=[src])", STATED_FREE),
+    "a helper that reads it": ("def show(agent):\n    print(agent.name)\n\n\nshow(src)\nshow(agent=src)", STATED_FREE),
+    "two helpers that call each other": ("def a(agent, n):\n    b(agent, n)\n\n\ndef b(agent, n):\n    a(agent, n)\n\n\na(src, 1)", STATED_FREE),
+    "another value of its name": ("import ext\n\n\ndef go(src):\n    ext.run(src)", STATED_FREE),
+}
+
+
+@FRAMEWORKS
+@pytest.mark.parametrize("use", sorted(USES))
+def test_every_use_of_an_agent_is_looked_at_once_a_doubt_is_answered(tmp_path, framework, use):
+    """A reader names the first use it cannot follow: answering that one must not answer those behind it."""
+
+    code, said = USES[use]
+    code = code.replace("OTHER", "handoffs" if framework == "sdk" else "sub_agents")
+    for place, text in (("after", RUNS[framework] + "\n" + code), ("before", code + "\n" + RUNS[framework])):
+        assert _said(*outside(tmp_path / place, framework, {}, text)) == said
+
+
+@pytest.mark.parametrize(
+    ("source", "said"),
+    [
+        # A relative import names its file: the other package's agent, not this one.
+        ("from .app import src\nsrc.tools.append(1)\n", CAVEAT),
+        ("from . import app\napp.src.tools.append(1)\n", CAVEAT),
+        ("from . import app\napp.src = None\n", STATED_FREE),
+        # One that may be found in either stays this agent's.
+        ("from app import src\nsrc.tools.append(1)\n", WITHHELD),
+        ("from ..pkg.app import src\nsrc.tools.append(1)\n", WITHHELD),
+    ],
+)
+@FRAMEWORKS
+def test_a_relative_import_names_its_file(tmp_path, framework, source, said):
+    others = {"other/__init__.py": "", "other/app.py": app(framework), "other/main.py": source}
+    assert _said(*outside(tmp_path, framework, others)) == said
+
+
+@pytest.mark.parametrize("run", ["base", "head"])
+def test_a_doubt_answered_on_one_side_asks_about_both(tmp_path, run):
+    written = {"main.py": "from pkg.app import src\nsrc.tools.clear()\n"}
+    sides = []
+    for side, body in (("base", "x"), ("head", 'x + "!"')):
+        code = RUN if side == run else ""
+        for name, source in {"pkg/__init__.py": "", "pkg/app.py": app("sdk", code, body=body), **written}.items():
+            path = tmp_path / side / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(source, encoding="utf-8")
+        sides.append((observe(discover(tmp_path / side, "pkg", max_python_files=100), max_python_files=100, census=True), tmp_path / side))
+    rows, status = weighed(*sides)
+    [row] = rows.values()
+    assert (row["change"], status) == ("not_established", "partial")
+    assert sorted(row["uncertainty"]) == ["base", "head"]
+
+
+def test_code_nested_too_deeply_to_print_ends_no_comparison(tmp_path):
+    deep = "from agents import Agent\n\n\ndef go(self, base):\n    self.q = base" + ".f(1)" * 200 + "\n    self.q.tools = []\n"
+    assert _said(*outside(tmp_path, "sdk", {"main.py": deep})) == CAVEAT
+
+
+@pytest.mark.parametrize(
+    ("util", "said"),
+    [
+        ("def show(agent):\n    print(agent.name)\n", STATED_FREE),
+        ("import ext\n\n\ndef show(agent):\n    ext.run(agent)\n", CAVEAT),
+        ("import ext\n\n\ndef show(agent):\n    return agent\n", CAVEAT),
+        # Not the one function it is shown to be.
+        ("def show(agent):\n    print(agent)\n\n\nshow = wrap(show)\n", CAVEAT),
+        ("from ext import show\n", CAVEAT),
+        # A decorator may hand the agent anywhere.
+        ("import ext\n\n\n@ext.wrap\ndef show(agent):\n    print(agent.name)\n", CAVEAT),
+    ],
+)
+def test_a_helper_of_another_file_is_looked_into(tmp_path, util, said):
+    code = "from pkg.util import show\n\nshow(src)\n" + RUN
+    assert _said(*outside(tmp_path, "sdk", {"pkg/util.py": util}, code)) == said

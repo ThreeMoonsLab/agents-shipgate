@@ -50,6 +50,7 @@ from agents_shipgate.cli.application_summary import (
     effect_phrase,
     summary_lines,
 )
+from agents_shipgate.cli.application_uses import unfollowed_uses
 from agents_shipgate.cli.discovery import detect_workspace
 from agents_shipgate.cli.discovery.artifacts import FIXTURE_DIRS, _candidate_files, _skip_part
 from agents_shipgate.cli.discovery.signals import _is_test_path
@@ -93,6 +94,7 @@ from agents_shipgate.inputs.agent_list_changes import (
     ListChange,
     agent_builders,
     list_changes,
+    stand_in_classes,
 )
 from agents_shipgate.inputs.google_adk import adk_agent_subclasses, load_google_adk_artifacts
 from agents_shipgate.inputs.object_tools import object_display, reading_object_bindings
@@ -171,7 +173,8 @@ class Observations:
     #: row the readers leave no reason, which ``main`` states, from one whose
     #: every reason was answered, which only #1147 does.
     answered: list[dict[str, Any]] = field(default_factory=list)
-    raised: set[str] = field(default_factory=set)
+    #: With the lists of the agent each of those reasons is about.
+    raised: dict[str, frozenset[str]] = field(default_factory=dict)
 
     def gap(
         self,
@@ -1024,12 +1027,15 @@ def _changes(parsed: dict[str, tuple[ast.Module, str]], censuses: dict[str, Any]
 
     found: dict[str, list[ListChange]] = {}
     builders = agent_builders(parsed.values())
+    # A class of the scope that may stand in for another object, by name: one
+    # derived from it in another module does too (#1250 review).
+    stand_ins = stand_in_classes(node for tree, _ in parsed.values() for node in ast.walk(tree) if isinstance(node, ast.ClassDef))
     for path, (tree, text) in parsed.items():
         try:
-            changes = list_changes(tree, text, builders)
+            changes = list_changes(tree, text, builders, stand_ins)
         except RecursionError:
             continue
-        found[path] = [change for change in changes if not _plain_scope_class(change.built_from, censuses)]
+        found[path] = [change for change in changes if not _plain_scope_class(change.built_from, censuses, stand_ins)]
     return found
 
 
@@ -1057,11 +1063,16 @@ def _subclass_users(name: str, defining: str, censuses: dict[str, Any]) -> list[
     ]
 
 
-def _plain_scope_class(built: tuple[str, str] | None, censuses: dict[str, Any]) -> bool:
+def _plain_scope_class(
+    built: tuple[str, str] | None, censuses: dict[str, Any], stand_ins: frozenset[str] = frozenset()
+) -> bool:
     """Whether a receiver was built from a class the scope defines that is no agent.
 
     ``p = Payload(); p.tools = specs`` with ``Payload`` a model in
     ``app/schemas.py`` changes a request payload, not an agent (#876 review).
+    ``stand_ins``: the scope's classes, by name, whose call may give back
+    another object or whose instance may answer with one's attributes
+    (``stand_in_classes``).
     """
     if built is None:
         return False
@@ -1072,7 +1083,7 @@ def _plain_scope_class(built: tuple[str, str] | None, censuses: dict[str, Any]) 
         if PurePosixPath(path).stem == tail
         or (PurePosixPath(path).name == "__init__.py" and PurePosixPath(path).parent.name == tail)
     ]
-    return bool(defining) and all(
+    return bool(defining) and name not in stand_ins and all(
         name in census.classes and name not in census.subclasses for census in defining
     )
 
@@ -1834,6 +1845,12 @@ def _settle_row(
     the search answered them, is withheld by any change its program may make.
     """
 
+    lists = _lists_of(after or before or {})
+    uncertainty = {
+        side: kept
+        for side, reasons in uncertainty.items()
+        if (kept := [reason for reason in reasons if lists & (base if side == "base" else head).raised.get(reason, lists)])
+    }
     doubted = base.doubted_as_read(
         key, uncertainty.get("base", []), target_moves, absent=before is None or only_condition
     ) or head.doubted_as_read(key, uncertainty.get("head", []), absent=after is None or only_condition)
@@ -2281,8 +2298,8 @@ _DERIVED_INCOMPLETENESS = frozenset(
 _ASSUMPTION = (
     "Framework names are assumed not to be rebound, and agents' tools, handoffs and sub-agents "
     "not to be changed, by code outside the repository or by names built at run time "
-    "(reflection, exec, computed imports). Every Python file of the repository was searched "
-    "for both on each side, and a whole-program doubt is raised only where that search found one."
+    "(reflection, exec, computed imports). Every Python file of the repository but test code was "
+    "searched for both on each side, and a whole-program doubt is raised only where that search found one."
 )
 
 
@@ -2350,28 +2367,29 @@ def _evidence(workspace: Path, commit: str, cache: dict[str, EvidenceIndex]) -> 
     return cache[commit]
 
 
-def _agent_names(root: Path, source: str, location: str | None, name: str) -> tuple[set[str], _Settled]:
-    """The names an agent is known by in its module, and those of them surely bound to it.
+def _agent_names(root: Path, source: str, location: str | None, name: str) -> tuple[set[str], _Settled, int | None]:
+    """The names an agent is known by in its module, those of them surely bound to it, and the line that builds it.
 
     The first: its identity, what its construction is assigned to, and every
     module-scope alias of those; a write through one is about this agent. The
     second: those of them every module-scope binding of which is the
     construction or an alias of another such name; only a write through one
     of these is set aside as this agent's, not another's (#1250 review).
+    The line is the reader's; a reader that gives none (Google ADK's) names
+    the agent by the one construction in its file that is given that name.
     """
 
     names = {name}
-    path, _, line = (location or "").rpartition(":")
     file = root / source
-    if not line.isdecimal() or not file.is_file():
-        return names, _Settled()
     try:
         tree = parse_python(file.read_bytes(), filename=file)
     except (SyntaxError, ValueError, RecursionError, OSError):
-        return names, _Settled()
+        return names, _Settled(), None
+    _, _, spelled = (location or "").rpartition(":")
+    built = [int(spelled)] if spelled.isdecimal() else _built_as(tree, name)
     for node in ast.walk(tree):
         if isinstance(node, ast.Assign | ast.AnnAssign) and node.value is not None:
-            if node.value.lineno <= int(line) <= (node.value.end_lineno or node.value.lineno):
+            if any(node.value.lineno <= line <= (node.value.end_lineno or node.value.lineno) for line in built):
                 targets = node.targets if isinstance(node, ast.Assign) else [node.target]
                 names.update(target.id for target in targets if isinstance(target, ast.Name))
     # A module-scope alias names it too (`default_agent = support_agent`,
@@ -2385,7 +2403,19 @@ def _agent_names(root: Path, source: str, location: str | None, name: str) -> tu
             if value in names and target not in names:
                 names.add(target)
                 grown = True
-    return names, _settled_names(tree, names, int(line))
+    if len(built) != 1:
+        return names, _Settled(), None
+    return names, _settled_names(tree, names, built[0]), built[0]
+
+
+def _built_as(tree: ast.Module, name: str) -> list[int]:
+    """The line of every call that is given ``name`` as its ``name=``."""
+
+    return [
+        node.lineno for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+        and any(item.arg == "name" and isinstance(item.value, ast.Constant) and item.value.value == name for item in node.keywords)
+    ]
 
 
 def _module_aliases(tree: ast.Module) -> list[tuple[str, str]]:
@@ -2612,15 +2642,19 @@ def _in_module(item: Interference, module: str, *, definite: bool = False) -> bo
     """Whether a write or escape the search tied to a name is about ``module``'s name of it.
 
     Whole dotted components only: ``svc.myapp`` is not ``app`` (#1250 review).
-    A module the search could not name (a relative import) matches only when
-    ``definite`` is false, the fail-closed reading for this agent's own name.
+    A relative import names its file, by its path (``/svc/app``). A module the
+    search could not name matches only when ``definite`` is false, the
+    fail-closed reading for this agent's own name.
     """
 
     if item.module is None:
         return item.path == module
     if not item.module:
         return not definite
-    dotted = module.removesuffix(".py").removesuffix("/__init__").replace("/", ".")
+    stem = f"/{module}".removesuffix(".py").removesuffix("/__init__")
+    if item.module.startswith("/"):
+        return (stem or "/") == item.module
+    dotted = stem[1:].replace("/", ".")
     return (
         dotted == item.module or dotted.endswith("." + item.module) or item.module.endswith("." + dotted)
     )
@@ -2888,11 +2922,11 @@ def _raise_writes(
     the agent after construction; the write search answers it now. A write to
     this agent by name withholds its rows and names the line, as does one of
     its lists handed on to code that may change it (``drop(agent.tools)``); a
-    write the search cannot tie to an agent, a copy of it with other
-    capabilities, or a hand-off to code the repository does not hold is a
-    caveat naming the line. A list handed on that the search cannot tie to an
-    agent is a caveat only beside the agent: in its module, or in one that
-    imports it. A doubt stated for a whole file stood for every agent it builds.
+    write, or a list handed on, that the search cannot tie to an agent, a copy
+    of it with other capabilities, or a use of it the search does not follow
+    (``application_uses``) is a caveat naming the line. Only what is tied to a
+    different agent is nothing. A doubt stated for a whole file stood for every
+    agent it builds.
     """
 
     if not touched:
@@ -2918,30 +2952,27 @@ def _raise_writes(
     # (``other.x = app.support_agent``) is not settled there (#1250 review).
     elsewhere = evidence.external_bindings
     known = {
-        key: (path, names, settled.without(elsewhere.get(path, set()) | elsewhere.get("*", set())))
-        for key, (path, names, settled) in known.items()
+        key: (path, names, settled.without(elsewhere.get(path, set()) | elsewhere.get("*", set())), line)
+        for key, (path, names, settled, line) in known.items()
     }
     for source, agent in sorted(agents):
-        module, names, _ = known[(source, agent)]
+        module, names, _, line = known[(source, agent)]
         # Set aside only through a name surely bound to that other agent.
-        others = [(path, settled) for key, (path, _, settled) in known.items() if key != (source, agent)]
+        others = [(path, settled) for key, (path, _, settled, _) in known.items() if key != (source, agent)]
         withheld, caveats = _writes_about(evidence, names, module, others)
-        bindings = [key[2] for key in side.bindings if key[:2] == (source, agent)]
-        messages = []
-        if withheld:
-            messages.append(
-                f"Agent {agent!r}: its tools, handoffs, MCP servers or sub-agents are changed or handed on outside "
-                f"the construction the comparison read: {_places(withheld, scope)}; the list it holds may be "
-                "changed in place."
-            )
-        if caveats:
-            messages.append(
-                f"Other code may change what {agent!r} holds at run time: {_places(caveats, scope)}; "
-                f"{WRITE_ELSEWHERE_MARKER}."
-            )
+        caveats.extend(unfollowed_uses(evidence, module, names, line))
+        messages = {
+            f"Agent {agent!r}: its tools, handoffs, MCP servers or sub-agents are changed or handed on outside the "
+            f"construction the comparison read: {places}; the list it holds may be changed in place.": lists
+            for places, lists in _by_lists(withheld, scope)
+        } | {
+            f"Other code may change what {agent!r} holds at run time: {places}; {WRITE_ELSEWHERE_MARKER}.": lists
+            for places, lists in _by_lists(caveats, scope)
+        }
         side.raised.update(messages)
-        for message in messages:
-            for tool in [None, *bindings]:
+        bindings = [(key[2], _lists_of(value)) for key, value in side.bindings.items() if key[:2] == (source, agent)]
+        for message, lists in messages.items():
+            for tool in [None, *(tool for tool, held in bindings if held & lists)]:
                 side.gap(message, source=source, agent=agent, tool=tool, doubts=(DOUBT_CONSTRUCTION,))
 
 
@@ -2952,15 +2983,23 @@ def _writes_about(
 
     withheld: list[Interference] = []
     caveats: list[Interference] = []
-    for item in evidence.writes_and_escapes():
+    for item in evidence.about_agents():
         about = _reaches(item, names, module, others)
-        if about is False or (about is None and item.kind == "escape"):
+        # A change of a list is nothing only when it is tied to another agent;
+        # a name given another value, only something when it is this agent's.
+        if about is False or (about is None and item.kind == "binding"):
             continue
-        beside = item.path == module or module in evidence.imports.get(item.path, ())
-        if item.handed_on and not beside and item.target not in names:
-            continue
-        (withheld if about and item.kind == "capability" and not item.copy else caveats).append(item)
+        (caveats if about is None or item.copy else withheld).append(item)
     return withheld, caveats
+
+
+def _by_lists(items: list[Interference], scope: str) -> list[tuple[str, frozenset[str]]]:
+    """The places of ``items``, for each set of lists they may change."""
+
+    groups: dict[frozenset[str], list[Interference]] = {}
+    for item in items:
+        groups.setdefault(item.capabilities, []).append(item)
+    return [(_places(group, scope), lists) for lists, group in groups.items()]
 
 
 def _caveat_place(scope: str, place: str | None) -> str | None:

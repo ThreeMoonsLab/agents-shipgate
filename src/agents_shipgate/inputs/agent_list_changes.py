@@ -98,11 +98,15 @@ class ListChange:
     receiver: ast.expr | None = field(default=None, compare=False, repr=False)
 
 
-def list_changes(tree: ast.Module, text: str, builders: frozenset[str] | None = None) -> list[ListChange]:
+def list_changes(
+    tree: ast.Module, text: str, builders: frozenset[str] | None = None, stand_ins: frozenset[str] = frozenset()
+) -> list[ListChange]:
     """Every place a module may change an object's capability lists, in source order.
 
     ``builders``: what the program builds its agents through
-    (``agent_builders``); the module's own, unless given.
+    (``agent_builders``); the module's own, unless given. ``stand_ins``: the
+    program's classes that stand in for another object (``stand_in_classes``),
+    by name; the module's own are found here.
     """
 
     if builders is None:
@@ -111,12 +115,14 @@ def list_changes(tree: ast.Module, text: str, builders: frozenset[str] | None = 
     nodes = [node for node in ast.walk(tree) if _may_change(node, builds=builds)]
     if not nodes:
         return []
-    module = _Module(tree, builders)
+    module = _Module(tree, builders, stand_ins)
     for node in nodes:
         if isinstance(node, ast.Attribute):
             module.attribute(node)
         elif isinstance(node, ast.Call):
             module.call(node)
+        elif isinstance(node, ast.MatchClass):
+            module.pattern(node)
         elif isinstance(node, ast.Assign | ast.AnnAssign):
             module.replaced(node)
     return sorted(module.found, key=lambda change: (change.line, change.kind))
@@ -182,6 +188,8 @@ def _may_change(node: ast.AST, *, builds: bool) -> bool:
         return node.attr in CAPABILITY_FIELDS or node.attr == "__dict__"
     if isinstance(node, ast.Call):
         return _called(node) in _REACHING_CALLS or bool(_given_lists(node))
+    if isinstance(node, ast.MatchClass):
+        return not CAPABILITY_FIELDS.isdisjoint(node.kwd_attrs)
     if not isinstance(node, ast.Assign | ast.AnnAssign) or not isinstance(node.value, ast.Call):
         return False
     return (builds or bool(_given_lists(node.value))) and _made_from_itself(node)
@@ -191,9 +199,11 @@ _Place = tuple[str | None, int | None]
 
 
 class _Module:
-    def __init__(self, tree: ast.Module, builders: frozenset[str]) -> None:
+    def __init__(self, tree: ast.Module, builders: frozenset[str], stand_ins: frozenset[str] = frozenset()) -> None:
         self.tree = tree
         self.builders = builders
+        #: Classes of other modules that stand in, by name: one derived from them does too.
+        self.other_stand_ins = stand_ins
         self.scopes = ScopeIndex(tree)
         self.parents = self.scopes.parents
         self.bindings = _module_bindings(tree)[0]
@@ -216,6 +226,13 @@ class _Module:
                 if isinstance(item.statement, ast.ImportFrom) and isinstance(item.node, ast.alias):
                     found.setdefault(name, ((item.statement.module or "").rsplit(".", 1)[-1], item.node.name))
         return found
+
+    @cached_property
+    def stand_ins(self) -> frozenset[str]:
+        """The module's classes whose instance may be, or answer for, another object (``stands_in``)."""
+
+        classes = [node for node in ast.walk(self.tree) if isinstance(node, ast.ClassDef)]
+        return stand_in_classes(classes, self.other_stand_ins)
 
     @cached_property
     def rebound(self) -> frozenset[str]:
@@ -290,6 +307,11 @@ class _Module:
                 # ``x.__init__(tools=[...])``, and ``Base.__init__(self)``.
                 through = bool(args) and isinstance(args[0], ast.Name) and self._own_instance(args[0])
                 self._add(HANDED_ON, call, args[0] if through else func.value, CAPABILITY_FIELDS)
+
+    def pattern(self, node: ast.MatchClass) -> None:
+        """``case Agent(tools=held)``: the pattern names the list of whatever it matches."""
+
+        self._add(HANDED_ON, node, None, CAPABILITY_FIELDS & set(node.kwd_attrs))
 
     def replaced(self, node: ast.Assign | ast.AnnAssign) -> None:
         """``x = x.clone(tools=[...])``: the agent ``x`` was built as is held no more."""
@@ -460,7 +482,7 @@ class _Module:
 
     # -- whose it is ---------------------------------------------------------
 
-    def _add(self, kind: str, site: ast.expr, receiver: ast.expr | None, capabilities: frozenset[str]) -> None:
+    def _add(self, kind: str, site: ast.expr | ast.pattern, receiver: ast.expr | None, capabilities: frozenset[str]) -> None:
         if receiver is not None and self._another_object(receiver):
             return
         change = ListChange(kind, site.lineno, capabilities, receiver=receiver)
@@ -490,6 +512,8 @@ class _Module:
             value = self._value(receiver) if receiver.id not in self.rebound else None
             return value is not None and self._another_object(value)
         if not isinstance(receiver, ast.Call):
+            return False
+        if dotted_name(receiver.func) in self.stand_ins:
             return False
         return dotted_name(receiver.func) == "super" or self.values.is_agent(receiver, receiver) is False
 
@@ -549,6 +573,46 @@ class _Module:
 
         parent = self.parents.get(node)
         return isinstance(parent, ast.AnnAssign) and parent.target is node and parent.value is None
+
+
+#: Class decorators that give back the class they are handed.
+_PLAIN_DECORATORS = frozenset({
+    "dataclass", "dataclasses.dataclass", "total_ordering", "functools.total_ordering",
+    "final", "typing.final", "unique", "enum.unique", "runtime_checkable", "typing.runtime_checkable",
+})
+_STAND_IN_METHODS = frozenset({"__new__", "__getattr__", "__getattribute__"})
+
+
+def stands_in(node: ast.ClassDef) -> bool:
+    """Whether calling the class may give back another object, or an instance answer with one's attributes.
+
+    Its own ``__new__`` or a metaclass may give back anything (``Wrap(agent)``
+    the agent itself), ``__getattr__`` may answer with another object's
+    attributes, and a decorator may put anything in the class's place (#1250
+    review). A class derived from one that does is ``stand_in_classes``'s.
+    """
+
+    methods = {item.name for item in node.body if isinstance(item, ast.FunctionDef | ast.AsyncFunctionDef)}
+    return (
+        not methods.isdisjoint(_STAND_IN_METHODS)
+        or any(keyword.arg == "metaclass" for keyword in node.keywords)
+        or any(
+            dotted_name(decorator.func if isinstance(decorator, ast.Call) else decorator) not in _PLAIN_DECORATORS
+            for decorator in node.decorator_list
+        )
+    )
+
+
+def stand_in_classes(classes: Iterable[ast.ClassDef], also: Iterable[str] = ()) -> frozenset[str]:
+    """The names of ``classes`` that stand in, and of every class derived from one by name (or from ``also``)."""
+
+    direct, derived = set(also), defaultdict(set)
+    for node in classes:
+        if stands_in(node):
+            direct.add(node.name)
+        for base in node.bases:
+            derived[last_name(base.value if isinstance(base, ast.Subscript) else base)].add(node.name)
+    return _reached(direct, derived)
 
 
 def _called(call: ast.Call) -> str | None:
@@ -647,4 +711,7 @@ def _own_list(call: ast.Call, capabilities: frozenset[str]) -> bool:
     )
 
 
-__all__ = ["CHANGED", "COPIED", "HANDED_ON", "KEPT", "REPLACED", "ListChange", "agent_builders", "list_changes"]
+__all__ = [
+    "CHANGED", "COPIED", "HANDED_ON", "KEPT", "REPLACED", "ListChange", "agent_builders", "list_changes",
+    "stand_in_classes", "stands_in",
+]
