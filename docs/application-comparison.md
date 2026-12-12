@@ -379,7 +379,9 @@ stated, so a tool the other side adds or removes stays withheld:
     import, `importlib.import_module("app")`, `sys.modules["app"]`, an alias
     of one of these), the module may not be used as a value (`m = app`,
     `getattr(app, "support_agent")`, `register(app)`), and `app.support_agent`
-    is held to the same rule.
+    is held to the same rule. A package's own `__getattr__` giving back its
+    submodule is not such a use: importing the submodule binds that name
+    anyway, and whoever reads it reaches the package and is asked as such.
 
   Any other use (a store, a `return`, `setattr(holder, "agent", agent)`, a
   package's method such as `client.register(agent)`) is a caveat that names
