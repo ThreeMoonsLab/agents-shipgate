@@ -17,6 +17,20 @@ with optional `doubts`. `compared` can become `partial` when a handoff or
 sub-agent target name is bound more than once or an MCP endpoint cannot be
 named. No published schema document exists for either version yet (#1044).
 
+Unreleased, #1147: application comparison `0.5`, still unreleased, also gives
+every row `caveats`. A row the comparison read on both sides whose every
+reason is a whole-program doubt (constructor identity, caller census, import
+search) states `added`, `removed` or `changed` with those reasons as
+`caveats` (`side`, `reason`, `at`) instead of being `not_established`; any
+other reason, and any reason the comparison does not recognise, still
+withholds it. A row with no reason at all is withheld too, and names the line,
+when its own agent's list is written to after construction
+(`agent.tools = [...]`), which earlier versions state. A consumer that read a
+stated row as established checks `caveats`. A comparison with a caveat is
+`partial`. The summary gains
+`counts.with_caveats`, `caveats[]`, `findings[].caveats` and
+`findings[].tools[].caveats`, and lists the findings that state a change first.
+
 Unreleased, runtime contract v43: `exit_code_policy` lists exit code `5`,
 which `apply-patches` already returned when it refused a requested write, and
 every published copy of the exit-code table is now one table (#1045). No

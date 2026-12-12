@@ -5,6 +5,7 @@ import ast
 import pytest
 
 from agents_shipgate.inputs.python_imports import ImportResolver, _type_checking_only
+from tests.application_doubts import doubted
 from tests.constructor_engine_fixture import frozen_constructor_engine as frozen_constructor_engine
 from tests.test_imported_tool_bindings import _commit, _compare, _git
 
@@ -84,7 +85,7 @@ def test_an_executable_shadowed_guard_does_not_hide_an_outside_constructor_patch
     assert not result["base"]["coverage_gaps"]
     assert result["comparison_status"] == "partial"
     assert result["head"]["coverage_gaps"]
-    assert all(row["change"] == "not_established" for row in result["rows"])
+    assert all(doubted(row) for row in result["rows"])
 
 
 @pytest.mark.parametrize("family", ["sdk", "adk"])
@@ -167,7 +168,7 @@ def test_only_proved_false_bodies_leave_auxiliary_ownership_maps(tmp_path, famil
     else:
         assert result["comparison_status"] == "partial"
         assert result["head"]["coverage_gaps"]
-        assert all(row["change"] == "not_established" for row in result["rows"])
+        assert all(doubted(row) for row in result["rows"])
 
 
 @pytest.mark.parametrize("mutation", _MUTATIONS)

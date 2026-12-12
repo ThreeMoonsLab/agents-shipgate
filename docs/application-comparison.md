@@ -51,18 +51,19 @@ Not established: 2 rows share 2 causes.
 ```
 
 and for [MIS_TALENT#7](https://github.com/Tiendat2703/MIS_TALENT/pull/7), where
-a candidate addition still names the database read it would bring:
+the two changes read on both sides are stated with their caveat (#1147) and the
+addition names the database read it brings:
 
 ```text
-Finance_Agent_Preflight [partial]: ?+load_service_catalog, ?~load_and_validate (not read beyond app/Agent/financeAgent.py:139)
-  ?+load_service_catalog (candidate, not established): reaches database read SELECT (postgresql, psycopg2 cursor.execute) at app/database/repository.py:80 [host aws-0-ap-southeast-1.pooler.supabase.com, env SUPABASE_DB_HOST; credential env SUPABASE_DB_PASSWORD, env SUPABASE_PASSWORD → keyword password]
+Finance_Agent_Preflight [partial]: +load_service_catalog, ~load_and_validate (new reach: database read; not read beyond app/Agent/financeAgent.py:139; 1 caveat below)
+  +load_service_catalog: reaches database read SELECT (postgresql, psycopg2 cursor.execute) at app/database/repository.py:80 [host aws-0-ap-southeast-1.pooler.supabase.com, env SUPABASE_DB_HOST; credential env SUPABASE_DB_PASSWORD, env SUPABASE_PASSWORD → keyword password]; first unread: app/tools/FinanceAgent/tools.py:56 calls asyncio.to_thread, which is not read (and 9 more)
 ```
 
 The committed goldens in
 [`benchmark/application-q2/goldens/`](../benchmark/application-q2/goldens/)
 hold the whole text of six real answers, among them these two and the 234-row
 [O.R.I.O.N#126](https://github.com/VidulaWickramasinghe/O.R.I.O.N/pull/126),
-which reads in 35 lines.
+which reads in 33 lines.
 
 What a finding states, and from where:
 
@@ -185,11 +186,12 @@ print: `--json` always carries every row, with every reach limit.
 
 | Field | Meaning |
 | --- | --- |
-| `counts` | `total`, `added`, `removed`, `changed`, `not_established` over `rows`. |
-| `findings[]` | One per agent with a row, in row order: `agent`, `agent_source`, `status` (`compared` or `partial`), `rows` (indexes into `rows`), `counts`, `first_unresolved` (`kind` `binding`, `agent` or `reach`; `text`, `at`, `row`; `null` when nothing was left unread), `capabilities` (new reach), `changed_capabilities`, `unchanged_capabilities`, `tools[]`, `causes` (indexes into `summary.causes`), `questions[]` (`question`, `rows`), when the agent's graph has limits no row states, `agent_limits` and, when bindings of the agent read the same on both sides but are not established, `read_same` (`count`, `tools`, `doubts`, `sides`, `reasons`, `first`, `at`). |
-| `findings[].tools[]` | `row`, `tool`, `change`, `candidate_change`, `facts[]`, `unresolved` (`at`, `why`, `count`) and `effect`. A changed candidate has `specific_change: true` when its compared binding fields differ. A fact is `change` (what differs), `object`, or one of `reaches`, `reaches_new`, `reaches_dropped`, `reaches_same`, `reaches_changed`, each with `target`, `short`, `at` and, when present, `host`, `credentials` and `model_supplied` (for `reaches_changed`, what is new, and `dropped` what is gone). |
+| `counts` | `total`, `added`, `removed`, `changed`, `not_established` over `rows`, and `with_caveats`, the rows that state their change with caveats (see [Observed changes and their caveats](#observed-changes-and-their-caveats)). |
+| `findings[]` | One per agent with a row, those with a row that states its change first, each group in row order: `agent`, `agent_source`, `status` (`compared` or `partial`; `partial` also when a row carries a caveat), `rows` (indexes into `rows`), `counts`, `first_unresolved` (`kind` `binding`, `agent` or `reach`; `text`, `at`, `row`; `null` when nothing was left unread), `capabilities` (new reach), `changed_capabilities`, `unchanged_capabilities`, `tools[]`, `causes` (indexes into `summary.causes`), `caveats` (indexes into `summary.caveats`), `questions[]` (`question`, `rows`), when the agent's graph has limits no row states, `agent_limits` and, when bindings of the agent read the same on both sides but are not established, `read_same` (`count`, `tools`, `doubts`, `sides`, `reasons`, `first`, `at`). |
+| `findings[].tools[]` | `row`, `tool`, `change`, `candidate_change`, `facts[]`, `unresolved` (`at`, `why`, `count`), `effect` and `caveats` (indexes into `summary.caveats`). A changed candidate has `specific_change: true` when its compared binding fields differ. A fact is `change` (what differs), `object`, or one of `reaches`, `reaches_new`, `reaches_dropped`, `reaches_same`, `reaches_changed`, each with `target`, `short`, `at` and, when present, `host`, `credentials` and `model_supplied` (for `reaches_changed`, what is new, and `dropped` what is gone). |
 | `effects[]` | `effect`, `status` and `count` over established rows. |
 | `causes[]` | One per shared reason: `pattern`, an `example`, how many distinct `reasons` share it, the `rows`, `sides` and `agents`. |
+| `caveats[]` | One per shared caveat on rows that state their change: `pattern`, an `example`, its place `at`, how many distinct `reasons` share it, the `rows`, `sides` and `agents`. |
 | `not_read[]` | Limits no row states, by `agent` (`null` when no single agent): `count`, `sides`, `first`. |
 | `read_same[]` | Present when an agent with no row has bindings that read the same on both sides but are not established: `agent`, `agent_source` and the fields of `findings[].read_same`. |
 | `question` | Present when a row is `not_established`. |
@@ -198,6 +200,95 @@ print: `--json` always carries every row, with every reach limit.
 with them. With several applications (`comparisons`) it covers the combined
 top-level `rows`; each comparison keeps its own detail without one. `benchmark/application-q2/summarize.py` leaves it out of
 `answer_id`, so a hand score keeps judging the answer it read.
+
+## Observed changes and their caveats
+
+A row states `added`, `removed` or `changed` when the comparison read the
+agent's list and the tool on both sides, even when it could not prove that the
+rest of the program leaves them as read (#1147). What it could not prove is the
+row's `caveats`: one entry per reason, with its `side` (`base` or `head`), the
+`reason` as the reader wrote it, and `at`, the place it names, spelled from the
+repository root: the last `file:line` in the reason, which is its cause (for a
+retained value, the import that retains it), or, for a reason that names none,
+where that side binds the tool. Every reason a row can carry is one of three
+kinds. What the reader recorded the reason as doubting decides first (#1146's
+`doubts`), on the side that recorded it: which definition or settings are bound
+is not read (another module's write into the agent module's namespace, #1217,
+is such a doubt), and only which file an import search reaches is the rest of
+the program, unless the same reason is also recorded without a kind. Whether the agent's
+construction holds the binding covers both a constructor or census that was
+not proved and a construction read in part, so for it the reason's text
+decides, as it does for a reason no reader classified:
+
+| Kind | What it says | The row |
+| --- | --- | --- |
+| Not read | The list, the tool or the construction was not read: a dynamic tools expression, an unresolved tool, an ambiguous structural match, a wrapper with no resolvable function, no supported construction, more than one construction, a list changed in place or passed in as a parameter, an unreadable implementation, a changed agent identity, a tool object or a factory value read only in part, an agent copy (`clone`) whose source's lists are not established. A reason that names what it did not read (`… Not read: …`: a tools list, MCP servers or sub-agents read in part) is this kind whatever its unread part says, unless all it names is a caller's returned agent handle. A reason the comparison does not recognise is this kind. | `not_established`, with `candidate_change` |
+| A caller might change the list | The list was read, but a caller's returned agent handle may change it, or another binding of the agent is incomplete. Whether these become caveats is not decided. | `not_established`, with `candidate_change` |
+| The rest of the program | The constructor's identity, its builder's callers (the caller census), the import search. | States its change, with these as `caveats` |
+
+A list changed after its agent is built was not read where it is changed, so
+what a row read from the construction may not be what the agent holds. A row
+that would state its change is then withheld, and names that one:
+
+- **A row with no reason of its own** is withheld only by a write to its own
+  agent's list, in the file that builds the agent: `agent.tools = [...]`,
+  `del agent.tools[0]`, `agent.tools.remove(t)`, `setattr(agent, "tools", …)`,
+  or the agent replaced under its own name (`agent = agent.clone(tools=[...])`).
+  A write that takes no tool out (`agent.tools.append(t)`,
+  `agent.tools = [*agent.tools, t]`, `agent.tools.reverse()`) is the limit on
+  the agent it is below.
+- **A row whose every reason is the rest of the program** is stated only where
+  nothing in the files read may have changed the list, on a side that builds
+  the agent. It is withheld by a write to a list of that kind in any file,
+  unless it is certainly another object's (a method's own `self.tools`, an
+  instance of a class the program defines, another agent's list that no other
+  object holds). It is withheld by the list, or the agent's namespace
+  (`agent.__dict__`, `vars(agent)`), going anywhere the comparison does not
+  recognise as only reading it: a call it is handed to (`drop(agent.tools)`,
+  `list.remove(agent.tools, t)`, another agent's `Agent(tools=agent.tools)`), a
+  name another module may use, a method of the list that is not called there
+  (`map(agent.tools.remove, …)`); and by an attribute set by a computed name
+  (`setattr(agent, name, v)`). It is withheld where what a function of the scope
+  built is replaced under its own name, whatever the agent is called
+  (`agent = make()`, then `agent = harden(agent)`), or anything is by a copy
+  given a list of its own (`agent = agent.clone(tools=[...])`); in the file that
+  builds the agent, by any such copy. It is withheld by a change a reader
+  recorded in `coverage_gaps` for the agent, or for none. And it is withheld
+  where that side left any of its scope's Python unread, whatever the cause (a
+  file past `--max-python-files`, one that does not parse or decode or is nested
+  too deep, one in a directory discovery skips such as `build`, a linked file or
+  directory, a submodule): the row names the first such part.
+
+The changes themselves are no coverage gap: they are read for
+`diff --application` alone, and move only the rows they withhold and, with one
+withheld, the status. What no file read shows is not seen: code the program
+calls outside them (an installed package the agent is handed to, the
+framework's own runner included), a file outside the scope, a test or its data
+(`fixtures/`, `testdata/`, `golden/`), a notebook or a script not named `*.py`.
+Nor is a method called with the agent as its `self` (`Cleaner.strip(agent)`),
+since a method's `self.tools` is taken as its own instance's. The `Caveats:`
+line says that a row is only as read.
+
+A comparison with any caveat, as with any withheld candidate, is `partial`;
+`compared` keeps its meaning. The text leads with the findings that state a
+change, then states each caveat once per cause under `Caveats:`, then the
+findings whose every row is withheld and `Not established:`. A finding with a
+stated row counts its caveats in its first line, and each row's detail prints
+them as `base caveat:` and `head caveat:` lines. For the OpenAI Agents SDK
+README shape whose `Agent` class is also handed to a function the reader does
+not follow (`KIND = describe(Agent)` at `app.py:33`), a changed `issue_refund`
+reads:
+
+```text
+support_agent [partial]: ~issue_refund (no new reach established; not read beyond app.py:22; 1 caveat below)
+Caveats: 1 row states its change as read. No file read was seen to change the list; the rest of the program, and code outside those files, was not proven to leave it so (1 cause).
+  - the constructor identity is not established: a framework constructor or namespace is retained or used opaquely in app.py:33 [1 row, base/head]
+```
+
+The benchmark's frozen Definitions read such a row as written: it states the
+change, so it "appears", and it is a false row if the source contradicts it
+(the owner's ruling D3 (a), 2026-11-15). `benchmark/application-q2/summarize.py`
+reports how many stated rows carry a caveat.
 
 ## A scope derived from the change
 
@@ -328,16 +419,28 @@ was read from what is bound and is equal on both sides, and that its only
 doubts are those two; it claims nothing about whether the agent holds it or
 how it behaves at runtime. A row's `doubts`, present only on a binding whose
 two sides read the same, names why that reading does not show it unchanged
-(`definition_identity`, `settings`, `unclassified`). Neither version has a
-published schema document yet (#1044).
+(`definition_identity`, `settings`, `unclassified`). 0.5 is still
+unreleased, so #1147 extends it rather than adding 0.6: every row also carries
+`caveats` (`side`, `reason`, `at`), empty unless the row states its change
+with whole-program doubts, so a stated `added`, `removed` or `changed` row may
+now carry caveats and a consumer that read a stated row as established checks
+them (see [Observed changes and their caveats](#observed-changes-and-their-caveats));
+and the summary gains `counts.with_caveats`, `caveats[]`,
+`findings[].caveats` and `findings[].tools[].caveats`, and lists the findings
+that state a change first. Neither version has a published schema document
+yet (#1044).
 This is a separate advisory
 artifact from the existing host diff JSON and verifier receipt.
 
 - `compared`: the selected supported source observations were compared. An
   unchanged submodule may still be named in `limits` (see below); it cannot
   carry a change, so it does not make the comparison `partial`.
-- `partial`: a parse/discovery/binding gap remains. Gaps identify their source
-  and agent where known. Only affected candidates become `change: not_established`
+- `partial`: a parse/discovery/binding gap remains, or a row carries a caveat.
+  Gaps identify their source and agent where known. A row that was read on
+  both sides and whose every reason is about the rest of the program states its
+  change with those reasons as `caveats` (see
+  [Observed changes and their caveats](#observed-changes-and-their-caveats));
+  only other affected candidates become `change: not_established`
   rows, carrying `candidate_change` and per-side `uncertainty`; independent known
   additions/removals remain visible. A binding that reads the same on both
   sides, read from what is bound, is never a candidate: if its agent is
