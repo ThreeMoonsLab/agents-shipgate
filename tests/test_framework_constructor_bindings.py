@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import pytest
 
+from tests.application_doubts import doubted
 from tests.constructor_engine_fixture import frozen_constructor_engine as frozen_constructor_engine
 from tests.test_imported_tool_bindings import _adk, _commit, _compare, _git, _sdk
 
@@ -105,7 +106,7 @@ def test_constructor_changes_are_binding_uncertainty(tmp_path, framework, layout
     assert all(not item.tools_complete and not item.handoffs_complete for item in observations)
     assert any("constructor" in warning for warning in warnings)
     assert result["comparison_status"] != "compared"
-    assert all(row["change"] == "not_established" for row in result["rows"])
+    assert all(doubted(row) for row in result["rows"])
 
 
 @pytest.mark.parametrize("framework", ["sdk", "adk"])

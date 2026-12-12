@@ -92,7 +92,20 @@ N8N_EVAL_SET_PATTERNS = (
     "n8n/evaluations/*.json",
     "n8n/evaluations/**/*.json",
 )
+#: Fixture corpora: test data, never the application's code.
+FIXTURE_DIRS = frozenset({
+    "fixtures",
+    "_fixtures",
+    "__fixtures__",
+    "golden",
+    "goldens",
+    "test-fixtures",
+    "test_fixtures",
+    "test_data",
+    "testdata",
+})
 SKIP_DIRS = {
+    *FIXTURE_DIRS,
     ".agents-private",
     ".cache",
     ".claude",
@@ -114,17 +127,8 @@ SKIP_DIRS = {
     "build",
     "dist",
     "env",
-    "fixtures",
-    "_fixtures",
-    "__fixtures__",
-    "golden",
-    "goldens",
     "node_modules",
     "target",
-    "test-fixtures",
-    "test_fixtures",
-    "test_data",
-    "testdata",
     "venv",
 }
 SKIP_DIR_PREFIXES = (".venv",)

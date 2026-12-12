@@ -2,6 +2,7 @@
 
 import pytest
 
+from tests.application_doubts import doubted
 from tests.constructor_engine_fixture import frozen_constructor_engine as frozen_constructor_engine
 from tests.test_constructor_dependency_ownership import _comparison, _versions
 
@@ -61,7 +62,7 @@ def test_helper_call_parity_grants_no_other_handle_or_receiver_role(tmp_path, fr
     result = _comparison(tmp_path, *_with_helper(framework, header, function, extra))
     assert result["comparison_status"] == "partial"
     assert result["head"]["coverage_gaps"]
-    assert all(row["change"] == "not_established" for row in result["rows"])
+    assert all(doubted(row) for row in result["rows"])
 
 
 @pytest.mark.parametrize("framework", ["sdk", "adk"])
@@ -81,4 +82,4 @@ def test_call_rooted_reflection_cannot_borrow_ordinary_call_parity(tmp_path, fra
     result = _comparison(tmp_path, before, after)
     assert result["comparison_status"] == "partial"
     assert result["head"]["coverage_gaps"]
-    assert all(row["change"] == "not_established" for row in result["rows"])
+    assert all(doubted(row) for row in result["rows"])

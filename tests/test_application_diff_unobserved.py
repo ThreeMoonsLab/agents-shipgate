@@ -8,6 +8,7 @@ and no limit, and a test double's agent was enough to establish the scope.
 import ast
 
 import pytest
+from application_doubts import candidate, doubted
 from test_application_diff import commit, run
 from test_application_diff import repo as repo
 
@@ -32,12 +33,12 @@ def _pairs(result):
 def _assert_constructor_namespace_limit(result):
     assert result["comparison_status"] == "partial"
     assert any("constructor identity is not established" in gap["reason"] for gap in result["head"]["coverage_gaps"])
-    assert result["rows"] and all(row["change"] == "not_established" for row in result["rows"])
+    assert result["rows"] and all(doubted(row) for row in result["rows"])
 
 
 def _assert_added_candidate(result, agent, tool):
     assert any(row["agent"] == agent and row["tool"] == tool
-               and row["candidate_change"] == "added" for row in result["rows"])
+               and candidate(row) == "added" for row in result["rows"])
 
 
 @pytest.mark.parametrize(
@@ -311,7 +312,7 @@ def test_a_literal_name_equal_to_a_variable_name_is_not_merged(repo):
         body.replace("HELPER", "[quote]").replace("OTHER", "[quote, send_image]"),
     )
     assert result["comparison_status"] == "partial"
-    assert all(row["change"] == "not_established" for row in result["rows"])
+    assert all(doubted(row) for row in result["rows"])
 
 
 @pytest.mark.parametrize(
@@ -353,7 +354,7 @@ def test_opaque_arguments_are_a_named_limit(repo, construction):
 def test_a_list_changed_or_bound_twice_is_dynamic(repo, before, after):
     result = _compare(repo, before, after)
     assert result["comparison_status"] == "partial"
-    assert result["rows"] == [] or all(row["change"] == "not_established" for row in result["rows"])
+    assert result["rows"] == [] or all(doubted(row) for row in result["rows"])
 
 
 def test_each_builder_reads_its_own_local_list(repo):
@@ -495,7 +496,7 @@ def test_adk_agent_name_constructed_twice_is_not_merged(repo):
     result = run(repo, base, head)
     assert result["comparison_status"] == "partial"
     assert any("constructed more than once" in limit for limit in result["head"]["limits"])
-    assert all(row["change"] == "not_established" for row in result["rows"])
+    assert all(doubted(row) for row in result["rows"])
 
 
 # ---------------------------------------------------------------------------

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import pytest
 
+from tests.application_doubts import candidate, doubted
 from tests.constructor_engine_fixture import frozen_constructor_engine as frozen_constructor_engine
 from tests.test_framework_constructor_bindings import (
     _adk,
@@ -58,7 +59,9 @@ def test_unproven_consumers_and_class_hooks_keep_partial_evidence(tmp_path, fram
 
     assert result["comparison_status"] != "compared"
     assert result["rows"]
-    assert all(row["change"] == "not_established" for row in result["rows"])
+    # #1147 D1: an unproven constructor is a whole-program doubt, so the
+    # rows state their change with it as a caveat; either way they carry it.
+    assert all(doubted(row) for row in result["rows"])
 
 
 @pytest.mark.parametrize("framework", ["sdk", "adk"])
@@ -80,7 +83,7 @@ def test_retaining_helpers_cannot_escape_a_frame_or_callable(tmp_path, framework
     base, head = _commit(tmp_path, before), _commit(tmp_path, after)
     result = _compare(tmp_path, base, head, "--scope", ".")
     assert result["comparison_status"] != "compared"
-    assert all(row["change"] == "not_established" for row in result["rows"])
+    assert all(doubted(row) for row in result["rows"])
 
 
 
@@ -129,7 +132,7 @@ def test_every_agent_instance_retains_the_constructor_class(tmp_path, framework,
     base, head = _commit(tmp_path, before), _commit(tmp_path, after)
     result = _compare(tmp_path, base, head, "--scope", ".")
     assert result["comparison_status"] != "compared"
-    assert all(row["change"] == "not_established" for row in result["rows"])
+    assert all(doubted(row) for row in result["rows"])
 
 
 
@@ -162,7 +165,7 @@ def test_anonymous_namespace_carriers_never_establish_bindings(tmp_path, framewo
     base, head = _commit(tmp_path, before), _commit(tmp_path, after)
     result = _compare(tmp_path, base, head, "--scope", ".")
     assert result["comparison_status"] != "compared"
-    assert all(row["change"] == "not_established" for row in result["rows"])
+    assert all(doubted(row) for row in result["rows"])
 
 
 
@@ -201,7 +204,7 @@ def test_eager_defaults_cannot_borrow_the_parameter_scope(tmp_path, framework, h
     base, head = _commit(tmp_path, before), _commit(tmp_path, after)
     result = _compare(tmp_path, base, head, "--scope", ".")
     assert result["comparison_status"] != "compared"
-    assert all(row["change"] == "not_established" for row in result["rows"])
+    assert all(doubted(row) for row in result["rows"])
 
 
 
@@ -216,7 +219,7 @@ def test_eager_annotations_and_first_iterables_use_the_outer_scope(tmp_path, fra
     _git(tmp_path, "init", "-q", "-b", "main")
     base, head = _commit(tmp_path, before), _commit(tmp_path, after)
     result = _compare(tmp_path, base, head, "--scope", ".")
-    assert all(row["change"] == "not_established" for row in result["rows"])
+    assert all(doubted(row) for row in result["rows"])
 
 
 
@@ -234,7 +237,7 @@ def test_ambiguous_and_saved_local_namespace_holders_stay_unread(tmp_path, frame
     _git(tmp_path, "init", "-q", "-b", "main")
     base, head = _commit(tmp_path, before), _commit(tmp_path, after)
     result = _compare(tmp_path, base, head, "--scope", ".")
-    assert all(row["change"] == "not_established" for row in result["rows"])
+    assert all(doubted(row) for row in result["rows"])
 
 
 
@@ -268,7 +271,7 @@ def test_implicit_decorator_callbacks_cannot_escape_the_constructor_namespace(tm
     base, head = _commit(tmp_path, before), _commit(tmp_path, after)
     result = _compare(tmp_path, base, head, "--scope", ".")
     assert result["comparison_status"] != "compared"
-    assert all(row["change"] == "not_established" for row in result["rows"])
+    assert all(doubted(row) for row in result["rows"])
 
 
 
@@ -294,7 +297,7 @@ def test_indexed_and_copied_agent_metadata_is_not_a_scalar_read(tmp_path, framew
     base, head = _commit(tmp_path, before), _commit(tmp_path, after)
     result = _compare(tmp_path, base, head, "--scope", ".")
     assert result["comparison_status"] != "compared"
-    assert all(row["change"] == "not_established" for row in result["rows"])
+    assert all(doubted(row) for row in result["rows"])
 
 
 
@@ -330,7 +333,7 @@ def test_class_construction_callbacks_cannot_borrow_a_clean_constructor(tmp_path
     base, head = _commit(tmp_path, before), _commit(tmp_path, after)
     result = _compare(tmp_path, base, head, "--scope", ".")
     assert result["comparison_status"] != "compared"
-    assert all(row["change"] == "not_established" for row in result["rows"])
+    assert all(doubted(row) for row in result["rows"])
 
 
 
@@ -365,7 +368,7 @@ def test_implicit_descriptor_callbacks_cannot_escape_the_constructor_namespace(t
     base, head = _commit(tmp_path, before), _commit(tmp_path, after)
     result = _compare(tmp_path, base, head, "--scope", ".")
     assert result["comparison_status"] != "compared"
-    assert all(row["change"] == "not_established" for row in result["rows"])
+    assert all(doubted(row) for row in result["rows"])
 
 
 
@@ -386,7 +389,7 @@ def test_sdk_decorator_only_modules_are_in_the_namespace_census(tmp_path, carrie
     base, head = _commit(tmp_path, before), _commit(tmp_path, after)
     result = _compare(tmp_path, base, head, "--scope", ".")
     assert result["comparison_status"] != "compared"
-    assert all(row["change"] == "not_established" for row in result["rows"])
+    assert all(doubted(row) for row in result["rows"])
 
 
 
@@ -528,7 +531,7 @@ def test_imported_callable_ownership_keeps_both_builder_caller_orders(tmp_path, 
     result = _compare(tmp_path, base, head, "--scope", ".")
     assert result["rows"]
     if escape:
-        assert all(row["change"] == "not_established" for row in result["rows"])
+        assert all(doubted(row) for row in result["rows"])
         assert any("constructor identity is not established" in gap["reason"]
                    for gap in result["head"]["coverage_gaps"])
     else:
@@ -711,7 +714,7 @@ def test_reverse_borrower_namespaces_cannot_establish_a_shared_tool_removal(tmp_
     result = _compare(tmp_path, base, head, "--scope", ".")
     rows = [row for row in result["rows"] if row["tool"] == "read"]
     assert result["comparison_status"] != "compared"
-    assert all(row["change"] == "not_established" for row in rows)
+    assert all(doubted(row) for row in rows)
     assert any("constructor identity is not established" in gap["reason"] for gap in result["head"]["coverage_gaps"])
 
 
@@ -759,7 +762,7 @@ def test_frame_inspectors_and_saved_builtin_names_stay_unread(tmp_path, framewor
     files["tools.py"] = files["tools.py"].replace("return 1", "return 2")
     head = _commit(tmp_path, files)
     result = _compare(tmp_path, base, head, "--scope", ".")
-    assert result["rows"] and all(row["change"] == "not_established" for row in result["rows"])
+    assert result["rows"] and all(doubted(row) for row in result["rows"])
     assert any("constructor identity is not established" in gap["reason"] for gap in result["head"]["coverage_gaps"])
 
 
@@ -779,7 +782,7 @@ def test_copy_and_starred_reads_must_prove_every_receiver_and_result(tmp_path, f
     files["tools.py"] = files["tools.py"].replace("return 1", "return 2")
     head = _commit(tmp_path, files)
     result = _compare(tmp_path, base, head, "--scope", ".")
-    assert result["rows"] and all(row["change"] == "not_established" for row in result["rows"])
+    assert result["rows"] and all(doubted(row) for row in result["rows"])
     assert any("constructor identity is not established" in gap["reason"] for gap in result["head"]["coverage_gaps"])
 
 
@@ -848,8 +851,8 @@ def test_self_wrapped_callable_imports_cannot_clear_actual_retained_handle(tmp_p
     head = _commit(tmp_path, {"agent.py": source.replace("return q\n", "return q.upper()\n")})
     result = _compare(tmp_path, base, head, "--scope", ".")
     assert result["comparison_status"] == "partial"
-    assert [(row["agent"], row["tool"], row["change"], row["candidate_change"])
-            for row in result["rows"]] == [("app", "score", "not_established", "changed")]
+    assert [(row["agent"], row["tool"], candidate(row)) for row in result["rows"]] == [("app", "score", "changed")]
+    assert all(doubted(row) for row in result["rows"])
     assert result["rows"][0]["after"]["definition"]["source"] == "agent.py"
     assert result["rows"][0]["after"]["definition"]["line"] == 3
     assert any("constructor identity is not established" in gap["reason"]

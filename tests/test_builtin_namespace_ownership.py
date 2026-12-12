@@ -6,6 +6,7 @@ import ast
 import pytest
 
 from agents_shipgate.inputs.python_imports import ScopeIndex, replaces_builtin_namespace
+from tests.application_doubts import doubted
 from tests.constructor_engine_fixture import frozen_constructor_engine as frozen_constructor_engine
 from tests.test_framework_constructor_bindings import _files
 from tests.test_imported_tool_bindings import _commit, _compare, _git
@@ -87,7 +88,8 @@ def test_replaced_builtin_namespace_withholds_capability_changes(tmp_path, frame
     assert not result["base"]["coverage_gaps"]
     assert result["comparison_status"] == "partial"
     assert result["head"]["coverage_gaps"]
-    assert all(row["change"] == "not_established" for row in result["rows"])
+    # Withheld, or stated with the constructor doubt as a caveat (#1147, D1).
+    assert result["rows"] and all(doubted(row) for row in result["rows"])
     assert any("builtin namespace" in gap["reason"] for gap in result["head"]["coverage_gaps"])
 
 

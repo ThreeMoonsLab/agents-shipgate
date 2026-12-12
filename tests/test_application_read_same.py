@@ -26,6 +26,7 @@ import json
 from pathlib import Path
 
 import pytest
+from application_doubts import candidate
 from test_application_diff import SDK, assert_every_change_says_what, commit, run
 from test_application_diff import repo as repo
 from typer.testing import CliRunner
@@ -866,7 +867,8 @@ def test_literal_mcp_arguments_still_compare_by_digest(repo):
     head = commit(repo, {"app.py": _OBJECT.replace("ARGS", "['filesystem-server', '--write', '/']")})
     result = run(repo, base, head, "--scope", ".")
     [row] = [r for r in result["rows"] if r["tool"] == "server"]
-    assert row["candidate_change"] == "changed" and "doubts" not in row
+    # Withheld, or stated with its whole-program doubt as a caveat (#1147, D1).
+    assert candidate(row) == "changed" and "doubts" not in row
     assert row["before"]["object"]["endpoint_sha256"] != row["after"]["object"]["endpoint_sha256"]
     assert not any("not a value this read names" in reason or "not values this read names" in reason
                    for reasons in row["uncertainty"].values() for reason in reasons)

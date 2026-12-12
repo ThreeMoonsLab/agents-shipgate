@@ -6,7 +6,8 @@ Usage:
         [--scores benchmark/application-q2/results/<ledger>.scores.json] [--markdown]
 
 The counts are mechanical: each member's run status (``runs.json``), the
-comparison status, rows by change kind, and the row sides that name an
+comparison status, rows by change kind, how many rows that state their change
+carry caveats (#1147), and the row sides that name an
 outbound call or a hop the reach reader could not follow. The Q levels are
 not; they come from ``--scores``, written by hand against the source (see the
 README's scoring protocol), and are only joined, never derived. A score names
@@ -75,8 +76,13 @@ def presentation_id(payload: dict) -> str | None:
 def summarize_member(record: dict, payload: dict | None) -> dict:
     rows = collections.Counter()
     sides_with_calls = sides_with_hop = 0
+    with_caveats = 0
     for row in (payload or {}).get("rows", []):
         rows[row.get("change")] += 1
+        # A row that states its change while a whole-program doubt stands
+        # (#1147). It "appears" under the Definitions; every ledger says how
+        # many appearing rows carry a caveat.
+        with_caveats += row.get("change") in {"added", "removed", "changed"} and bool(row.get("caveats"))
         for side in (row.get("before"), row.get("after")):
             reach = (side or {}).get("reach") or {}
             sides_with_calls += bool(reach.get("calls"))
@@ -90,6 +96,7 @@ def summarize_member(record: dict, payload: dict | None) -> dict:
         "answer_id": answer_id(payload) if payload is not None else None,
         "presentation_id": presentation_id(payload) if payload is not None else None,
         "rows": {kind: rows.get(kind, 0) for kind in CHANGE_KINDS},
+        "rows_with_caveats": with_caveats,
         "sides_with_calls": sides_with_calls,
         "sides_with_unresolved_hop": sides_with_hop,
     }
@@ -138,6 +145,7 @@ def totals(members: dict[str, dict], scores: dict[str, dict]) -> dict:
         "status": dict(sorted(status.items())),
         "members_with_rows": sum(1 for item in members.values() if sum(item["rows"].values())),
         "rows": {kind: rows.get(kind, 0) for kind in CHANGE_KINDS},
+        "rows_with_caveats": sum(item["rows_with_caveats"] for item in members.values()),
         "sides_with_calls": sum(item["sides_with_calls"] for item in members.values()),
         "sides_with_unresolved_hop": sum(item["sides_with_unresolved_hop"] for item in members.values()),
         "scored": len(current),
@@ -155,8 +163,8 @@ def _mark(value: object) -> str:
 def markdown(corpus: dict, members: dict[str, dict], scores: dict[str, dict]) -> str:
     current, _ = current_scores(members, scores)
     lines = [
-        "| Pull request | Status | +added | −removed | ~changed | ?not established | calls | hops | Q0 | Q1 | Q2 | Rationale |",
-        "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- | --- | --- | --- |",
+        "| Pull request | Status | +added | −removed | ~changed | of them with caveats | ?not established | calls | hops | Q0 | Q1 | Q2 | Rationale |",
+        "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- | --- | --- | --- |",
     ]
     for member in corpus["members"]:
         item = members[member["slug"]]
@@ -164,7 +172,8 @@ def markdown(corpus: dict, members: dict[str, dict], scores: dict[str, dict]) ->
         rows = item["rows"]
         lines.append(
             f"| [{member['repository']}#{member['number']}]({member['url']}) | `{item['status']}` "
-            f"| {rows['added']} | {rows['removed']} | {rows['changed']} | {rows['not_established']} "
+            f"| {rows['added']} | {rows['removed']} | {rows['changed']} | {item['rows_with_caveats']} "
+            f"| {rows['not_established']} "
             f"| {item['sides_with_calls']} | {item['sides_with_unresolved_hop']} "
             f"| {_mark(score.get('q0'))} | {_mark(score.get('q1'))} | {_mark(score.get('q2'))} "
             f"| {score.get('rationale', 'not scored for this answer')} |"
