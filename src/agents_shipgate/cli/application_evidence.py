@@ -55,6 +55,7 @@ from pathlib import PurePosixPath
 
 from agents_shipgate.core.python_source import parse_python
 from agents_shipgate.inputs.agent_list_changes import (
+    COPIED,
     HANDED_ON,
     REPLACED,
     ListChange,
@@ -1256,16 +1257,19 @@ class _ModuleScan:
         """Each place this module may change an object's capability lists, tied to the object as far as it can be.
 
         A name given another object (``REPLACED``) changes no list of the one
-        it named: a copy is recorded as a copy.
+        it named: a copy is recorded as a copy, once (``COPIED``, where
+        ``_copy`` has not already named that line).
         """
 
+        copied = {item.line for item in self.items if item.copy}
         found: dict[Interference, None] = {}
         for change in list_changes(self.tree, text):
             tie = {} if change.receiver is None else self._tie(change.receiver, change.receiver, {})
-            if change.kind == REPLACED or tie is None:
+            if change.kind == REPLACED or tie is None or (change.kind == COPIED and change.line in copied):
                 continue
             handed_on = change.kind == HANDED_ON
-            found[Interference("capability", self.path, change.line, _said(change), handed_on=handed_on, **tie)] = None  # type: ignore[arg-type]
+            copy = change.kind == COPIED
+            found[Interference("capability", self.path, change.line, _said(change), copy=copy, handed_on=handed_on, **tie)] = None  # type: ignore[arg-type]
         self.items.extend(found)
 
     def _tie(self, node: ast.AST, receiver: ast.expr, classes: dict[int, str]) -> dict[str, object] | None:
@@ -1523,8 +1527,10 @@ class _ModuleScan:
 def _said(change: ListChange) -> str:
     """What a change does, as the line that names it says it."""
 
-    verb = "hands on" if change.kind == HANDED_ON else "changes"
     owner = "an object" if change.receiver is None else _short(change.receiver)
+    if change.kind == COPIED:
+        return f"copies {owner} with new capabilities"
+    verb = "hands on" if change.kind == HANDED_ON else "changes"
     if len(change.capabilities) > 1:
         return f"may change any list of {owner}"
     return f"{verb} {owner}.{next(iter(change.capabilities))}"

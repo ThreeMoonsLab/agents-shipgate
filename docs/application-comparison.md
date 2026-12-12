@@ -248,22 +248,27 @@ that would state its change is then withheld, and names that one:
   `list.remove(agent.tools, t)`, another agent's `Agent(tools=agent.tools)`), a
   name another module may use, a method of the list that is not called there
   (`map(agent.tools.remove, …)`); and by an attribute set by a computed name
-  (`setattr(agent, name, v)`). It is withheld by a change a reader recorded in
-  `coverage_gaps` for the agent, or for none. And it is withheld where that side
-  left any of its scope's Python unread, whatever the cause (a file past
-  `--max-python-files`, one that does not parse or decode, one in a directory
-  discovery skips such as `build`, a linked file or directory, a submodule): the
-  row names the first such part.
+  (`setattr(agent, name, v)`). It is withheld where what a function of the scope
+  built is replaced under its own name, whatever the agent is called
+  (`agent = make()`, then `agent = harden(agent)`), or anything is by a copy
+  given a list of its own (`agent = agent.clone(tools=[...])`); in the file that
+  builds the agent, by any such copy. It is withheld by a change a reader
+  recorded in `coverage_gaps` for the agent, or for none. And it is withheld
+  where that side left any of its scope's Python unread, whatever the cause (a
+  file past `--max-python-files`, one that does not parse or decode or is nested
+  too deep, one in a directory discovery skips such as `build`, a linked file or
+  directory, a submodule): the row names the first such part.
 
 The changes themselves are no coverage gap: they are read for
 `diff --application` alone, and move only the rows they withhold and, with one
 withheld, the status. What no file read shows is not seen: code the program
 calls outside them (an installed package the agent is handed to, the
 framework's own runner included), a file outside the scope (which the search
-below reads, for an agent it answered a doubt of), a test, a notebook or a
-script not named `*.py`. Nor is a method called with the agent as its
-`self` (`Cleaner.strip(agent)`), since a method's `self.tools` is taken as its
-own instance's. The `Caveats:` line says that a row is only as read.
+below reads, for an agent it answered a doubt of), a test or its data
+(`fixtures/`, `testdata/`, `golden/`), a notebook or a script not named `*.py`.
+Nor is a method called with the agent as its `self` (`Cleaner.strip(agent)`),
+since a method's `self.tools` is taken as its own instance's. The `Caveats:`
+line says that a row is only as read.
 
 A comparison with any caveat, as with any withheld candidate, is `partial`;
 `compared` keeps its meaning. The text leads with the findings that state a
