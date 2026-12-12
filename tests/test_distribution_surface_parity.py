@@ -192,6 +192,8 @@ SURFACES: tuple[Surface, ...] = (
         (
             "src/agents_shipgate/cli/application_diff.py",
             "src/agents_shipgate/cli/application_caveats.py",
+            "src/agents_shipgate/cli/application_evidence.py",
+            "src/agents_shipgate/cli/application_uses.py",
             "src/agents_shipgate/cli/application_scope.py",
             "src/agents_shipgate/cli/application_summary.py",
             "src/agents_shipgate/inputs/tool_reach.py",
@@ -239,6 +241,12 @@ SURFACES: tuple[Surface, ...] = (
         # with those reasons as `caveats` (#1147, D1); the reasons are the
         # readers' own, moved from `uncertainty`, and keep the answer
         # `partial`, so they add no claim (`tests/test_application_observed_rows.py`).
+        # A proof stop the whole-repository evidence search answers (#1147, part
+        # 2) is dropped without evidence and kept as a caveat with it; writes
+        # to an agent's lists withhold or caveat its rows; what no search
+        # answers is one `assumptions` entry. A read-only reading of the
+        # repository's source restating no engine answer: no claim
+        # (`tests/test_application_evidence.py`).
         {},
     ),
     Surface(

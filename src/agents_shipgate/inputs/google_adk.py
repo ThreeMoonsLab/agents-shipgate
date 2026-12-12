@@ -1975,6 +1975,7 @@ class _PythonAdkExtractor:
                 handoff_sites=dict(binding.handoff_sites),
                 issues=list(binding.issues),
                 constructor_issues=dict(binding.constructor_issues),
+                constructor_rebinds_any=None in binding.constructor_rebinds,
             )
             for binding in self.agent_bindings.values()
             if binding.tool_names or binding.issues or binding.handoff_sites or binding.objects

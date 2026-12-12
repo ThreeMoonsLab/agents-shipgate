@@ -161,7 +161,10 @@ def test_only_proved_false_bodies_leave_auxiliary_ownership_maps(tmp_path, famil
     base, head = _commit(tmp_path, before), _commit(tmp_path, after)
     result = _compare(tmp_path, base, head, "--scope", "app")
     assert not result["base"]["coverage_gaps"]
-    if route == "dead":
+    if route == "dead" or (mutation == "search-path" and location == "outside"):
+        # #1147 part 2: a live `__path__` change outside the scope changes
+        # where a package's submodules are found; the repository holds no
+        # module named like the framework, so what `Agent` names is not in doubt.
         assert result["comparison_status"] == "compared"
         assert not result["head"]["coverage_gaps"]
         assert [(row["tool"], row["change"]) for row in result["rows"]] == [("write", "added")]

@@ -772,6 +772,11 @@ class AgentBindingObservation(BaseModel):
     #: Reader-owned constructor causes by construction pointer. Internal
     #: routing provenance, never inferred from warning prose or annotations.
     constructor_issues: dict[str, str] = Field(default_factory=dict, exclude=True)
+    #: Whether the constructor cause is code that can rebind any name in the
+    #: agent's own module (``python_imports.Rebinding`` with no names): a doubt
+    #: about every definition the agent binds, the ones a list read at the other
+    #: side adds or removes included (#1147 review). Internal, like the above.
+    constructor_rebinds_any: bool = Field(default=False, exclude=True)
     #: Internal source-label provenance; never a deployed agent-name assertion.
     source_identity_fallback: bool = Field(default=False, exclude=True)
     #: Qualified construction labels, independent of a clone's display identity.
