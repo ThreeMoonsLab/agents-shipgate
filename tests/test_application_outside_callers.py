@@ -344,7 +344,7 @@ def test_an_unread_call_is_no_doubt_a_reader_left(change, stated_by_main, only_1
     for side in sides.values():
         # What the evidence search raised is no reason on a row main states.
         side.gap(_WRITTEN, source="app.py", agent="a", tool="t")
-        side.raised.add(_WRITTEN)
+        side.raised[_WRITTEN] = frozenset({"tools"})
     if doubt != "none":
         left = _side("a" * 64, doubt=True).coverage_gaps
         sides[called].answered += left if doubt == "answered" else []

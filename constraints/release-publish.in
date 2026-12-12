@@ -6,4 +6,4 @@
 # sigstore 4.5; 0.0.32 requires sigstore>=4.6, so moving it moves sigstore too.
 pypi-attestations==0.0.31
 sigstore==4.5.1
-uv==0.13.6
+uv==0.13.13

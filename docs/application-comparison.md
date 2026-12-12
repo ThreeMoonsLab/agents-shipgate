@@ -250,24 +250,29 @@ that would state its change is then withheld, and names that one:
   `list.remove(agent.tools, t)`, another agent's `Agent(tools=agent.tools)`), a
   name another module may use, a method of the list that is not called there
   (`map(agent.tools.remove, …)`); and by an attribute set by a computed name
-  (`setattr(agent, name, v)`). It is withheld by a change a reader recorded in
-  `coverage_gaps` for the agent, or for none. And it is withheld where that side
-  left any of its scope's Python unread, whatever the cause (a file past
-  `--max-python-files`, one that does not parse or decode, one in a directory
-  discovery skips such as `build`, a linked file or directory, a submodule): the
-  row names the first such part.
+  (`setattr(agent, name, v)`). It is withheld where what a function of the scope
+  built is replaced under its own name, whatever the agent is called
+  (`agent = make()`, then `agent = harden(agent)`), or anything is by a copy
+  given a list of its own (`agent = agent.clone(tools=[...])`); in the file that
+  builds the agent, by any such copy. It is withheld by a change a reader
+  recorded in `coverage_gaps` for the agent, or for none. And it is withheld
+  where that side left any of its scope's Python unread, whatever the cause (a
+  file past `--max-python-files`, one that does not parse or decode or is nested
+  too deep, one in a directory discovery skips such as `build`, a linked file or
+  directory, a submodule): the row names the first such part.
 
 The changes themselves are no coverage gap: they are read for
 `diff --application` alone, and move only the rows they withhold and, with one
 withheld, the status. What no file read shows is not seen: code the program
 calls outside them (an installed package the agent is handed to, the
 framework's own runner included), a file outside the scope (which the search
-below reads, for an agent it answered a doubt of), a test, a notebook or a
-script not named `*.py`. Nor is a method called with the agent as its
-`self` (`Cleaner.strip(agent)`), since a method's `self.tools` is taken as its
-own instance's. The `Caveats:` line says that a row is only as read, and that
-no file read was seen to change its list only where every row it counts was
-read for that: not where one has no caveat but a call of its builder.
+below reads, for an agent it answered a doubt of), a test or its data
+(`fixtures/`, `testdata/`, `golden/`), a notebook or a script not named `*.py`.
+Nor is a method called with the agent as its `self` (`Cleaner.strip(agent)`),
+since a method's `self.tools` is taken as its own instance's. The `Caveats:`
+line says that a row is only as read, and that no file read was seen to
+change its list only where every row it counts was read for that: not where
+one has no caveat but a call of its builder.
 
 A comparison with any caveat, as with any withheld candidate, is `partial`;
 `compared` keeps its meaning. The text leads with the findings that state a
@@ -340,22 +345,53 @@ stated, so a tool the other side adds or removes stays withheld:
   write, or the list going where it may be changed: `x.tools = …`,
   `x.tools.append(…)`, `drop(x.tools)`, `vars(x)["tools"] = …`), but anywhere in
   the repository, and asked of every agent one of whose stops was answered, on
-  either side. One that names this agent withholds its rows and names the line.
-  A list handed on that the search cannot tie to an agent is a caveat in this
-  agent's module or one that imports it, and nothing elsewhere (an MCP
-  session's `.tools`). A write the search
-  cannot tie to an agent, a copy with other capabilities (`x.clone(tools=…)`),
-  or the agent handed to code the repository does not hold (an import from
-  outside it, a name the module never binds, a computed callee; also inside a
-  list, a dict, or a `*` or keyword argument), other than a consumer above, is
-  a caveat that names the line. A write through an imported module's attribute
+  either side. One that names this agent withholds its rows and names the line,
+  and so does another module giving the agent's name another value
+  (`app.support_agent = harden(app.support_agent)`, `setattr(app,
+  "support_agent", …)`, `vars(app).update(support_agent=…)`, `del
+  app.support_agent`). One tied to another agent the comparison read, or of
+  an object that is certainly no agent (a method's own `self`, an instance of
+  a class the repository defines), is nothing. A class is not one of those when
+  calling it may give back another object or its instance may answer with
+  another's attributes: it defines `__new__`, `__getattr__` or
+  `__getattribute__`, has a metaclass or a decorator other than `dataclass`,
+  `total_ordering`, `final`, `unique` or `runtime_checkable`, or derives, by
+  name, from a class that does. Any other change, whatever module it is in
+  (`prune(agent.tools)` in a helper a module outside the scope hands the agent
+  to), is a caveat that names the line, on the rows read from a list of that
+  kind; so is a copy with other capabilities (`x.clone(tools=…)`,
+  `copy.replace(x, tools=…)`). A change through an imported module's attribute
   (`app.support_agent.tools = …` after `import app`) names that agent, and so
   does one through a module-scope alias of it (`default_agent = support_agent`,
   annotated, inside a module-level `if`, in a tuple, or a function's `global`
-  name). An object
-  of a class that derives from no agent class is not an agent: `self` itself in
-  such a class, and a name every binding of which is such a value (`payload =
-  Request(…)`, never also a parameter). `self.agent` may be an agent.
+  name). A Google ADK agent, whose reader gives no line, is placed by the one
+  call in its file given its `name=`, and known by the names that call is
+  assigned to. A relative import names its file; any other names every file it
+  may find.
+- **Uses of the agent.** A reader names only the first use of an agent it
+  cannot follow, so answering that one must not answer those behind it: adding
+  a `Runner.run` beside the construction never makes an answer surer. Once a
+  stop is answered, every use of the agent is looked at:
+  - in its own module, each use of its names must be the framework's own
+    consumer, a read, or a call of a repository function every use of that
+    parameter in which is one of these, and its construction must be kept by
+    plain names, given back by its builder, or handed to a consumer;
+  - a module that imports it by name must hand it to the consumers alone, and
+    nothing may import that module, as above, so that a `Runner.run` beside
+    the construction asks no less of it than a reader that refused the import;
+  - in a module that reaches the agent's module, or a package holding it (an
+    import, `importlib.import_module("app")`, `sys.modules["app"]`, an alias
+    of one of these), the module may not be used as a value (`m = app`,
+    `getattr(app, "support_agent")`, `register(app)`), and `app.support_agent`
+    is held to the same rule. A package's own `__getattr__` giving back its
+    submodule is not such a use: importing the submodule binds that name
+    anyway, and whoever reads it reaches the package and is asked as such.
+
+  Any other use (a store, a `return`, `setattr(holder, "agent", agent)`, a
+  package's method such as `client.register(agent)`) is a caveat that names
+  the line: it may take the agent to code the repository does not hold. So is
+  an agent whose construction cannot be placed (two calls given one `name=`,
+  or none), since its uses cannot be told apart.
 
 When no recorded reason is left on that side, what the binding graph derived
 from one ("A possibly reachable tool has an incomplete binding path") goes
@@ -388,7 +424,8 @@ search leaves the search incomplete. A relative import no file provides is
 not answered: there is nothing to search. What no search answers — reflection, `exec`,
 names built at run time, code outside the repository — is stated once per
 answer in the top-level `assumptions`, printed once as `Assumed: …`, and only
-when a stop was answered. A search that cannot finish (more than 20,000 files
+when a stop was answered. Test code is never searched, and the assumption says
+so. A search that cannot finish (more than 20,000 files
 or 128 MB, a file over 2 MB, a file that does not parse) answers nothing: the
 doubts stay as read, and a limit says why.
 

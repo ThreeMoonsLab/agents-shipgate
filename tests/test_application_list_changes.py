@@ -19,13 +19,16 @@ import textwrap
 
 import pytest
 
+from agents_shipgate.cli import application_diff
 from agents_shipgate.cli.application_diff import Observations, compare, discover, observe
 from agents_shipgate.inputs.agent_list_changes import (
     CHANGED,
+    COPIED,
     HANDED_ON,
     KEPT,
     REPLACED,
     ListChange,
+    agent_builders,
     list_changes,
 )
 
@@ -281,6 +284,53 @@ def test_an_edit_in_another_file_withholds_its_rows(tmp_path, framework, edit):
         assert (row["change"], row["candidate_change"]) == ("not_established", direction)
 
 
+_AGENT = "Agent(name='Triage Agent', MODEL tools=[LISTED])"
+#: How `triage` is given an agent that a call builds, with no construction of it in sight.
+BUILT = {
+    "by a function": f"def make():\n    return {_AGENT}\n\n\ntriage = make()",
+    "by one that holds it": f"def make():\n    agent = {_AGENT}\n    return agent\n\n\ntriage = make()",
+    "by one that calls another": f"def make():\n    return {_AGENT}\n\n\ndef get():\n    made = make()\n    return made\n\n\ntriage = get()",
+    "once": f"import functools\n\n\n@functools.cache\ndef make():\n    return {_AGENT}\n\n\ntriage = make()",
+    "by a method": f"class Factory:\n    def build(self):\n        return {_AGENT}\n\n\ntriage = Factory().build()",
+    "by another file's": f"def make():\n    return {_AGENT}\nSPLIT",
+}
+#: What `triage` is given next, or what is run in its place; the last is the agent itself.
+REBUILT = {
+    "a copy": "triage = triage.clone(tools=[read_record])",
+    "another's copy": "import dataclasses\ntriage = dataclasses.replace(triage, tools=[read_record])",
+    "a copy updated": "triage = triage.model_copy(update={'tools': [read_record]})",
+    "another, built": "triage = Agent(name=triage.name, MODEL tools=[read_record])",
+    "another, from elsewhere": "from ext import harden\ntriage = harden(triage)",
+    "a copy, run": "def main():\n    Runner.run_sync(triage.clone(tools=[read_record]), 'hi')",
+    "itself": "import ext\next.run(triage)",
+}
+
+
+@FRAMEWORKS
+@pytest.mark.parametrize("rebuilt", sorted(REBUILT))
+@pytest.mark.parametrize("built", sorted(BUILT))
+def test_an_agent_a_function_builds_and_another_replaces_is_withheld(tmp_path, framework, built, rebuilt):
+    def files(listed: str, body: str, rebuilt: str) -> dict[str, str]:
+        start, split, _ = BUILT[built].partition("SPLIT")
+        code = rebuilt if split else f"{start}\n{rebuilt}"
+        texts = {"app.py": app(framework, start if split else code, listed=listed, body=body)}
+        if split:
+            texts["main.py"] = f"AGENT_IMPORTfrom app import Runner, make as made, read_record\ntriage = made()\n{code}\n"
+        return _elsewhere(
+            framework,
+            {name: text.replace("LISTED", listed).replace("MODEL", "model='m'," if framework == "adk" else "") for name, text in texts.items()},
+        )
+
+    base = read(tmp_path, "base", files(BOTH, "x", REBUILT[rebuilt]))
+    for change, head in (("removed", files("read_record", "x", "")), ("changed", files(BOTH, 'x + "!"', REBUILT[rebuilt]))):
+        # The SDK's reader calls it by the variable its function holds it in. `main` withholds each of them.
+        found = settled(base, read(tmp_path, change, head))
+        [row] = [row for (agent, tool), row in found.items() if agent in {"Triage Agent", "agent"} and tool == "delete_record"]
+        # A copy run in another file than builds the agent is another agent.
+        stated = rebuilt == "itself" or (rebuilt, built) == ("a copy, run", "by another file's")
+        assert (row["change"], row["candidate_change"]) == ((change, None) if stated else ("not_established", change))
+
+
 # -- every benign shape stays as `main` states it --------------------------------
 
 #: `(imports, code)` that changes no list: `main` states both rows.
@@ -332,10 +382,14 @@ STATED |= {
     "a local of its name": ("import ext", "def load():\n    src = ext.load()\n    src = ext.wrap(src)\n    return src"),
     "its tools reversed": ("", "src.tools.reverse()"),
 }
+#: Nested too deep for a reader that recurses.
+_DEEP = "base" + ".f(1)" * 250
+STATED["a deep expression"] = ("", f"class Query:\n    def f(self):\n        self.q = {_DEEP}")
 #: `main` records a change of its own here, so it withholds the removal: the head
 #: may hold the tool again. It states the changed body, which no such change doubts.
 STATED_CHANGED = {
     "its OTHER": ("", "boss = Agent(name='boss', tools=[])\nsrc.OTHER = [boss]"),
+    "a deep list": ("", f"def f(x):\n    x.tools = {_DEEP}"),
     "its tools appended to": ("", "src.tools.append(read_record)"),
     "its tools extended": ("", "src.tools.extend([read_record])"),
     "its tools and more": ("", "src.tools = [*src.tools, read_record]"),
@@ -513,6 +567,17 @@ FOUND = {
     # Not every member, not only this list, or not this list's.
     "x.tools = [y for y in x.tools]": (CHANGED, TOOLS),
     "x.tools = x.tools * 0": (CHANGED, TOOLS),
+    "x[0].tools = y[0].tools + [y]": (CHANGED, TOOLS),
+    # A copy given a list of its own, or that may be.
+    "x.clone(tools=[y])": (COPIED, TOOLS),
+    "x.clone({'tools': [y], 'name': 'z'})": (COPIED, TOOLS),
+    "x.clone(**y)": (COPIED, EVERY),
+    "x.model_copy(update={'tools': [], 'handoffs': []})": (COPIED, {"tools", "handoffs"}),
+    "x.model_copy(update={**y})": (COPIED, EVERY),
+    "x.model_copy(update=y)": (COPIED, EVERY),
+    "import copy\ncopy.replace(x, tools=[y])": (COPIED, TOOLS),
+    "replace(x, tools=[y])": (COPIED, TOOLS),
+    "def f(x):\n    return g(x.clone(tools=[y]))": (COPIED, TOOLS),
     "x.tools = [*y]": (CHANGED, TOOLS),
     "x.tools, y = [*x.tools], 1": (CHANGED, TOOLS),
     # A literal says only what a name held first.
@@ -670,15 +735,24 @@ def test_a_change_is_found(code):
         "class A:\n    def __setattr__(self, name, value):\n        super().__setattr__(name, value)\n        object.__setattr__(self, name, value)",
         "class A:\n    pass\n\n\na = A()\na.tools = []",
         "class A:\n    pass\n\n\nA().tools.clear()",
+        "x.clone(name='y')",
+        "x.clone(y)",
+        "x.model_copy(update={'name': 'y'})",
+        "x.model_copy(deep=True)",
+        "x.copy(y)",
+        "class A:\n    def f(self):\n        return self.clone(tools=[])",
+        "class A:\n    pass\n\n\nx = A()\nx.clone(tools=[])",
         # The same lists, under another name.
         *(f"from agents import Agent\nsrc = Agent(name='src')\nsrc = {copy}" for copy in (
             "src.clone(name='b')", "src.model_copy()", "copy.copy(src)", "dataclasses.replace(src, name='b')",
         )),
         # Another value under the name, in another scope or another class.
         "from agents import Agent\nx = load('src')\nx = x.format()",
-        "from agents import Agent\nsrc = Agent(name='src')\n\n\ndef f():\n    src = load()\n    src = src.clone(tools=[])",
+        "from agents import Agent\nf().x = Agent(name='a')\ng().x = harden(h().x)",
+        "from agents import Agent\nx.a.y = Agent(name='a')\nx.b.y = harden(x.a.y)",
+        "from agents import Agent\nsrc = Agent(name='src')\n\n\ndef f():\n    src = load()\n    src = harden(src)",
         "from agents import Agent\n\n\nclass A:\n    def f(self):\n        self.x = Agent(name='a')\n\n\n"
-        "class B:\n    def f(self):\n        self.x = self.x.clone(tools=[])",
+        "class B:\n    def f(self):\n        self.x = harden(self.x)",
     ],
 )
 def test_a_read_changes_nothing(code):
@@ -711,17 +785,26 @@ _BUILDS = "from agents import Agent\nsrc = Agent(name='a', {})\n{}"
         (_BUILDS.format("tools=[t]", "b = src\nb.tools.clear()"), CHANGED, set(), False),
         (_BUILDS.format("tools=[t]", "if x:\n    src = None\nsrc.tools.clear()"), CHANGED, set(), False),
         (_BUILDS.format("tools=[t]", "def f(src):\n    src.tools.clear()"), CHANGED, set(), False),
-        (_BUILDS.format("tools=[t]", "src = harden(src)"), REPLACED, {"src", "a"}, False),
-        (_BUILDS.format("tools=[t]", "src = src.clone(tools=[])"), REPLACED, {"src", "a"}, False),
-        (_BUILDS.format("tools=[t]", "src = src.model_copy(update=x)"), REPLACED, {"src", "a"}, False),
-        (_BUILDS.format("tools=[t]", "src = src.clone(**x)"), REPLACED, {"src", "a"}, False),
-        (_BUILDS.format("tools=[t]", "src = src.clone(name='b', tools=[])"), REPLACED, {"src", "a"}, False),
-        (_BUILDS.format("tools=[t]", "\n\ndef f():\n    global src\n    src = harden(src)"), REPLACED, {"src", "a"}, False),
-        (_BUILDS.format("tools=[t]", "x.y = src\nx.y = x.y.clone(tools=[])"), REPLACED, {"src", "a"}, False),
+        (_BUILDS.format("tools=[t]", "src = harden(src)"), REPLACED, {"src", "a"}, True),
+        (_BUILDS.format("tools=[t]", "src = src.clone(tools=[])"), REPLACED, {"src", "a"}, True),
+        (_BUILDS.format("tools=[t]", "src = src.model_copy(update=x)"), REPLACED, {"src", "a"}, True),
+        (_BUILDS.format("tools=[t]", "src = src.clone(**x)"), REPLACED, {"src", "a"}, True),
+        (_BUILDS.format("tools=[t]", "src = src.clone(name='b', tools=[])"), REPLACED, {"src", "a"}, True),
+        (_BUILDS.format("tools=[t]", "\n\ndef f():\n    global src\n    src = harden(src)"), REPLACED, {"src", "a"}, True),
+        (_BUILDS.format("tools=[t]", "x.y = src\nx.y = x.y.clone(tools=[])"), REPLACED, {"src", "a"}, True),
+        # What built it is not shown to be a copy, or is not shown at all.
+        (_BUILDS.format("tools=[t]", "b = src.clone(name='c')\nb = harden(b)"), REPLACED, {"b", "c"}, False),
+        ("from agents import Agent\nx = Agent(name=x.name, tools=[])", REPLACED, set(), True),
+        ("x = x.clone(tools=[])", REPLACED, set(), True),
+        ("x.y = replace(x.y, tools=[])", REPLACED, set(), True),
+        ("from agents import Agent\n\n\ndef f():\n    return Agent(name='a')\n\n\nx = f()\nx = harden(x)", REPLACED, set(), True),
+        ("from agents import Agent\n\n\nasync def f():\n    return Agent(name='a')\n\n\nx = await f()\nx = harden(x)", REPLACED, set(), True),
+        ("from agents import Agent\nx = Agent[T](name='a')\nx = harden(x)", REPLACED, {"x", "a"}, True),
+        ("from agents import Agent\nx.y = Agent(name=z)\nx.y = harden(x.y)", REPLACED, set(), True),
         (
             "from agents import Agent\n\n\nclass A:\n    def __init__(self):\n        self.x = Agent(name='a')\n\n"
             "    def f(self):\n        self.x = self.x.clone(tools=[])",
-            REPLACED, {"a"}, False,
+            REPLACED, {"a"}, True,
         ),
     ],
 )
@@ -730,9 +813,58 @@ def test_a_change_names_the_object_its_module_shows(code, kind, names, own_list)
     assert (change.kind, change.names, change.own_list) == (kind, names, own_list)
 
 
+_MAKES = "from agents import Agent\n\n\ndef make():\n    return Agent(name='a')\n"
+
+
+@pytest.mark.parametrize(
+    ("modules", "builders"),
+    [
+        ([_MAKES], {"make"}),
+        (["from agents import Agent as A\n\n\ndef make():\n    return A()\n"], {"make", "A"}),
+        (["from agents import Agent\n\n\nclass B(Agent[T]):\n    pass\n\n\ndef make():\n    return B()\n"], {"make", "B"}),
+        (["from agents import Agent\n\n\nclass C:\n    async def make(self):\n        self.a = Agent()\n"], {"make"}),
+        # What gives back what another does, in whichever module.
+        ([_MAKES, "# Agent\ndef get():\n    return make()\n"], {"make", "get"}),
+        (["# Agent\nasync def get():\n    x = await make()\n    return x\n", _MAKES], {"make", "get"}),
+        ([_MAKES, "# Agent\nfrom a import make as made\n\n\ndef get():\n    return made()\n"], {"make", "made", "get"}),
+        # What only calls one gives back something else.
+        ([_MAKES, "# Agent\ndef ask():\n    x = make()\n    y = run(x)\n    return y\n"], {"make"}),
+        (["# Agent\ndef make():\n    return load()\n"], set()),
+    ],
+)
+def test_what_may_build_an_agent(modules, builders):
+    assert agent_builders([(ast.parse(code), code) for code in modules]) == builders
+
+
+def test_what_another_module_builds_an_agent_through():
+    made = "x = make()\nx = harden(x)\ny = other()\ny = harden(y)"
+    assert list_changes(ast.parse(made), made) == []
+    for code in (made, "from b import make as made\n" + made.replace("make()", "made()")):
+        [change] = list_changes(ast.parse(code), code, frozenset({"make"}))
+        assert (change.kind, code.splitlines()[change.line - 1], change.names) == (REPLACED, "x = harden(x)", frozenset())
+
+
 def test_a_name_replaced_again_and_again_is_one_change_each_time():
     code = "from agents import Agent\nsrc = Agent(name='a')\n" + "src = src.clone(tools=[])\n" * 100
     assert len(list_changes(ast.parse(code), code)) == 100
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        f"# Agent\nx.y = {_DEEP}",
+        f"# Agent\nx.y = x.y{_DEEP[4:]}",
+        f"# Agent\nx = x{_DEEP[4:]}",
+        f"# Agent\ndef f():\n    x = {_DEEP}\n    return {_DEEP}",
+        f"x.tools = {_DEEP}",
+        f"x.tools = {' + '.join(['a'] * 1200)}",
+        f"f({_DEEP}.tools)",
+        f"{_DEEP}.clone(tools=[])",
+    ],
+    ids=range(8),
+)
+def test_a_deep_expression_is_read(code):
+    list_changes(ast.parse(code), code)
 
 
 def _work(code: str) -> int:
@@ -768,6 +900,10 @@ def _work(code: str) -> int:
         lambda n: "from agents import Agent\nx.a = Agent(name='a')\n" + "x.a = x.a.clone(tools=[])\n" * n,
         lambda n: "from agents import Agent\nb = Agent(name='a')\n" + "x.a = b\n" * n + "x.a = x.a.clone(tools=[])\n" * n,
         lambda n: "from agents import Agent\n" + "make = other\n" * n + "".join(f"a{i} = make()\na{i}.tools.clear()\n" for i in range(n)),
+        lambda n: _MAKES + "a = make()\na = harden(a)\n" * n,
+        lambda n: _MAKES + "def f():\n" + "    a = make()\n    return a\n" * n + "a = f()\na = f(a)\n",
+        lambda n: _MAKES + "".join(f"def f{i}():\n    return f{i + 1}()\n" for i in range(n)) + f"def f{n}():\n    return make()\na = f0()\na = f0(a)\n",
+        lambda n: "a = a.clone(tools=[])\nb = a.clone(tools=[])\n" * n,
     ],
 )
 def test_twice_the_code_takes_twice_the_work(code):
@@ -824,8 +960,18 @@ def _change(kind=CHANGED, capabilities=("tools",), names=("a",), own_list=True) 
         ("app.py", _change(HANDED_ON, names=("a", "b")), False, True),
         # Another object's: no agent has that name there.
         ("other.py", _change(names=("b",)), False, True),
-        # Another name was given another object.
+        # Another name was given another object, which was a copy.
         ("app.py", _change(REPLACED, names=("c",), own_list=False), False, False),
+        # What a call built was replaced: it may be this agent, unless it is another.
+        ("app.py", _change(REPLACED, names=()), False, True),
+        ("other.py", _change(REPLACED, names=()), False, True),
+        ("app.py", _change(REPLACED, names=("c",)), False, True),
+        ("app.py", _change(REPLACED, names=("b",)), False, False),
+        # A copy is given a list of its own, where the agent is built: it may be run as this one.
+        ("app.py", _change(COPIED), False, True),
+        ("app.py", _change(COPIED, names=()), False, True),
+        ("app.py", _change(COPIED, names=("b",)), False, False),
+        ("other.py", _change(COPIED, names=()), False, False),
         # Another list of its own.
         ("app.py", _change(capabilities=("handoffs", "mcp_servers", "sub_agents")), False, False),
     ],
@@ -901,6 +1047,10 @@ def test_the_row_names_the_change_that_is_surest():
         [row], _ = compare(base, head)
         assert row["uncertainty"]["base"] == [_DOUBT, said]
         del base.changes[at]
+    base.changes = {"app.py": [_change(COPIED, names=())]}
+    [row], _ = compare(base, head)
+    assert row["uncertainty"]["base"] == [_DOUBT, "A copy of an object is given its own tools at app.py:12; it may be of this agent."]
+    base.changes = {}
     # None seen: the one a reader recorded, and what was not read.
     recorded = "An object's tools, handoffs, MCP servers or sub-agents are changed at aa.py:7."
     base.gap(recorded, source="aa.py")
@@ -950,6 +1100,8 @@ READ = {
     "linked test": ({}, {"tests/test_z.py": "nowhere.py"}, 100, {}),
     "installed": ({"node_modules/z.py": "", "env/pyvenv.cfg": "", "env/z.py": "", ".cache/z.py": ""}, {}, 100, {}),
     "not Python": ({"z.txt": "def f(:\n"}, {}, 100, {}),
+    "test data": ({"fixtures/z.py": "def f(:\n", "a/testdata/b/z.py": "", "golden/z.py": ""}, {}, 100, {}),
+    "test data in a submodule": ({}, {}, 100, {"app/fixtures": "a" * 40}),
     "submodule outside the scope": ({}, {}, 100, {"vendor": "a" * 40}),
 }
 _RUN = "def main():\n    Runner.run_sync(src, 'hi')"
@@ -988,6 +1140,22 @@ def test_a_side_not_all_read_withholds_a_row_only_1147_states(tmp_path, framewor
         # A row `main` states, it states whatever else was not read.
         row = _changed_with(tmp_path / "stated", framework, "", side, left)
         assert (row["change"], row["uncertainty"], row["caveats"]) == ("changed", {}, [])
+
+
+@FRAMEWORKS
+@pytest.mark.parametrize("side", ["base", "head"])
+def test_a_file_nested_too_deep_to_read_is_not_read(tmp_path, monkeypatch, framework, side):
+    def overflow(tree, text, *args):
+        if text.startswith("# deep"):
+            raise RecursionError
+        return list_changes(tree, text, *args)
+
+    monkeypatch.setattr(application_diff, "list_changes", overflow)
+    left = [{"z.py": "# deep\n"}]
+    row = _changed_with(tmp_path / "doubted", framework, _RUN, side, left)
+    assert (row["change"], "z.py" in row["uncertainty"][side][-1]) == ("not_established", True)
+    row = _changed_with(tmp_path / "stated", framework, "", side, left)
+    assert (row["change"], row["uncertainty"], row["caveats"]) == ("changed", {}, [])
 
 
 @FRAMEWORKS

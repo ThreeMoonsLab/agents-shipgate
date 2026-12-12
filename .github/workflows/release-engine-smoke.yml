@@ -46,7 +46,7 @@ jobs:
               output.write(f"wheel_filename={wheel.name}\n")
               output.write(f"wheel_sha256={hashlib.sha256(wheel.read_bytes()).hexdigest()}\n")
           PY
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: unqualified-engine-wheel
           path: smoke-dist/*.whl
@@ -110,7 +110,7 @@ jobs:
           LOCAL_PYTHON: ${{ steps.local.outputs.python }}
         run: |
           "${LOCAL_PYTHON}" scripts/release_engine_smoke.py compare > .shipgate-smoke/distribution-evidence.json
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
           name: unqualified-engine-smoke

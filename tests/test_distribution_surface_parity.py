@@ -193,6 +193,7 @@ SURFACES: tuple[Surface, ...] = (
             "src/agents_shipgate/cli/application_diff.py",
             "src/agents_shipgate/cli/application_caveats.py",
             "src/agents_shipgate/cli/application_evidence.py",
+            "src/agents_shipgate/cli/application_uses.py",
             "src/agents_shipgate/cli/application_scope.py",
             "src/agents_shipgate/cli/application_summary.py",
             "src/agents_shipgate/inputs/tool_reach.py",
