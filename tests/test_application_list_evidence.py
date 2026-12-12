@@ -382,6 +382,7 @@ OUTSIDE = {
     "a module that imports itself": ({"tqdm.py": "import tqdm\n\ntqdm = tqdm.tqdm\n", "main.py": "import pkg.app\nimport tqdm\n\ntqdm = tqdm.tqdm\n"}, STATED_FREE),
     "its module's name read": ({"main.py": "import pkg.app\n\nprint(pkg.app.__name__, pkg.__file__)\n"}, STATED_FREE),
     "a package's submodule under another name": ({"pkg/__init__.py": "def __getattr__(name):\n    if name == 'agent_module':\n        from . import app\n        return app\n    raise AttributeError(name)\n"}, CAVEAT),
+    "a package's function giving back its submodule": ({"pkg/__init__.py": "def load(name):\n    if name == 'app':\n        from . import app\n        return app\n    raise AttributeError(name)\n"}, CAVEAT),
     "a package's every attribute its submodule": ({"pkg/__init__.py": "def __getattr__(name):\n    from . import app\n    return app\n"}, CAVEAT),
     # A class from a base of another module that may stand in for another object.
     "a local class from a stand-in base elsewhere": ({"base.py": "class Base:\n    def __getattr__(self, name):\n        return getattr(self.held, name)\n", "main.py": "from base import Base\n\n\nclass Proxy(Base):\n    pass\n\n\nProxy().tools.pop(0)\n"}, CAVEAT),
