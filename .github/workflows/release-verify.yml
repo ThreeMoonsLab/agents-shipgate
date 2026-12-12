@@ -190,7 +190,7 @@ jobs:
           printf '%s\n' "${TESTED_SHA}" > suite-evidence/source-sha.txt
 
       - name: Upload this shard's evidence
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: release-suite-evidence-${{ matrix.shard }}
           path: suite-evidence/
@@ -384,7 +384,7 @@ jobs:
         # Read beside the readiness summary's two dependency audit rows; see
         # docs/release-runbook.md. Uploaded when an audit fails as well.
         if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: release-dependency-audit
           path: ${{ runner.temp }}/dependency-audit/
@@ -867,7 +867,7 @@ jobs:
           } >> "${GITHUB_OUTPUT}"
 
       - name: Upload candidate bundle
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: ${{ steps.handoff.outputs.artifact_name }}
           path: candidate/
