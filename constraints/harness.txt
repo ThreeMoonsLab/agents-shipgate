@@ -167,13 +167,13 @@ cffi==2.1.1 ; platform_python_implementation != 'PyPy' \
     # via
     #   -c constraints/dev.txt
     #   cryptography
-claude-agent-sdk==0.2.183 \
-    --hash=sha256:6e40affc389a5adf08a86796eb75629b6314ba3ea9fd0e6018916182114f02a5 \
-    --hash=sha256:9b0714ebd3ba95328382922b9aba5ca447291e89090b7c9dfb2698e929c3d720 \
-    --hash=sha256:9b739884f6918bae22aff46c507aec7b45d0f97b2165ce20f4e4321eb4d86f4c \
-    --hash=sha256:a53b01ab0c47feca096d4df77357f47ee93329bd773c5293d64f63d83c180767 \
-    --hash=sha256:c65077522414d2119579de0df45d6c4d9f0bf7d400d0b5dcb1f2a2c440d7717c \
-    --hash=sha256:faa69a49e590471831dfe1c598d72ecbe89d9500e149c0c010824d2a286e0127
+claude-agent-sdk==0.2.190 \
+    --hash=sha256:0d40e1bb81156e71863d0e1ac4ab430836d898948b7ec0e55875d9c6eede8a72 \
+    --hash=sha256:1e703ec21e9d2890115dc07a002daff5068800fa6a86582293497d2e02b501c4 \
+    --hash=sha256:6ae114d35232564380539dcea381abe961f6fac511564a334f50faa0987bcdb9 \
+    --hash=sha256:dcc13d12fa9e6eebe830bef1e880174933141cd878e0f7da5d260bb7eab8ef94 \
+    --hash=sha256:fa0a6c908f6874a0712070877d3a4ed35b9813448f1ef0e8d5c6657e9e8288e0 \
+    --hash=sha256:fc47be7d01732dbdd59cc97f9131c6fa211496e2038d6c8b6217fdc9cca48f7b
     # via -r harness/requirements.txt
 click==8.5.1 ; sys_platform != 'emscripten' \
     --hash=sha256:8bb5376d2006950386f8c6427613334a2acadc5f559cb80e638d00b4df957e37 \
