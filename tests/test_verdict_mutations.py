@@ -1,4 +1,4 @@
-"""Run the surviving mutations reported in #1155 against their regressions."""
+"""Six reported survivors from #1155 plus ten reproducible verdict checks."""
 
 from __future__ import annotations
 
@@ -58,6 +58,65 @@ MUTATIONS = [
     ),
 ]
 
+# The original ten killed edits were not published. Keep these additional
+# controls explicit so a future run can reproduce exactly the same sixteen.
+DECISION_MUTATIONS = [
+    (
+        'if blockers:\n        decision = "blocked"',
+        'if blockers:\n        decision = "insufficient_evidence"',
+        "blockers_outrank_insufficient_evidence",
+    ),
+    (
+        'decision = "review_required"\n    elif has_binding_gaps:',
+        'decision = "insufficient_evidence"\n    elif has_binding_gaps:',
+        "active_high_review_finding_outranks_insufficient_evidence",
+    ),
+    (
+        'finding.baseline_status != "matched" and finding.severity in blocker_severities',
+        "finding.severity in blocker_severities",
+        "baseline_matched_critical_only_is_review_required",
+    ),
+    (
+        'if finding.baseline_status != "matched" and finding.severity in blocker_severities:',
+        'if finding.baseline_status != "matched" and finding.severity == "critical":',
+        "explicit_fail_on_high_with_high_finding_blocks",
+    ),
+    (
+        'decision = "insufficient_evidence"\n    elif has_policy_gaps:',
+        'decision = "passed"\n    elif has_policy_gaps:',
+        "missing_semantic_assessment_is_zero_tolerance_ie_and_strict_failure",
+    ),
+    (
+        "        or has_semantic_review_concerns\n",
+        "",
+        "known_unscoped_authority_routes_to_review_not_ie",
+    ),
+    (
+        "or evidence.low_confidence_tool_count >= _low_confidence_tool_threshold",
+        "or evidence.low_confidence_tool_count > _low_confidence_tool_threshold",
+        "majority_low_confidence_tools_is_insufficient_evidence",
+    ),
+    (
+        "or evidence.source_warning_count > _MAX_TOLERATED_SOURCE_WARNINGS",
+        "or evidence.source_warning_count >= _MAX_TOLERATED_SOURCE_WARNINGS",
+        "three_source_warnings_is_review_required",
+    ),
+    (
+        "or evidence.source_warning_count > 0\n    ):",
+        "or evidence.source_warning_count > 1\n    ):",
+        "one_source_warning_is_review_required",
+    ),
+    (
+        'gap.kind == "source_warning" and gap.next_action.kind == "provide_source"',
+        'gap.kind == "source_warning" and gap.next_action.kind == "review"',
+        "diff_reference_degradation_uses_typed_action_kind_for_ie",
+    ),
+]
+MUTATIONS.extend(
+    ("ci/release_decision.py", old, new, "tests/test_release_decision.py::test_" + test)
+    for old, new, test in DECISION_MUTATIONS
+)
+
 
 def run_case(root: Path, node_id: str) -> subprocess.CompletedProcess[str]:
     child_env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
@@ -77,7 +136,8 @@ def run_case(root: Path, node_id: str) -> subprocess.CompletedProcess[str]:
 @pytest.mark.parametrize(
     "path,original,replacement,node_id",
     MUTATIONS,
-    ids=["missing-base", "deleted-policy", "host-coverage", "openshell-input", "namespace", "mcp-stat"],
+    ids=["missing-base", "deleted-policy", "host-coverage", "openshell-input", "namespace", "mcp-stat"]
+    + [test for _, _, test in DECISION_MUTATIONS],
 )
 def test_verdict_regression_rejects_its_mutation(tmp_path, path, original, replacement, node_id):
     # The root pytest setup deliberately loads its own source directory. Give

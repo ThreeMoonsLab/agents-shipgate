@@ -1,0 +1,282 @@
+{
+  "query": "Six development cases from #1169. Nonblind agent observations from #1147.",
+  "retrieved_at": "2026-12-11",
+  "complete": true,
+  "cursor": null,
+  "next_cursor": null,
+  "members": [
+    {
+      "slug": "jpka_attest-3",
+      "repository": "jpka/attest",
+      "number": 3,
+      "state": "merged",
+      "merge_base": "10e1f949d48b5349a180677c41c4ba30deab943d",
+      "head": "cab295001ec01e7fca388acee67842c6f53b5150",
+      "review": {
+        "framework": "google_adk",
+        "scope": "Orchestrator memory tools",
+        "trigger": "direct-attribute-list",
+        "reviewer": "Codex using #1147 source notes",
+        "level": "agent_reviewed",
+        "unknowns": "Backend behavior is outside this review.",
+        "sources": [
+          {
+            "side": "head",
+            "path": "agents/attest_orchestrator/agent.py",
+            "line": 149
+          },
+          {
+            "side": "head",
+            "path": "agents/attest_orchestrator/agent.py",
+            "line": 150
+          }
+        ],
+        "expected_changes": [
+          {
+            "agent": "attest_orchestrator",
+            "tool": "remember_firm_finding",
+            "change": "added"
+          },
+          {
+            "agent": "attest_orchestrator",
+            "tool": "recall_firm_memory",
+            "change": "added"
+          }
+        ]
+      }
+    },
+    {
+      "slug": "kkmiecik-coder_CRM-5",
+      "repository": "kkmiecik-coder/CRM",
+      "number": 5,
+      "state": "merged",
+      "merge_base": "dae503cc671cc4a3c6fae9aaa9520464cfdfd74d",
+      "head": "0935d0931c58a75294b8c54239eb8ddf642558ed",
+      "review": {
+        "framework": "openai_agents_sdk",
+        "scope": "Wycena tool list and definitions",
+        "trigger": "imported-tool-list",
+        "reviewer": "Codex using #1147 source notes",
+        "level": "agent_reviewed",
+        "unknowns": "The completeness of other imported bindings remains open.",
+        "sources": [
+          {
+            "side": "head",
+            "path": "integrations/chat_bridge/bots_pro/agenci.py",
+            "line": 91
+          },
+          {
+            "side": "head",
+            "path": "integrations/chat_bridge/bots_pro/narzedzia.py",
+            "line": 207
+          },
+          {
+            "side": "head",
+            "path": "integrations/chat_bridge/bots_pro/narzedzia.py",
+            "line": 251
+          },
+          {
+            "side": "head",
+            "path": "integrations/chat_bridge/bots_pro/narzedzia.py",
+            "line": 336
+          },
+          {
+            "side": "head",
+            "path": "integrations/chat_bridge/bots_pro/narzedzia.py",
+            "line": 596
+          },
+          {
+            "side": "head",
+            "path": "integrations/chat_bridge/bots_pro/narzedzia.py",
+            "line": 617
+          },
+          {
+            "side": "head",
+            "path": "integrations/chat_bridge/bots_pro/narzedzia.py",
+            "line": 619
+          },
+          {
+            "side": "head",
+            "path": "integrations/chat_bridge/bots_pro/narzedzia.py",
+            "line": 620
+          }
+        ],
+        "expected_changes": [
+          {
+            "agent": "Wycena",
+            "tool": "wyslij_obraz",
+            "change": "added",
+            "in_summary": true
+          },
+          {
+            "agent": "Wycena",
+            "tool": "policz_wycene",
+            "change": "changed",
+            "in_summary": true
+          },
+          {
+            "agent": "Wycena",
+            "tool": "policz_wysylke",
+            "change": "changed",
+            "in_summary": true
+          },
+          {
+            "agent": "Wycena",
+            "tool": "znajdz_klienta",
+            "change": "changed",
+            "in_summary": true
+          }
+        ]
+      }
+    },
+    {
+      "slug": "Tiendat2703_MIS_TALENT-7",
+      "repository": "Tiendat2703/MIS_TALENT",
+      "number": 7,
+      "state": "merged",
+      "merge_base": "420f570c9b800d54b9d3c0b2857339b2eb12445c",
+      "head": "da7034ae6ea4fc492ceb969a759a7d156e435d56",
+      "review": {
+        "framework": "openai_agents_sdk",
+        "scope": "Preflight direct list and conditional finance list",
+        "trigger": "conditional-unpacking",
+        "reviewer": "Codex using #1147 source notes",
+        "level": "agent_reviewed",
+        "unknowns": "Other conditional bindings remain open.",
+        "sources": [
+          {
+            "side": "head",
+            "path": "app/Agent/financeAgent.py",
+            "line": 100
+          },
+          {
+            "side": "head",
+            "path": "app/Agent/financeAgent.py",
+            "line": 125
+          },
+          {
+            "side": "head",
+            "path": "app/tools/FinanceAgent/tools.py",
+            "line": 74
+          },
+          {
+            "side": "head",
+            "path": "app/tools/FinanceAgent/tools.py",
+            "line": 162
+          }
+        ],
+        "expected_changes": [
+          {
+            "agent": "Finance_Agent_Preflight",
+            "tool": "load_service_catalog",
+            "change": "added"
+          },
+          {
+            "agent": "Finance_Agent_Preflight",
+            "tool": "load_and_validate",
+            "change": "changed"
+          },
+          {
+            "agent": "Finance_Agent",
+            "tool": "load_and_validate",
+            "change": "changed"
+          }
+        ]
+      }
+    },
+    {
+      "slug": "cuppibla_adk_tutorial-9",
+      "repository": "cuppibla/adk_tutorial",
+      "number": 9,
+      "state": "open",
+      "merge_base": "c57a9f3a06a085873a2bf3835f65029ab73c9224",
+      "head": "65678d1cf0eb6466e4a4a48287ddbf969965ca2e",
+      "review": {
+        "framework": "google_adk",
+        "scope": "Refiner list",
+        "trigger": "direct-tool-list",
+        "reviewer": "Codex using #1147 source notes",
+        "level": "agent_reviewed",
+        "unknowns": "No claim about workflow execution.",
+        "sources": [
+          {
+            "side": "head",
+            "path": "b3_loop_agent/agents.py",
+            "line": 15
+          },
+          {
+            "side": "head",
+            "path": "b3_loop_agent/agents.py",
+            "line": 53
+          }
+        ],
+        "expected_changes": [
+          {
+            "agent": "refiner_agent",
+            "tool": "update_plan",
+            "change": "added"
+          }
+        ]
+      }
+    },
+    {
+      "slug": "buriro-ezekia_cinescout-ai-9",
+      "repository": "buriro-ezekia/cinescout-ai",
+      "number": 9,
+      "state": "merged",
+      "merge_base": "47a1cabd70ec48fdad5c5eee0560df006e400949",
+      "head": "24d9459d4db0d54f0e129fd2a014f4c4c2b15a87",
+      "review": {
+        "framework": "google_adk",
+        "scope": "Forwarded specialist tools",
+        "trigger": "forwarded-tool-list",
+        "reviewer": "Codex using #1147 source notes",
+        "level": "agent_reviewed",
+        "unknowns": "The separate Workflow transition is outside this assertion.",
+        "sources": [
+          {
+            "side": "head",
+            "path": "app/phase2/agent.py",
+            "line": 49
+          },
+          {
+            "side": "head",
+            "path": "app/phase2/agent.py",
+            "line": 81
+          }
+        ],
+        "expected_changes": [
+          {
+            "agent": "adk_agent",
+            "tool": "create_parallel_search_toolset()",
+            "change": "no_removal"
+          }
+        ]
+      }
+    },
+    {
+      "slug": "ZeroRuntimeAI_zeroruntime-python-examples-1",
+      "repository": "ZeroRuntimeAI/zeroruntime-python-examples",
+      "number": 1,
+      "state": "merged",
+      "merge_base": "fa4f4c5a86171d378ea0570d10f7720031cc154f",
+      "head": "fa88cb7de58b23ea48b176bb542133b12b0ccfaf",
+      "review": {
+        "framework": "unsupported",
+        "scope": "Unsupported zrt import control",
+        "trigger": "unsupported-framework",
+        "reviewer": "Codex using #1147 source notes",
+        "level": "agent_reviewed",
+        "unknowns": "No claim about capability changes.",
+        "sources": [
+          {
+            "side": "head",
+            "path": "avatars/avatar_anam_cascade.py",
+            "line": 10
+          }
+        ],
+        "expected_changes": []
+      }
+    }
+  ]
+}

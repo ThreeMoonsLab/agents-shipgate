@@ -187,6 +187,12 @@ of the text from `## Definitions` up to `## Every release`, and of
 
 ## Every release
 
+For the #830 application clause, see the [release evidence procedure](release-review.md).
+Retained runs now include UTC times, the full-stream traceback flag,
+structured refusal metadata and a completion receipt binding the inputs,
+index and each member's saved artifacts. Historical runs without those
+receipts remain development evidence.
+
 [`docs/release-runbook.md`](../../docs/release-runbook.md) runs both corpora
 with the release build, hand-scores every member whose answer changed since
 the previous ledger (a score names the `answer_id` it judged: the digest of
@@ -214,6 +220,12 @@ from 4/49 and 3/49, because no answer establishes a row. Every change
 appears only as a `not_established` candidate, and four members exceed
 the 900 s cap. Its 49 answers equal `main`'s at `952a74cfeb`; #1001 tracks
 the gates and #1046 the speed.
+
+The [December 11 engineering replay](results/sdk-list-review.md) measured
+the integrated PRs and an SDK reader correction on the development pins.
+It records every timeout and the five historical statements still withheld.
+Its observations are unscored. The November ledger remains the prior
+released-build measurement.
 
 The [2026-10-05 development ledger](results/2026-10-05-0e58e6ff.md)
 measures `main` at `0e58e6ff`: Q1 is 4/49 and Q2 is 3/49, each up by two

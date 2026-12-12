@@ -22,7 +22,12 @@ def _write_lock(root: Path, filename: str, *pins: str) -> None:
     )
 
 
-def test_real_pip_audit_queries_the_locked_build_version(tmp_path: Path, monkeypatch) -> None:
+@pytest.mark.parametrize(("subject", "affected"), [
+    ("test-build", ("test-only", "4.0")),
+    ("test-build", ("build-only", "1.0")),
+    ("release-publishing", ("publish-only", "3.0")),
+])
+def test_real_pip_audit_queries_the_locked_version(tmp_path: Path, monkeypatch, subject, affected) -> None:
     from pip_audit import _cli
     from pip_audit._dependency_source import requirement
     from pip_audit._service import PyPIService
@@ -33,14 +38,15 @@ def test_real_pip_audit_queries_the_locked_build_version(tmp_path: Path, monkeyp
         tmp_path, "build-backend.txt", "shared==1.0", "build-only==1.0; python_version >= '3.12'",
         "build-only==2.0; python_version < '3.12'", "    indented-build==5.0",
     )
+    _write_lock(tmp_path, "release-publish.txt", "publish-only==3.0")
     queried = set()
 
     def query(self, dependency):
         pin = (dependency.canonical_name, str(dependency.version))
         queried.add(pin)
         findings = []
-        if pin == ("build-only", "1.0"):
-            findings.append(VulnerabilityResult("TEST-ADVISORY", "Fixture only", [Version("2.0")], set()))
+        if pin == affected:
+            findings.append(VulnerabilityResult("TEST-ADVISORY", "Fixture only", [Version("9.0")], set()))
         return dependency, findings
 
     def unexpected_resolution(*args, **kwargs):
@@ -61,15 +67,20 @@ def test_real_pip_audit_queries_the_locked_build_version(tmp_path: Path, monkeyp
     monkeypatch.setattr(audit_dependency_locks, "subprocess", SimpleNamespace(run=run))
 
     out = tmp_path / "evidence"
-    assert audit_dependency_locks.audit(tmp_path, out, "test-build") == 1
-    assert queried == {("build-only", "1.0"), ("indented-build", "5.0"), ("shared", "1.0"), ("test-only", "4.0")}
+    assert audit_dependency_locks.audit(tmp_path, out, subject) == 1
+    if subject == "test-build":
+        assert queried == {("build-only", "1.0"), ("indented-build", "5.0"), ("shared", "1.0"), ("test-only", "4.0")}
+        locks = ("constraints/dev.txt", "constraints/build-backend.txt")
+    else:
+        assert queried == {("publish-only", "3.0")}
+        locks = ("constraints/release-publish.txt",)
     evidence = json.loads((out / "evidence.json").read_bytes())
     assert evidence["status"] == "findings"
     assert evidence["finding_count"] == 1
     assert evidence["inventory_sha256"] == hashlib.sha256((out / "requirements.txt").read_bytes()).hexdigest()
     assert evidence["locks"] == [
         {"path": name, "sha256": hashlib.sha256((tmp_path / name).read_bytes()).hexdigest()}
-        for name in ("constraints/dev.txt", "constraints/build-backend.txt")
+        for name in locks
     ]
 
 

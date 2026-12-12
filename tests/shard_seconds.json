@@ -152,7 +152,7 @@
   "tests/test_diff_phase_timing.py": 11.7,
   "tests/test_direct_operator_constructor_ownership.py": 0.7,
   "tests/test_directory_reader_identity.py": 1.2,
-  "tests/test_discovery_scope.py": 252.2,
+  "tests/test_discovery_scope.py": 539.1,
   "tests/test_distribution_surface_parity.py": 3.0,
   "tests/test_docs_links.py": 0.0,
   "tests/test_documentation_checks.py": 0.0,
@@ -475,13 +475,20 @@
   "tests/test_import_layers.py": 3.0,
   "tests/test_config_error_attribution.py": 66.2,
   "tests/test_workflow_hardening.py": 1.1,
-  "tests/test_action_check_run_evidence.py": 189.7,
+  "tests/test_action_check_run_evidence.py": 520.1,
   "tests/test_validation_error_messages.py": 6.9,
   "tests/test_application_observed_rows.py": 71.3,
   "tests/test_application_list_changes.py": 338.2,
   "tests/test_application_evidence.py": 302.4,
   "tests/test_application_list_evidence.py": 165.7,
-  "tests/test_application_outside_callers.py": 388.9
+  "tests/test_application_outside_callers.py": 388.9,
+  "tests/test_application_release_review.py": 0.0,
+  "tests/test_application_scaling.py": 9.8,
+  "tests/test_mixed_diff.py": 19.7,
+  "tests/test_nested_dictionary_tools.py": 16.4,
+  "tests/test_oss_discover.py": 0.1,
+  "tests/test_oss_loop.py": 0.9,
+  "tests/test_sdk_builder_lists.py": 89.0
  },
  "measured_at": "cbff1ef0b101",
  "measurement": {
@@ -1113,6 +1120,36 @@
    "case_count": 278,
    "command": "the SHIPGATE_TIMING line the pull-request suite prints for this file",
    "time_basis": "CI worker seconds under coverage, four workers"
+  },
+  {
+   "source": "junit",
+   "measured_at": "705178c46e5e with application review and benchmark increments",
+   "report_sha256": "eff040fef86c7ad7e7565c83439cc31975b91681cbd7d94b14dbb9294b42c1ee",
+   "files": {
+    "tests/test_application_release_review.py": 0.0,
+    "tests/test_application_scaling.py": 9.8,
+    "tests/test_mixed_diff.py": 19.7,
+    "tests/test_nested_dictionary_tools.py": 16.4,
+    "tests/test_oss_discover.py": 0.1,
+    "tests/test_oss_loop.py": 0.9,
+    "tests/test_sdk_builder_lists.py": 62.5
+   },
+   "case_count": 224,
+   "command": "python -m pytest tests/test_application_release_review.py tests/test_application_scaling.py tests/test_mixed_diff.py tests/test_nested_dictionary_tools.py tests/test_oss_discover.py tests/test_oss_loop.py tests/test_sdk_builder_lists.py -n 2 -m \"not perf and not slow\" --junitxml=application-review-increments.xml",
+   "time_basis": "JUnit testcase time; original full-suite measurements retained"
+  },
+  {
+   "source": "ci_file_timing",
+   "measured_at": "c31b890c616f, CI run 48998550306 attempt 1 suite (2), job 150709476695",
+   "report_sha256": "0369422b980cb92753a27cdc89661595494e280ce322c7d2deac250357ce7c1f",
+   "files": {
+    "tests/test_action_check_run_evidence.py": 520.1,
+    "tests/test_discovery_scope.py": 539.1,
+    "tests/test_sdk_builder_lists.py": 89.0
+   },
+   "case_count": 195,
+   "command": "The three complete_file lines in log order, starting at SHIPGATE_TIMING and ending with LF each",
+   "time_basis": "CI worker seconds under coverage, four workers. All three files completed before the job timed out."
   }
  ]
 }

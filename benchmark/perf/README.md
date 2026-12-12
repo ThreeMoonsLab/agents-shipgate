@@ -158,3 +158,48 @@ historical comparisons. The current set:
 
 Adding a new phase is fine (just add the `with _perf.phase(...)` block).
 Renaming an existing one needs a corresponding edit here.
+
+## Application scaling
+
+The [SDK test templates](../../tests/fixtures/application_scaling/) are
+read as text only. The benchmark writes agents into temporary repositories
+and never imports them. The repository's own release manifest continues
+to describe its Codex plugin.
+
+From the checkout root, choose the workload for
+[#1046](https://github.com/ThreeMoonsLab/agents-shipgate/issues/1046).
+
+```bash
+python benchmark/perf/application_scaling.py --engine ./shipgate
+python benchmark/perf/application_scaling.py --engine ./shipgate --scenario dense --sizes 30 --timeout 60
+```
+
+The default sparse smoke check generates 30, 100 and 300 Python files. One
+SDK agent uses a helper at the start of a chain. The remaining files exercise
+discovery and the caller census. This measures growth in package size with a
+fixed number of agents.
+
+The opt-in dense reconstruction uses 30 application modules by default. Each
+has 500 lines of Python, including a literal lookup table, three decorated
+tools, one agent and four relative imports. Four small helper modules and a
+package initializer sit outside that count. The last agent gains one tool in
+a one-line edit. The original private review fixture is unavailable. This
+models the reported shape without claiming identical source or timing.
+To probe larger workloads, use `--scenario dense --sizes 30 100 300`.
+Dense runs stop before the next size after a missed target.
+
+Each run uses a temporary Git repository and fixed commit timestamps.
+The engine must observe the changed tool in the static scan's
+`tool_catalog` and return an established `support` / `cancel_order` addition
+in the committed application comparison. The generated manifest makes no
+claim about deployed agent bindings. The release inventory can therefore be
+empty even when the catalog contains every tool. The JSON output reports
+both counts, the two commit IDs, elapsed time and raw output hashes. Report
+paths and run identifiers can affect these hashes.
+
+The CLI evaluates scan and diff separately against a provisional 60-second
+target each. A miss exits 1. A timeout records the operation as timed out,
+retains the other operation's result and leaves the missing hash null.
+The timeout defaults to 300 seconds per command. The automated smoke test
+checks correctness, while the CLI measures the target pending calibration
+on CI hardware. Avoid comparing results across hosts or against real PRs.

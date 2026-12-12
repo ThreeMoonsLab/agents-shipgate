@@ -40,8 +40,9 @@ Oct 14 / Nov 13 / Dec 13 are evidence checkpoints, not release promises.
 No ten-case value, external adoption or qualification claim is made.
 
 Status as of 2026-09-27: #870 closed #787; #871 merged `diff --application`
-(not yet released), an advisory application comparison with its own JSON
-schema; #873 closed #580, #877 extended its reach and #879 closed #864. #868,
+(not yet released), an advisory application comparison with versioned JSON
+output. See the [current schema index](docs/schemas.md) for both diff modes.
+#873 closed #580, #877 extended its reach and #879 closed #864. #868,
 #655, #867, #865, #866, #610, #795, #812, #780, #369 and #830 remain open.
 
 <a id="lead-wedge-focus"></a>

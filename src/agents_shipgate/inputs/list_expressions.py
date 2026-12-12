@@ -44,6 +44,7 @@ from agents_shipgate.core.privacy import redact_and_truncate, redact_text, trunc
 from agents_shipgate.core.static_inputs import active_static_input_snapshot
 from agents_shipgate.inputs.common import list_input_directory
 from agents_shipgate.inputs.python_imports import (
+    LOCAL_BINDING,
     MODULE_NOT_FOUND,
     ImportResolver,
     PythonModule,
@@ -139,6 +140,24 @@ class ListMember:
     #: The invocation whose original AST supplied this member. It is source
     #: provenance, not an additional membership condition.
     invocation: Invocation | None = None
+    #: A definition owned by a factory's literal tool dictionary and proven
+    #: independent of the factory invocation by the list reader.
+    returned_tool: Resolution | None = None
+
+    def resolve_tool(self, calls: BuilderCalls) -> Resolution:
+        """A caller-local function needs a separate proof of its closure."""
+        assert self.module is not None
+        if self.returned_tool is not None:
+            return self.returned_tool
+        resolved = calls.resolve(self.module, self.expr)
+        definition, home = resolved.definition, resolved.module
+        if definition is None or home is None or definition in home.tree.body:
+            return resolved
+        return Resolution(
+            reference=resolved.reference, reason=LOCAL_BINDING,
+            detail=f"the caller-local tool at {home.ref}:{definition.lineno} has an enclosing closure, "
+            "which this increment does not follow",
+        )
 
 
 @dataclass(frozen=True)
@@ -174,10 +193,22 @@ class ListResolution:
             self.followed or other.followed,
         )
 
+    def with_returned_tools(
+        self, proven: dict[ast.expr, Resolution], invocation: Invocation,
+    ) -> ListResolution:
+        """Keep caller-written defaults separate from the factory's tools."""
+        if not proven:
+            return self
+        return replace(self, members=tuple(
+            replace(member, module=invocation.module, returned_tool=proven[member.expr])
+            if member.expr in proven and member.invocation is invocation else member
+            for member in self.members
+        ))
+
     def under(self, condition: str) -> ListResolution:
         return ListResolution(
             tuple(
-                ListMember(m.expr, m.module, tuple(dict.fromkeys((condition, *m.conditions))), m.via, m.invocation)
+                replace(m, conditions=tuple(dict.fromkeys((condition, *m.conditions))))
                 for m in self.members
             ),
             self.unresolved,
@@ -187,7 +218,7 @@ class ListResolution:
     def through(self, step: str) -> ListResolution:
         return ListResolution(
             tuple(
-                ListMember(m.expr, m.module, m.conditions, (step, *m.via), m.invocation)
+                replace(m, via=(step, *m.via))
                 for m in self.members
             ),
             self.unresolved,
@@ -271,6 +302,14 @@ def parameter_left_alone(
     ``bindings`` answers for the function's own module.
     """
 
+    return _parameter_uses(
+        function, name, call_reads or (lambda call, *_: leaves_arguments_alone(call, bindings)),
+    )
+
+
+def _parameter_uses(
+    function: ast.FunctionDef | ast.AsyncFunctionDef, name: str, call_reads: CallReads,
+) -> bool:
     parents = {child: node for node in ast.walk(function) for child in ast.iter_child_nodes(node)}
     for node in ast.walk(function):
         if isinstance(node, ast.Global | ast.Nonlocal) and name in node.names:
@@ -278,13 +317,40 @@ def parameter_left_alone(
         if isinstance(node, ast.Name) and node.id == name:
             if not isinstance(node.ctx, ast.Load):
                 return False
-            if not read_only_use(
-                node,
-                parents,
-                call_reads or (lambda call, *_: leaves_arguments_alone(call, bindings)),
-            ):
+            if not read_only_use(node, parents, call_reads):
                 return False
     return True
+
+
+def _refused_before_call(function: ast.FunctionDef | ast.AsyncFunctionDef, name: str) -> bool:
+    """Only a definite refusal before the first nested call can skip indexing.
+
+    For example, a parameter used as the receiver of an unknown method is
+    already unsafe. On reaching a call argument we need the original foreign
+    view and invocation order. This probe can never grant a read.
+    """
+    needs_call = False
+
+    def stop_at_call(call: ast.Call, position: int | None, keyword: str | None) -> bool:
+        nonlocal needs_call
+        needs_call = True
+        return False
+
+    return not _parameter_uses(function, name, stop_at_call) and not needs_call
+
+
+def _passed_parameter(
+    function: ast.FunctionDef | ast.AsyncFunctionDef, call: ast.Call,
+    position: int | None, keyword: str | None,
+) -> str | None:
+    positional = [*function.args.posonlyargs, *function.args.args]
+    if position is not None:
+        if position >= len(positional) or any(isinstance(arg, ast.Starred) for arg in call.args[:position]):
+            return None
+        return positional[position].arg
+    if keyword in {arg.arg for arg in [*positional, *function.args.kwonlyargs]}:
+        return keyword
+    return None
 
 
 def read_only_use(
@@ -1257,12 +1323,15 @@ class ListExpressions:
         module: PythonModule | None,
         resolver: ImportResolver | None,
         agent_reads: AgentReads,
+        sdk_tools: bool = False,
         cache: ListCache | None = None,
         builder_calls: BuilderCalls | None = None,
         module_agent_reads: Callable[[PythonModule, ast.Call, str | None], bool] | None = None,
     ) -> None:
         self._resolver = resolver
         self._agent_reads = agent_reads
+        self._sdk_tools = sdk_tools
+        self._nested_groups: dict[ast.AST, dict[ast.expr, Resolution]] = {}
         self._module_agent_reads = module_agent_reads
         self._checking_constructor_namespaces = False
         self._checking_handle_owners: set[tuple[int, int, str, bool, bool, bool]] = set()
@@ -1288,9 +1357,7 @@ class ListExpressions:
     @property
     def calls(self) -> BuilderCalls | None:
         if self._builder_calls is None and self._resolver is not None:
-            from agents_shipgate.inputs.builder_calls import BuilderCalls
-
-            self._builder_calls = BuilderCalls(self._resolver)
+            self._builder_calls = self._resolver.builder_calls()
         return self._builder_calls
 
     # -- views -------------------------------------------------------------
@@ -1917,16 +1984,8 @@ class ListExpressions:
             invocation = calls.invoke(resolution.module, function, CallSite(view.module, call), parent=parent)
         except CallLimit:
             return False
-        positional = [*function.args.posonlyargs, *function.args.args]
-        if position is not None:
-            if position >= len(positional) or any(
-                isinstance(arg, ast.Starred) for arg in call.args[:position]
-            ):
-                return False
-            parameter = positional[position].arg
-        elif keyword in {arg.arg for arg in [*positional, *function.args.kwonlyargs]}:
-            parameter = str(keyword)
-        else:
+        parameter = _passed_parameter(function, call, position, keyword)
+        if parameter is None:
             return False
         defining = resolution.module
         assert defining is not None
@@ -1942,6 +2001,8 @@ class ListExpressions:
                 except CallLimit as exc:
                     self._constructor_limit((str(exc),))
                     return False
+            elif not self._checking_constructor_namespaces and _refused_before_call(function, parameter):
+                return False
             foreign = self._foreign(defining)
             reads = self._call_reads(foreign)
 
@@ -2490,11 +2551,7 @@ class ListExpressions:
         previous, self._invocation = self._invocation, invocation
         previous_field, self._field = self._field, self._capability_field(expr)
         try:
-            if invocation is not None and self._agent_result_changed(
-                self._foreign(invocation.site.module),
-                invocation.site.call,
-                self._capability_field(expr),
-            ):
+            if self.construction_changed(invocation, self._field):
                 result = self._stop(
                     self.entry,
                     expr,
@@ -2740,7 +2797,8 @@ class ListExpressions:
             invocation = calls.invoke(home, function, CallSite(view.module, node), self._invocation)
         except CallLimit as exc:
             return self._stop(view, node, f"the returned-list factory call is not established: {exc}")
-        if not self._inert_factory(function) or any(
+        nested = self._nested_tools(home, function, returned)
+        if not (nested or self._inert_factory(function)) or any(
             not (established := calls.resolve(home, item)).resolved or established.caveats
             for item in ast.walk(returned) if isinstance(item, ast.Name)
         ):
@@ -2761,9 +2819,20 @@ class ListExpressions:
         )
         if changed is not None:
             return self._stop(view, node, changed)
+        result = result.with_returned_tools(nested, invocation)
         for condition in invocation.conditions:
             result = result.under(condition)
         return result.through(f"{function.name} returned at {self._where(view, node)}")
+
+    def _nested_tools(
+        self, home: PythonModule, function: ast.FunctionDef | ast.AsyncFunctionDef, returned: ast.expr,
+    ) -> dict[ast.expr, Resolution]:
+        if self._field != "tools" or self.calls is None or not isinstance(returned, ast.Dict):
+            return {}
+        from agents_shipgate.inputs.returned_tool_groups import returned_tools
+        if function not in self._nested_groups:
+            self._nested_groups[function] = returned_tools(home, function, returned, self.calls, sdk=self._sdk_tools)
+        return self._nested_groups[function]
 
     @staticmethod
     def _inert_factory(function: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
@@ -3341,7 +3410,9 @@ class ListExpressions:
             if resolution.resolved and not resolution.caveats:
                 function = resolution.definition
                 returned = single_return(function)
-                if returned is not None and self._inert_factory(function):
+                if returned is not None and (
+                    self._inert_factory(function) or self._nested_tools(resolution.module, function, returned)
+                ):
                     try:
                         if self.calls.callers(resolution.module, function).limits:
                             return None

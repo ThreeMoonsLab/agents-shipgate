@@ -78,7 +78,7 @@ LAYER_RULES: dict[str, frozenset[str]] = {
 
 #: Function-local imports of ``agents_shipgate`` modules in ``src``. Lower it
 #: when the count falls; see the module docstring before raising it.
-FUNCTION_LOCAL_FIRST_PARTY_IMPORTS = 325
+FUNCTION_LOCAL_FIRST_PARTY_IMPORTS = 320
 
 
 @dataclass(frozen=True)

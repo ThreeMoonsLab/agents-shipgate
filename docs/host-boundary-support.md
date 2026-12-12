@@ -19,6 +19,12 @@ and reads the scoped host inputs from both Git trees. This gives large
 checkouts a committed comparison when the working-tree inventory exceeds
 its limits. The usual invocation without `--head` compares the working tree.
 
+Validate `diff --json` against the [host diff 0.4 JSON Schema](capability-diff-schema.v0.4.json).
+Only a committed comparison includes `head_ref` and `head_commit`. The installed
+CLI advertises `capability_diff_schema_version` and `capability_diff_schema_path`
+in `contract --json`. The [application comparison](application-comparison.md)
+has its own schema. Both comparisons are advisory.
+
 | Adapter | Status | Repository surfaces | Static semantics |
 |---|---|---|---|
 | OpenShell | static inventory | root/nested `.shipgate/openshell.json` selecting arbitrary repository policy files | [Pinned policy schema 1 inventory](openshell-support.md), authored/effective-snapshot roles, explicit/defaulted fields and named read limits; runtime enforcement and freshness remain unverified |

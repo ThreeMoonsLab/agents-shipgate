@@ -5523,6 +5523,31 @@ def _path_is_within(path: Path, parent: Path) -> bool:
     return True
 
 
+def _copy_base_report(
+    verifier: VerifierArtifact, verifier_path: Path, git_root: Path, diff_from_path: Path | None,
+) -> Path | None:
+    """Keep the base report beside the verifier and publish its logical path."""
+    portable_diff_from_path: Path | None = None
+    if diff_from_path is not None and diff_from_path.is_file():
+        portable_diff_from_path = verifier_path.with_name(
+            "verification-base-report.json"
+        )
+        source_bytes = read_static_input_bytes(
+            diff_from_path,
+            max_bytes=64 * 1024 * 1024,
+        )
+        if portable_diff_from_path != diff_from_path:
+            portable_diff_from_path.write_bytes(source_bytes)
+        logical_base_report = _display_path(
+            portable_diff_from_path.resolve(),
+            git_root,
+            resolve=False,
+        )
+        verifier.artifacts["verification_base_report_json"] = logical_base_report
+        verifier.base_report_json = logical_base_report
+    return portable_diff_from_path
+
+
 def _write_artifacts(
     verifier: VerifierArtifact,
     verifier_path: Path,
@@ -5560,38 +5585,30 @@ def _write_artifacts(
     review_request_path = verifier_path.with_name(HUMAN_REVIEW_REQUEST_FILENAME)
     review_request_path.unlink(missing_ok=True)
     verifier.artifacts.pop("human_review_request_json", None)
-    portable_diff_from_path: Path | None = None
-    if diff_from_path is not None and diff_from_path.is_file():
-        portable_diff_from_path = verifier_path.with_name(
-            "verification-base-report.json"
+    portable_diff_from_path = _copy_base_report(verifier, verifier_path, git_root, diff_from_path)
+    from agents_shipgate.cli.diff_notice import comment_notice
+
+    other_surface = comment_notice(git_root, verifier.host_comparison)
+
+    def write_review_files(request=None) -> None:
+        verifier_path.write_text(
+            json.dumps(verifier.model_dump(mode="json"), indent=2),
+            encoding="utf-8",
         )
-        source_bytes = read_static_input_bytes(
-            diff_from_path,
-            max_bytes=64 * 1024 * 1024,
+        pr_comment_path.write_text(
+            render_pr_comment(
+                verifier,
+                report=report,
+                style=pr_comment_style,
+                other_surface=other_surface,
+                capability_lock_diff=capability_lock_diff,
+                human_context=human_context,
+                human_review_request=request,
+            ),
+            encoding="utf-8",
         )
-        if portable_diff_from_path != diff_from_path:
-            portable_diff_from_path.write_bytes(source_bytes)
-        logical_base_report = _display_path(
-            portable_diff_from_path.resolve(),
-            git_root,
-            resolve=False,
-        )
-        verifier.artifacts["verification_base_report_json"] = logical_base_report
-        verifier.base_report_json = logical_base_report
-    verifier_path.write_text(
-        json.dumps(verifier.model_dump(mode="json"), indent=2),
-        encoding="utf-8",
-    )
-    pr_comment_path.write_text(
-        render_pr_comment(
-            verifier,
-            report=report,
-            style=pr_comment_style,
-            capability_lock_diff=capability_lock_diff,
-            human_context=human_context,
-        ),
-        encoding="utf-8",
-    )
+
+    write_review_files()
     # Keep report.json as the authoritative artifact, but validate the
     # in-memory report can still produce the canonical public payload.
     if report is not None:
@@ -5936,21 +5953,7 @@ def _write_artifacts(
             packet.engine_requirement_id = plan.engine.engine_requirement_id
             packet.decision_id = decision_id
             write_packet_json(packet, packet_path)
-    verifier_path.write_text(
-        json.dumps(verifier.model_dump(mode="json"), indent=2),
-        encoding="utf-8",
-    )
-    pr_comment_path.write_text(
-        render_pr_comment(
-            verifier,
-            report=report,
-            style=pr_comment_style,
-            capability_lock_diff=capability_lock_diff,
-            human_context=human_context,
-            human_review_request=review_request,
-        ),
-        encoding="utf-8",
-    )
+    write_review_files(review_request)
     verify_run = _write_verify_run_artifact(
         verifier=verifier,
         path=verify_run_path,

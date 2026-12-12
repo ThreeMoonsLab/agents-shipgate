@@ -50,6 +50,12 @@ from agents_shipgate.schemas.current_control import (
     CURRENT_CONTROL_SCHEMA_PATH,
     CURRENT_CONTROL_SCHEMA_VERSION,
 )
+from agents_shipgate.schemas.diff_versions import (
+    APPLICATION_COMPARISON_SCHEMA_PATH,
+    APPLICATION_COMPARISON_SCHEMA_VERSION,
+    CAPABILITY_DIFF_SCHEMA_PATH,
+    CAPABILITY_DIFF_SCHEMA_VERSION,
+)
 from agents_shipgate.schemas.exit_codes import exit_code_policy
 from agents_shipgate.schemas.governance_benchmark import (
     GOVERNANCE_BENCHMARK_CATALOG_SCHEMA_VERSION,
@@ -314,6 +320,8 @@ from agents_shipgate.schemas.verify_run import VERIFY_RUN_SCHEMA_VERSION
 # headline and exit code is unchanged, and a 0.21 verifier reads as it was
 # published. If this ships after a tag that carries v43, it needs v44.
 # ``MINIMUM_CONTROL_CONTRACT_VERSION`` stays at 21.
+# v43 also names the two advisory diff JSON Schemas (#1044). They describe
+# the CLI responses and leave all control and release contracts unchanged.
 CONTRACT_VERSION: Literal["43"] = "43"
 MINIMUM_CONTROL_CONTRACT_VERSION: Literal["21"] = "21"
 GATING_SIGNAL: Literal["release_decision.decision"] = "release_decision.decision"
@@ -720,6 +728,10 @@ class ContractPayload(BaseModel):
     agent_boundary_result_schema_path: str
     capability_lock_schema_version: str
     capability_lock_diff_schema_version: str
+    capability_diff_schema_version: str
+    capability_diff_schema_path: str
+    application_comparison_schema_version: str
+    application_comparison_schema_path: str
     capability_payload_schema_version: str
     capability_payload_schema_path: str
     capability_delta_attestation_schema_version: str
@@ -823,6 +835,10 @@ def build_contract_payload() -> ContractPayload:
         agent_boundary_result_schema_path=AGENT_BOUNDARY_RESULT_SCHEMA_PATH,
         capability_lock_schema_version=CAPABILITY_LOCK_SCHEMA_VERSION,
         capability_lock_diff_schema_version=CAPABILITY_LOCK_DIFF_SCHEMA_VERSION,
+        capability_diff_schema_version=CAPABILITY_DIFF_SCHEMA_VERSION,
+        capability_diff_schema_path=CAPABILITY_DIFF_SCHEMA_PATH,
+        application_comparison_schema_version=APPLICATION_COMPARISON_SCHEMA_VERSION,
+        application_comparison_schema_path=APPLICATION_COMPARISON_SCHEMA_PATH,
         capability_payload_schema_version=CAPABILITY_PAYLOAD_SCHEMA_VERSION,
         capability_payload_schema_path=CAPABILITY_PAYLOAD_SCHEMA_PATH,
         capability_delta_attestation_schema_version=(

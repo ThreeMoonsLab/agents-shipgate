@@ -79,6 +79,7 @@ def render_pr_comment(
     capability_lock_diff: CapabilityLockDiffV1 | None = None,
     human_context: HumanArtifactContext | None = None,
     human_review_request: HumanReviewRequestV1 | None = None,
+    other_surface: str = "",
 ) -> str:
     # The producer decides eligibility; this projection only accepts the same
     # current request identity, never a request retained from an earlier run.
@@ -97,6 +98,7 @@ def render_pr_comment(
             report=report,
             human_context=human_context,
             human_review_request=request,
+            other_surface=other_surface,
         )
     else:
         comment = _render_capability_review_comment(
@@ -105,6 +107,7 @@ def render_pr_comment(
             capability_lock_diff=capability_lock_diff,
             human_context=human_context,
             human_review_request=request,
+            other_surface=other_surface,
         )
     if verifier.host_comparison is not None:
         from agents_shipgate.report.host_comparison import permission_guidance_lines
@@ -127,6 +130,7 @@ def _render_capability_review_comment(
     capability_lock_diff: CapabilityLockDiffV1 | None,
     human_context: HumanArtifactContext | None,
     human_review_request: HumanReviewRequestV1 | None,
+    other_surface: str = "",
 ) -> str:
     def prose(
         coverage_max_chars: int | None = None,
@@ -136,6 +140,7 @@ def _render_capability_review_comment(
         return [
             STICKY_MARKER,
             "## Agents Shipgate",
+            *([other_surface] if other_surface else []),
             *(human_review_lines(human_review_request) if human_review_request else []),
             *_human_summary_lines(
                 verifier,
@@ -687,6 +692,7 @@ def _render_findings_comment(
     report: ReadinessReport | None,
     human_context: HumanArtifactContext | None,
     human_review_request: HumanReviewRequestV1 | None,
+    other_surface: str = "",
 ) -> str:
     surface_first = bool(
         report is not None and should_render_surface_first(report, context=human_context)
@@ -721,6 +727,7 @@ def _render_findings_comment(
         ) -> list[str]:
             return [
                 *lines,
+                *([other_surface] if other_surface else []),
                 *host_comparison_lines(
                     comparison,
                     markdown=True,

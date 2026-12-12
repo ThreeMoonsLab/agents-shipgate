@@ -13,8 +13,10 @@ release. See [historical references](INDEX.md#reference) and the
 | Agent Control Envelope | [`v1`](agent-control-schema.v1.json) | `agent control`, `check`, `verify` and setup commands | [Guide](agent-contract-current.md) |
 | Agent Handoff | [`v9`](agent-handoff-schema.v9.json) | `verify` and `verification assemble` | [Guide](agent-contract-current.md) |
 | Agent Result | [`v3`](agent-result-schema.v3.json) | Local and MCP control tools | [Guide](mcp-server.md) |
+| Application Comparison | [`v0.5`](application-comparison-schema.v0.5.json) | `diff --application --json` | [Guide](application-comparison.md) |
 | Capability Delta Attestation | [`v1`](capability-delta-attestation-schema.v1.json) | Capability delta export | [Guide](capability-delta-attestation.md) |
 | Capability Delta Attestation | [`v2`](capability-delta-attestation-schema.v2.json) | Capability delta export with definition digests | [Guide](capability-delta-attestation.md) |
+| Capability Diff | [`v0.4`](capability-diff-schema.v0.4.json) | `diff --json` | [Guide](host-boundary-support.md) |
 | Capability Lock | [`v0.9`](capability-lock-schema.v0.9.json) | `verify` and `capability export` | [Guide](capability-standard.md) |
 | Capability Lock Diff | [`v0.10`](capability-lock-diff-schema.v0.10.json) | `verify` and `capability diff` | [Guide](capability-standard.md) |
 | Capability Payload | [`v1`](capability-payload-schema.v1.json) | Capability state and delta exports | [Guide](capability-payload.md) |

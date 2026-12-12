@@ -354,6 +354,17 @@ def test_public_surface_does_not_recommend_summary_status_for_gating(relpath):
         )
 
 
+@pytest.mark.parametrize("family", ["capability_diff", "application_comparison"])
+def test_well_known_diff_schema_matches_runtime_contract(family):
+    data = json.loads(_read(".well-known/agents-shipgate.json"))
+    contract = build_contract_payload().model_dump(mode="json")
+    for field in ("schema_version", "schema_path"):
+        key = f"{family}_{field}"
+        assert data[key] == contract[key]
+    document = json.loads(_read(contract[f"{family}_schema_path"]))
+    assert data["schemas"][family] == document["$id"]
+
+
 def test_well_known_metadata_lists_packet_outputs():
     """packet.{md,json,html} are first-class outputs per
     STABILITY.md §Release Evidence Packet — discovery metadata must

@@ -47,6 +47,7 @@ from collections import defaultdict
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+from datetime import UTC, datetime
 from pathlib import Path
 
 DIFF_TIMEOUT_SECONDS = 900
@@ -56,6 +57,7 @@ NETWORK_TIMEOUT_SECONDS = 600
 _GIT_ENV = {"GIT_TERMINAL_PROMPT": "0", "GIT_NO_LAZY_FETCH": "1"}
 _SHA = re.compile(r"[0-9a-f]{40}")
 _SLUG = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,199}")
+_RESERVED = frozenset({"runs", "run-inputs", "completed"})
 _REPOSITORY = re.compile(r"[A-Za-z0-9-]+/[A-Za-z0-9_.-]+")
 
 
@@ -191,6 +193,39 @@ def _invalid_answer_reason(stdout: str, member: dict) -> str | None:
     return None
 
 
+def _traceback(*streams: str | bytes | None) -> bool:
+    """Check complete process output, including bytes retained on timeout."""
+    for stream in streams:
+        if isinstance(stream, bytes):
+            stream = stream.decode(errors="replace")
+        if stream and "Traceback (most recent call last)" in stream:
+            return True
+    return False
+
+
+def _unique_fields(pairs: list[tuple[str, object]]) -> dict:
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError("Ambiguous refusal fields")
+    return result
+
+
+def _refusal(stderr: str, code: int) -> dict[str, str] | None:
+    """Keep the structured recovery even when the diagnostic exceeds the stderr tail."""
+    if code not in (2, 3, 4, 5):
+        return None
+    try:
+        envelope = json.loads(stderr.rstrip().rsplit("\n", 1)[-1], object_pairs_hook=_unique_fields)
+    except (ValueError, RecursionError):
+        return None
+    fields = ("error", "next_action")
+    if not isinstance(envelope, dict) or not all(
+        isinstance(envelope.get(key), str) and envelope[key].strip() for key in fields
+    ):
+        return None
+    return {key: envelope[key] for key in fields}
+
+
 def run_member(member: dict, *, engine: list[str], clones: Path, out: Path) -> dict:
     slug = member["slug"]
     clone = clone_dir(clones, member["repository"])
@@ -202,12 +237,16 @@ def run_member(member: dict, *, engine: list[str], clones: Path, out: Path) -> d
     try:
         result = subprocess.run(
             command, cwd=clone, capture_output=True, text=True,
-            timeout=DIFF_TIMEOUT_SECONDS, env={**os.environ, **_GIT_ENV},
+            timeout=DIFF_TIMEOUT_SECONDS,
+            env={**os.environ, **_GIT_ENV, "AGENTS_SHIPGATE_AGENT_MODE": "1"},
         )
-    except subprocess.TimeoutExpired:
+    except subprocess.TimeoutExpired as exc:
         return {"slug": slug, "status": "timeout", "exit_code": None,
+                "traceback": _traceback(exc.stdout, exc.stderr), "refusal": None,
                 "seconds": round(time.monotonic() - started, 1),
                 "reason": f"diff exceeded {DIFF_TIMEOUT_SECONDS} s"}
+    traceback = _traceback(result.stdout, result.stderr)
+    refusal = None if traceback else _refusal(result.stderr, result.returncode)
     (out / f"{slug}.err").write_text(result.stderr[-4000:], encoding="utf-8")
     if result.returncode != 0:
         status = "refused"
@@ -220,6 +259,8 @@ def run_member(member: dict, *, engine: list[str], clones: Path, out: Path) -> d
         "slug": slug,
         "status": status,
         "exit_code": result.returncode,
+        "traceback": traceback,
+        "refusal": refusal,
         "seconds": round(time.monotonic() - started, 1),
         "reason": reason,
     }
@@ -251,7 +292,7 @@ def _validated_members(corpus: object) -> list[dict]:
         slug, repository = member.get("slug"), member.get("repository")
         if not isinstance(slug, str) or not _SLUG.fullmatch(slug) or ".." in slug or slug.endswith((".", ".lock")):
             raise ValueError(f"Corpus member {index} has an invalid replay slug.")
-        if slug.casefold() in {"runs", "run-inputs"}:
+        if slug.casefold() in _RESERVED:
             raise ValueError(f"Corpus member {index} uses a reserved replay slug.")
         if slug.casefold() in slugs:
             raise ValueError(f"Corpus member {index} repeats a replay slug.")
@@ -308,6 +349,7 @@ def _record_replay_inputs(
 ) -> None:
     receipt = {
         "schema": "shipgate.application_replay_inputs/v1",
+        "started_at_utc": datetime.now(UTC).isoformat(),
         "corpus_sha256": hashlib.sha256(corpus_bytes).hexdigest(),
         "engine_argv": engine,
         "engine_launcher_sha256": hashlib.sha256(Path(engine[0]).read_bytes()).hexdigest(),
@@ -315,6 +357,7 @@ def _record_replay_inputs(
         "timeout_seconds": DIFF_TIMEOUT_SECONDS,
         "workers": jobs,
         "fetch_requested": fetch,
+        "agent_mode": True,
         "members": [
             {key: member.get(key) for key in ("slug", "repository", "number", "merge_base", "head")}
             for member in members
@@ -339,7 +382,7 @@ def _run_batch(
         for reasons in prepared:
             for slug, reason in reasons.items():
                 records[slug] = {"slug": slug, "status": "unavailable", "exit_code": None,
-                                 "seconds": 0.0, "reason": reason}
+                                 "traceback": False, "refusal": None, "seconds": 0.0, "reason": reason}
         runnable = [member for member in members if member["slug"] not in records]
         for record in pool.map(
             lambda member: run_member(member, engine=engine, clones=clones, out=out),
@@ -348,6 +391,22 @@ def _run_batch(
             records[record["slug"]] = record
             print(f"{record['slug']}\t{record['status']}\t{record['seconds']}", flush=True)
     return [records[member["slug"]] for member in members]
+
+
+def _output_hashes(out: Path, records: list[dict]) -> dict[str, str]:
+    """Bind each member's saved outputs, excluding unrelated files in the run directory."""
+    hashes = {}
+    for record in records:
+        slug = record["slug"]
+        if not _SLUG.fullmatch(slug) or slug.casefold() in _RESERVED:
+            raise ValueError("Invalid member in retained run index")
+        for suffix in (".err", ".json"):
+            path = out / f"{slug}{suffix}"
+            if path.is_symlink():
+                raise ValueError(f"Linked replay evidence: {path.name}")
+            if path.is_file():
+                hashes[path.name] = hashlib.sha256(path.read_bytes()).hexdigest()
+    return hashes
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -376,6 +435,13 @@ def main(argv: list[str] | None = None) -> int:
                                  jobs=jobs, fetch=args.fetch)
             pending_index = reservation / "runs.json"
             pending_index.write_text(json.dumps(ordered, indent=2) + "\n", encoding="utf-8")
+            if args.retain_run:
+                (args.out / "completed.json").write_text(json.dumps({
+                    "finished_at_utc": datetime.now(UTC).isoformat(),
+                    "inputs_sha256": hashlib.sha256((args.out / "run-inputs.json").read_bytes()).hexdigest(),
+                    "runs_sha256": hashlib.sha256(pending_index.read_bytes()).hexdigest(),
+                    "files": _output_hashes(args.out, ordered),
+                }) + "\n", encoding="utf-8")
             pending_index.replace(args.out / "runs.json")
     except (OSError, ValueError) as exc:
         parser.error(str(exc))

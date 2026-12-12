@@ -394,8 +394,8 @@ def test_representative_schema_payloads_keep_wire_fields() -> None:
     }
 
     assert ContractPayload(
-        contract_version="12",
-        minimum_control_contract_version="12",
+        contract_version="43",
+        minimum_control_contract_version="21",
         cli_version="0.0.0",
         report_schema_version="0.31",
         packet_schema_version="0.9",
@@ -442,7 +442,11 @@ def test_representative_schema_payloads_keep_wire_fields() -> None:
         agent_boundary_result_schema_version="shipgate.agent_boundary_result/v3",
         agent_boundary_result_schema_path="docs/agent-boundary-result-schema.v3.json",
         capability_lock_schema_version="0.4",
-        capability_lock_diff_schema_version="0.5",
+        capability_lock_diff_schema_version="0.10",
+        capability_diff_schema_version="0.4",
+        capability_diff_schema_path="docs/capability-diff-schema.v0.4.json",
+        application_comparison_schema_version="0.5",
+        application_comparison_schema_path="docs/application-comparison-schema.v0.5.json",
         capability_payload_schema_version="shipgate.capability_payload/v1",
         capability_payload_schema_path="docs/capability-payload-schema.v1.json",
         capability_delta_attestation_schema_version=(
@@ -507,8 +511,8 @@ def test_representative_schema_payloads_keep_wire_fields() -> None:
         release_decisions=["passed", "blocked"],
         do_not_auto_assert=["approval"],
     ).model_dump(mode="json") == {
-        "contract_version": "12",
-        "minimum_control_contract_version": "12",
+        "contract_version": "43",
+        "minimum_control_contract_version": "21",
         "cli_version": "0.0.0",
         "report_schema_version": "0.31",
         "packet_schema_version": "0.9",
@@ -555,7 +559,11 @@ def test_representative_schema_payloads_keep_wire_fields() -> None:
         "agent_boundary_result_schema_version": "shipgate.agent_boundary_result/v3",
         "agent_boundary_result_schema_path": "docs/agent-boundary-result-schema.v3.json",
         "capability_lock_schema_version": "0.4",
-        "capability_lock_diff_schema_version": "0.5",
+        "capability_lock_diff_schema_version": "0.10",
+        "capability_diff_schema_version": "0.4",
+        "capability_diff_schema_path": "docs/capability-diff-schema.v0.4.json",
+        "application_comparison_schema_version": "0.5",
+        "application_comparison_schema_path": "docs/application-comparison-schema.v0.5.json",
         "capability_payload_schema_version": "shipgate.capability_payload/v1",
         "capability_payload_schema_path": "docs/capability-payload-schema.v1.json",
         "capability_delta_attestation_schema_version": (

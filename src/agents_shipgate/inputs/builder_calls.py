@@ -50,6 +50,9 @@ from agents_shipgate.inputs.python_imports import (
     reflective_access,
     reflective_sites,
 )
+from agents_shipgate.inputs.python_imports import (
+    CallLimit as CallLimit,
+)
 
 Function = ast.FunctionDef | ast.AsyncFunctionDef
 MAX_FILES = 2000
@@ -62,10 +65,6 @@ MAX_NAMESPACE_CONTEXT_NODES = 20000
 _SKIP = frozenset({"__pycache__", "node_modules", "site-packages"})
 _ELSEWHERE = frozenset({NOT_BOUND, LOCAL_BINDING, NAME_NOT_DEFINED, NOT_A_FUNCTION})
 _SOURCE_MAPPING_MUTATORS = frozenset({"update", "__init__"})
-
-
-class CallLimit(Exception):
-    """Why an invocation or its complete caller census is not established."""
 
 
 @dataclass(frozen=True)
@@ -4278,6 +4277,7 @@ class BuilderCalls:
 
     def _census(
         self, module: PythonModule, function: Function, *, allow_empty: bool = False,
+        discarded_import_nodes: frozenset[ast.AST] = frozenset(),
         confined_dictionary_data: bool = False,
         unused_namespace_data: bool = False,
         confined_primitive_dictionary_values: frozenset[ast.expr] = frozenset(),
@@ -4337,7 +4337,7 @@ class BuilderCalls:
             namespaces = self._unused_namespaces(caller) if unused_namespace_data else _UnusedNamespaceEdges(caller.tree)
             exports = _export_strings(caller.tree)
             dynamic = self.dynamic_importer(caller)
-            if dynamic is not None:
+            if dynamic is not None and dynamic not in discarded_import_nodes:
                 limits.append(
                     f"{where} may be reached through dynamic import machinery at {caller.ref}:{dynamic.lineno}"
                 )
@@ -4382,7 +4382,7 @@ class BuilderCalls:
                     continue  # Exact same-slot literal key, never a general string exemption.
                 if node in source_slot_metadata:
                     continue  # Exact intrinsic getter metadata, distinct from Function and slot-key evidence.
-                if isinstance(node, ast.Call) and (reference_spelling(node.func) or "").rsplit(
+                if node not in discarded_import_nodes and isinstance(node, ast.Call) and (reference_spelling(node.func) or "").rsplit(
                     ".", 1
                 )[-1] in {"__import__", "import_module"}:
                     limits.append(

@@ -26,7 +26,6 @@ from agents_shipgate.inputs.agent_construction_identity import (
     source_construction_label,
 )
 from agents_shipgate.inputs.builder_calls import (
-    BuilderCalls,
     ConstructionContext,
     Invocation,
 )
@@ -82,6 +81,7 @@ from agents_shipgate.inputs.python_static import (
     parse_python_file,
 )
 from agents_shipgate.inputs.sdk_agent_clones import clone_plan, is_clone, literal_name_filter
+from agents_shipgate.inputs.sdk_builder_lists import SDKApplicationLists
 from agents_shipgate.inputs.sdk_guard_dependencies import (
     guard_module_metadata,
     read_guard_dependency,
@@ -271,7 +271,7 @@ def _extract_agent_bindings(
     # What reading one file's lists learns about a module it imports serves
     # every other file of this load (#909 review).
     list_cache = ListCache()
-    builder_calls = BuilderCalls(imports.resolver)
+    builder_calls = imports.resolver.builder_calls()
     # Tools bound as objects, read only for ``diff --application`` (#910).
     object_rule = object_bindings_rule()
     objects_reader = ObjectTools(SDK, imports.resolver, object_rule) if object_rule is not None else None
@@ -388,7 +388,7 @@ def _extract_agent_bindings(
             for identity in (identity_of(node),)
             if identity is not None
         }
-        lists = ListExpressions(
+        lists = (SDKApplicationLists if object_rule is not None else ListExpressions)(
             ref=source_ref,
             tree=tree,
             scopes=scopes,
@@ -402,6 +402,7 @@ def _extract_agent_bindings(
             cache=list_cache if module is not None else None,
             builder_calls=builder_calls,
             module_agent_reads=module_agent_reads,
+            sdk_tools=True,
         )
         subclasses = _agent_subclasses(tree, sdk_names)
         values = _AgentValues(tree, scopes, module_bindings, sdk_names, subclasses)
@@ -752,15 +753,9 @@ def _extract_agent_bindings(
                 elif member.module is not None:
                     # A member of a list another module builds: its names are
                     # that module's (#909).
-                    resolution = builder_calls.resolve(member.module, element)
-                    if resolution.definition is not None and resolution.definition not in resolution.module.tree.body:
-                        tool, detail = None, (
-                            f"the caller-local tool at {resolution.module.ref}:{resolution.definition.lineno} "
-                            "has an enclosing closure, which this increment does not follow"
-                        )
-                    else:
-                        tool, detail = imports.tool_from_resolution(resolution)
-                        search_only = resolution.search_only
+                    resolution = member.resolve_tool(builder_calls)
+                    tool, detail = imports.tool_from_resolution(resolution)
+                    search_only = resolution.search_only
                 else:
                     head = reference.split(".", 1)[0]
                     # Read where the reference is written: a module-level

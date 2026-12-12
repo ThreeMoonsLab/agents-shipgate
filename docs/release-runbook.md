@@ -667,6 +667,11 @@ The shape that holds:
    moves (`STABILITY.md#…` becomes `../../STABILITY.md#…`) and leave the
    prose as reviewed. `tests/test_repository_links.py` fails on any link or
    anchor in tracked Markdown that does not resolve, the record included.
+   The [application release evaluation](../benchmark/application-q2/release-review.md)
+   reserves the holdout for the designated release. At tag preparation
+   record any pending evaluation explicitly. Only a clean released wheel
+   qualifies for the separate outreach decision. After publication retain
+   the first measurement and its 24-hour repeat.
    That record also states the application review count: run
    [`benchmark/application-q2`](../benchmark/application-q2/README.md#every-release)
    on both corpora with the release build, hand-score the rows that changed
@@ -1183,12 +1188,13 @@ organization owner or security manager. For anyone else the block is absent and
 alerts, whose read-back is `gh api -i repos/ThreeMoonsLab/agents-shipgate/vulnerability-alerts`:
 `204 No Content` when they are on, `404` when they are off.
 
-**Observed 2026-11-15** with those commands: secret scanning `disabled`, push
-protection `disabled`, Dependabot security updates `disabled`, private
-vulnerability reporting `false`. Dependabot alerts were on (`204`). The four
-controls are therefore **not yet in the required state**. When the owner turns
-them on, add the date and the read-back here; a later reading that is off again
-is a regression to fix, not a new state to record.
+**Observed 2026-12-11** after activation. The repository API reported
+`enabled` for secret scanning, push protection and Dependabot security updates.
+The private reporting endpoint returned `enabled: true`. The automated security
+fixes endpoint also returned `paused: false`. These replace the four negative
+readings from 2026-11-15. Recheck before release. This observation establishes
+the settings only. Confirm response coverage and recovery separately under
+[#494](https://github.com/ThreeMoonsLab/agents-shipgate/issues/494).
 
 [`.github/CODEOWNERS`](../.github/CODEOWNERS) names the owner account
 (`pengfei-threemoonslab`) for the release's trust roots: the workflows and the

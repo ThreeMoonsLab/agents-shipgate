@@ -42,11 +42,14 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from types import MappingProxyType
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from agents_shipgate.core.errors import InputParseError
 from agents_shipgate.core.python_source import parse_python
 from agents_shipgate.inputs.common import list_input_directory, load_text_file
+
+if TYPE_CHECKING:
+    from agents_shipgate.inputs.builder_calls import BuilderCalls
 
 #: Stable reason codes. The sentence that goes with each one is
 #: :attr:`Resolution.detail`.
@@ -377,6 +380,10 @@ class _Container:
     package: bool = False
 
 
+class CallLimit(Exception):
+    """Why an invocation or its complete caller census is not established."""
+
+
 class _Stop(Exception):
     def __init__(self, reason: str, detail: str) -> None:
         super().__init__(detail)
@@ -405,6 +412,56 @@ class _ConstructorSyntax:
     nodes: tuple[ast.AST, ...]
     imports: tuple[ast.Import | ast.ImportFrom, ...]
     references: tuple[ast.Name | ast.Attribute, ...]
+    search_nodes: tuple[ast.alias | ast.Name | ast.Attribute, ...]
+
+
+@dataclass
+class _TreeFacts:
+    """Only structure derived from one immutable AST. No import outcomes."""
+
+    bindings: tuple[dict[str, list[_Binding]], bool] | None = None
+    scope: ScopeIndex | None = None
+    syntax: _ConstructorSyntax | None = None
+    guarded: frozenset[int] | None = None
+    conditions: tuple[ast.If, ...] | None = None
+
+
+@dataclass
+class _ApplicationSyntax:
+    """Share lexical indexes for census trees within one side of a comparison."""
+
+    inputs: dict[Path, tuple[ast.Module, str]]
+    indexes: dict[ast.Module, _TreeFacts] = field(default_factory=dict)
+    remaining_nodes: int = 400_000
+
+    def parse(self, path: Path, text: str) -> ast.Module:
+        match = self.inputs.get(path)
+        if match is None or match[1] != text:
+            return parse_python(text, filename=path)
+        tree = match[0]
+        if tree not in self.indexes and self.remaining_nodes > 0:
+            self.remaining_nodes -= sum(1 for _ in ast.walk(tree))
+            if self.remaining_nodes >= 0:
+                self.indexes[tree] = _TreeFacts()
+        return tree
+
+
+_SYNTAX: ContextVar[_ApplicationSyntax | None] = ContextVar("application_syntax", default=None)
+
+
+@contextmanager
+def application_syntax(root: Path, parsed: Mapping[str, tuple[ast.Module, str]]) -> Iterator[None]:
+    """Reuse census syntax only after each resolver accounts for the actual read."""
+    token = _SYNTAX.set(_ApplicationSyntax({root / name: value for name, value in parsed.items()}))
+    try:
+        yield
+    finally:
+        _SYNTAX.reset(token)
+
+
+def _import_tree(path: Path, text: str) -> ast.Module:
+    context = _SYNTAX.get()
+    return context.parse(path, text) if context is not None else parse_python(text, filename=str(path))
 
 
 class _LazyReading:
@@ -490,7 +547,7 @@ class ImportResolver:
     _reflection_import_importers: dict[tuple[ast.Module, str], bool] = field(default_factory=dict)
     #: The caller census that answers "does another module import this one",
     #: made on first use and shared by every such question in this read.
-    _importer_census: Any = None
+    _importer_census: BuilderCalls | None = field(default=None, init=False, repr=False, compare=False)
     #: Import-search results, per this read. The key holds the parsed trees,
     #: which keeps their identity alive; see :meth:`_import_search_limit`.
     _import_search_limits: dict[
@@ -502,18 +559,52 @@ class ImportResolver:
     #: and :meth:`_import_search_issue_uncomputed`). The keys hold the trees.
     _import_search_edge_reads: dict[tuple[Path, ast.Module], _LazyReading] = field(default_factory=dict)
     _import_search_issue_reads: dict[ast.Module, _LazyReading] = field(default_factory=dict)
-    _constructor_scopes: dict[ast.Module, ScopeIndex] = field(default_factory=dict)
-    _constructor_syntax_trees: dict[ast.Module, _ConstructorSyntax] = field(default_factory=dict)
+    _local_facts: dict[ast.Module, _TreeFacts] = field(default_factory=dict)
+
+    def _facts(self, tree: ast.Module) -> _TreeFacts:
+        context = _SYNTAX.get()
+        if context is not None and tree in context.indexes:
+            return context.indexes[tree]
+        if tree not in self._local_facts:
+            self._local_facts[tree] = _TreeFacts()
+        return self._local_facts[tree]
+
+    def _guarded_imports(self, tree: ast.Module) -> frozenset[int]:
+        facts = self._facts(tree)
+        if facts.guarded is None:
+            facts.guarded = frozenset(_import_guarded(tree))
+        return facts.guarded
+
+    def _conditional_nodes(self, tree: ast.Module) -> tuple[ast.If, ...]:
+        """Index syntax only. Provider and runtime tests stay resolver-specific."""
+        facts = self._facts(tree)
+        if facts.conditions is None:
+            facts.conditions = tuple(node for node in ast.walk(tree) if isinstance(node, ast.If))
+        return facts.conditions
+
+    def builder_calls(self) -> BuilderCalls:
+        """Share the ordinary caller index within this read, never across snapshots.
+
+        Fresh ownership proofs still create their own isolated indexes. They
+        must re-establish source and directory identity independently.
+        """
+        if self._importer_census is None:
+            from agents_shipgate.inputs.builder_calls import BuilderCalls
+
+            self._importer_census = BuilderCalls(self)
+        return self._importer_census
 
     def _constructor_scope(self, module: PythonModule) -> ScopeIndex:
         """Reuse structural AST roles only; never cache an ownership verdict."""
-        if module.tree not in self._constructor_scopes:
-            self._constructor_scopes[module.tree] = ScopeIndex(module.tree)
-        return self._constructor_scopes[module.tree]
+        facts = self._facts(module.tree)
+        if facts.scope is None:
+            facts.scope = ScopeIndex(module.tree)
+        return facts.scope
 
     def _constructor_syntax(self, module: PythonModule) -> _ConstructorSyntax:
         """Reuse the actual immutable parse; all semantic checks stay fresh."""
-        cached = self._constructor_syntax_trees.get(module.tree)
+        facts = self._facts(module.tree)
+        cached = facts.syntax
         if cached is None:
             nodes = tuple(ast.walk(module.tree))
             scopes = self._constructor_scope(module)
@@ -524,8 +615,9 @@ class ImportResolver:
                       and (not isinstance(node, ast.Name) or isinstance(node.ctx, ast.Load))
                       and not (isinstance(parent := scopes.parents.get(node), ast.Attribute)
                                and parent.value is node)),
+                tuple(node for node in nodes if isinstance(node, ast.alias | ast.Name | ast.Attribute)),
             )
-            self._constructor_syntax_trees[module.tree] = cached
+            facts.syntax = cached
         return cached
 
     def _runtime_attribute_patches(self, module: PythonModule) -> dict[str, int]:
@@ -628,9 +720,9 @@ class ImportResolver:
     def _read_import_search_edges(self, module: PythonModule) -> Iterator[tuple[str, Any]]:
         """One module's import-search edges, in the order its statements are read."""
         typing_only = _type_checking_only(module, self, self._constructor_scope(module))
-        guarded = _import_guarded(module.tree)
-        for statement in ast.walk(module.tree):
-            if id(statement) in typing_only or not isinstance(statement, ast.Import | ast.ImportFrom):
+        guarded = self._guarded_imports(module.tree)
+        for statement in self._constructor_syntax(module).imports:
+            if id(statement) in typing_only:
                 continue
             for alias in statement.names:
                 imported = _absolute_import_reference(alias, statement)
@@ -712,16 +804,20 @@ class ImportResolver:
     def _read_import_search_issue(self, module: PythonModule) -> Iterator[tuple[Any, ...]]:
         """Project actual maximal references without public resolution recursion."""
         from agents_shipgate.inputs.list_expressions import evaluation_site
-        scopes = self._constructor_scope(module)
+        # Reuse only the exact tree's lexical data. The provider, excluded
+        # nodes, aliases and projections are resolved again for this reader.
+        scopes, nodes = self._constructor_scope(module), self._constructor_syntax(module).search_nodes
         excluded = frozenset(_type_checking_only(module, self, scopes))
-        effects = _import_search_effects(module.tree, excluded=excluded, scopes=scopes)
+        effects = _import_search_effects(
+            module.tree, excluded=excluded, lexical=(scopes, module.bindings), nodes=nodes,
+        )
         if effects:
             node = next(iter(effects))
             yield _ISSUE_FOUND, None, f"{module.ref}:{node.lineno} changes or retains {effects[node]}; import search identity is unread"
             return
         projections: dict[ast.AST, str] = {}
         work = 0
-        for node in ast.walk(module.tree):
+        for node in nodes:
             if id(node) in excluded or not isinstance(node, ast.Name | ast.Attribute):
                 continue
             parent = scopes.parents.get(node)
@@ -776,7 +872,10 @@ class ImportResolver:
                     paths, _ = self._imported_paths(module, statement)
                     yield (_ISSUE_CARRIER_PATHS, tuple(paths),
                            f"{module.ref}:{node.lineno} has unread import-search carrier identity")
-        effects = _import_search_effects(module.tree, excluded=excluded, projections=projections, scopes=scopes)
+        # Without projections the first pass has already exhausted these edges.
+        effects = _import_search_effects(
+            module.tree, excluded=excluded, projections=projections, lexical=(scopes, module.bindings), nodes=nodes,
+        ) if projections else {}
         if effects:
             node = next(iter(effects))
             yield _ISSUE_FOUND, None, f"{module.ref}:{node.lineno} changes or retains {effects[node]}; import search identity is unread"
@@ -960,7 +1059,7 @@ class ImportResolver:
         self._parsed += 1
         try:
             text = load_text_file(path)
-            tree = parse_python(text, filename=str(path))
+            tree = _import_tree(path, text)
         except (InputParseError, SyntaxError, ValueError, RecursionError):
             stop = _Stop(UNREADABLE_MODULE, f"{ref} could not be read or parsed")
             self._modules[path] = stop
@@ -1238,11 +1337,9 @@ class ImportResolver:
         ) -> None:
             if (key == MODULE_TABLE_COMPUTED and not repository_ref
                     and isinstance(marker_module, PythonModule) and marker_module.ref == where):
-                from agents_shipgate.inputs.builder_calls import BuilderCalls, CallLimit
-
                 try:
                     if (self._patch_scan(marker_module.path) is marker_module
-                            and BuilderCalls(self).source_saved_vars_table_marker(marker_module, key, line)):
+                            and self.builder_calls().source_saved_vars_table_marker(marker_module, key, line)):
                         return  # Only this actual row's fully proved intrinsic initializer origin.
                 except (CallLimit, _Stop):
                     pass  # The ordinary computed-marker obligation remains on every refusal.
@@ -1552,10 +1649,10 @@ class ImportResolver:
         runner = self._patch_scan(path)
         modules = [runner]
         unread: list[str] = []
-        guarded = _import_guarded(runner.tree)
+        guarded = self._guarded_imports(runner.tree)
         typing_only = _type_checking_only(runner, self)
-        for node in ast.walk(runner.tree):
-            if not isinstance(node, ast.Import | ast.ImportFrom) or id(node) in typing_only:
+        for node in self._constructor_syntax(runner).imports:
+            if id(node) in typing_only:
                 continue
             paths, missing = self._imported_paths(runner, node)
             for stop, spelling, names in missing:
@@ -1767,7 +1864,7 @@ class ImportResolver:
             # Provider lookup needs the enclosing repository's snapshot path,
             # never a repository-relative path in the selected-scope resolver.
             typing_only = _type_checking_only(type_reader.module(type_reader.scope_root / runner.ref), type_reader)
-            guarded = _import_guarded(runner.tree)
+            guarded = self._guarded_imports(runner.tree)
             for node in ast.walk(runner.tree):
                 if not isinstance(node, ast.ImportFrom | ast.Import) or id(node) in typing_only:
                     continue
@@ -2088,7 +2185,7 @@ class ImportResolver:
         ref = self.ref(path)
         try:
             text = load_text_file(path)
-            tree = parse_python(text, filename=str(path))
+            tree = _import_tree(path, text)
         except (InputParseError, SyntaxError, ValueError, RecursionError):
             stop = _Stop(UNREADABLE_MODULE, f"{ref} could not be read or parsed")
             self._scanned[path] = stop
@@ -2765,12 +2862,9 @@ def _canonical_type_checking_test(
 
 def _type_checking_only(module: PythonModule, resolver: ImportResolver, scopes: ScopeIndex | None = None) -> set[int]:
     """Nodes under a proved direct ``if TYPE_CHECKING:`` runtime-false guard."""
-    scopes = scopes or ScopeIndex(module.tree)
-
     skipped: set[int] = set()
-    for node in ast.walk(module.tree):
-        if not isinstance(node, ast.If):
-            continue
+    for node in resolver._conditional_nodes(module.tree):
+        scopes = scopes or resolver._constructor_scope(module)
         if _canonical_type_checking_test(module, node.test, scopes, resolver):
             for statement in node.body:
                 skipped.update(id(child) for child in ast.walk(statement))
@@ -3249,10 +3343,21 @@ _SOURCE_PATCHES: dict[str, dict[str, int]] = {}
 _SOURCE_PATCHES_LIMIT = 8192
 
 
+def _copied_bindings(tree: ast.Module) -> tuple[dict[str, list[_Binding]], bool]:
+    context = _SYNTAX.get()
+    if context is None or tree not in context.indexes:
+        return _module_bindings(tree)
+    facts = context.indexes[tree]
+    if facts.bindings is None:
+        facts.bindings = _module_bindings(tree)
+    bindings, star = facts.bindings
+    return {name: group.copy() for name, group in bindings.items()}, star
+
+
 def _module(path: Path, ref: str, tree: ast.Module, text: str, *, parsed: bool = False) -> PythonModule:
     """``parsed``: the caller made ``tree`` as ``parse_python(text)``, so the
     syntax-only patch map may come from :data:`_SOURCE_PATCHES`."""
-    bindings, star_import = _module_bindings(tree)
+    bindings, star_import = _copied_bindings(tree)
     sha256 = hashlib.sha256(text.encode("utf-8")).hexdigest()
     patches = _SOURCE_PATCHES.get(sha256) if parsed else None
     if patches is None:
@@ -3738,8 +3843,6 @@ def _module_has_importers(
     re-exporting module. A census cut short by its bounds answers yes, so it
     never discharges a reflective import.
     """
-    from agents_shipgate.inputs.builder_calls import BuilderCalls, CallLimit
-
     anchor = statement.names[0]
     name = anchor.asname or (anchor.name if isinstance(statement, ast.ImportFrom)
                              else anchor.name.split(".", 1)[0])
@@ -3747,11 +3850,7 @@ def _module_has_importers(
     cached = resolver._reflection_import_importers.get(key)
     if cached is None:
         try:
-            census = calls
-            if census is None:
-                if resolver._importer_census is None:
-                    resolver._importer_census = BuilderCalls(resolver)
-                census = resolver._importer_census
+            census = calls if calls is not None else resolver.builder_calls()
             retaining = census.retaining_modules(module, name, namespace_carriers=True)
             cached = any(path != module.path for path in retaining)
         except (CallLimit, _Stop):
@@ -3796,7 +3895,7 @@ def _namespace_copy_source_limit(
                 and imported[0].statement.lineno < statement.lineno
                 and len(destination) == 1 and destination[0].statement is statement):
             continue
-        from agents_shipgate.inputs.builder_calls import BuilderCalls, CallLimit
+        from agents_shipgate.inputs.builder_calls import BuilderCalls
         try:
             issue = resolver._external_provider_issue(module, imported[0].statement, imported[0].node)
             if issue is not None:
@@ -4189,12 +4288,10 @@ def _external_constructor_use(
                     continue  # A lexical data binding is not inspect.stack.
             if isinstance(node, ast.Name) and node.id in {"vars", "getattr"}:
                 if allow_owner_routes:
-                    from agents_shipgate.inputs.builder_calls import BuilderCalls, CallLimit
-
                     try:
-                        if BuilderCalls(resolver).idempotent_source_slot(module, node, family):
+                        if resolver.builder_calls().idempotent_source_slot(module, node, family):
                             continue  # Only this getter callee's independently completed source-slot proof.
-                        if BuilderCalls(resolver).absent_field_dictionary_getter(module, node, family):
+                        if resolver.builder_calls().absent_field_dictionary_getter(module, node, family):
                             continue  # This getter has its own unread-field and zero-call receipt.
                     except CallLimit as exc:
                         return f"the source-module getter slot is unread in {module.ref}:{node.lineno}: {exc}"
@@ -4202,30 +4299,24 @@ def _external_constructor_use(
                 if node.id == "vars" and bindings and all(not isinstance(binding, ast.alias) for binding in bindings):
                     continue  # Function-local shadowing cannot load builtin vars.
             if allow_owner_routes and isinstance(node, ast.Name) and node.id == "vars":
-                from agents_shipgate.inputs.builder_calls import BuilderCalls, CallLimit
-
                 try:
-                    if BuilderCalls(resolver).source_saved_vars_initializer(module, node, family):
+                    if resolver.builder_calls().source_saved_vars_initializer(module, node, family):
                         continue  # Only this initializer's completed saved mapping Store proof.
                 except CallLimit as exc:
                     return f"the saved source getter initializer is unread in {module.ref}:{node.lineno}: {exc}"
             if allow_owner_routes and isinstance(node, ast.Name) and node.id == "setattr":
-                from agents_shipgate.inputs.builder_calls import BuilderCalls, CallLimit
-
                 try:
-                    if BuilderCalls(resolver).idempotent_source_slot(module, node, family):
+                    if resolver.builder_calls().idempotent_source_slot(module, node, family):
                         continue  # Only this actual direct callee after its complete raw same-slot proof.
-                    if BuilderCalls(resolver).source_bare_setter_initializer(module, node, family):
+                    if resolver.builder_calls().source_bare_setter_initializer(module, node, family):
                         continue  # Only this actual unshadowed bare initializer's completed same-slot proof.
                 except CallLimit as exc:
                     return f"the bare source setter initializer is unread in {module.ref}:{node.lineno}: {exc}"
             if allow_owner_routes and isinstance(node, ast.Attribute) and node.attr == "setattr":
-                from agents_shipgate.inputs.builder_calls import BuilderCalls, CallLimit
-
                 try:
-                    if BuilderCalls(resolver).idempotent_source_slot(module, node, family):
+                    if resolver.builder_calls().idempotent_source_slot(module, node, family):
                         continue  # Only this exact qualified setter's independently completed same-slot proof.
-                    if BuilderCalls(resolver).source_setter_initializer(module, node, family):
+                    if resolver.builder_calls().source_setter_initializer(module, node, family):
                         continue  # Only this actual saved initializer's independent completed same-slot proof.
                 except CallLimit as exc:
                     return f"the source-module setter is unread in {module.ref}:{node.lineno}: {exc}"
@@ -4239,24 +4330,20 @@ def _external_constructor_use(
             names = [alias.name for alias in node.names] if isinstance(node, ast.Import) else [node.module or ""]
             if any(name.split(".", 1)[0] in {"builtins", "importlib", "inspect"} for name in names):
                 if allow_owner_routes and isinstance(node, ast.ImportFrom):
-                    from agents_shipgate.inputs.builder_calls import BuilderCalls, CallLimit
-
                     try:
-                        if BuilderCalls(resolver).source_from_setter_import(module, node, family):
+                        if resolver.builder_calls().source_from_setter_import(module, node, family):
                             continue  # Only this actual from-setter import's complete independent same-slot proof.
                     except CallLimit as exc:
                         return f"the source setter alias import is unread in {module.ref}:{node.lineno}: {exc}"
                 if allow_owner_routes and isinstance(node, ast.Import):
-                    from agents_shipgate.inputs.builder_calls import BuilderCalls, CallLimit
-
                     try:
-                        if BuilderCalls(resolver).source_primitive_import(module, node, family):
+                        if resolver.builder_calls().source_primitive_import(module, node, family):
                             continue  # This actual Import has its own completed source-slot admission.
-                        if BuilderCalls(resolver).source_setter_import(module, node, family):
+                        if resolver.builder_calls().source_setter_import(module, node, family):
                             continue  # Only this actual qualified setter Import's completed raw same-slot proof.
-                        if BuilderCalls(resolver).fresh_dictionary_primitive_import(module, node, family):
+                        if resolver.builder_calls().fresh_dictionary_primitive_import(module, node, family):
                             continue  # Only this actual Import's completed fresh Function-data receipt.
-                        if BuilderCalls(resolver).absent_field_dictionary_primitive_import(module, node, family):
+                        if resolver.builder_calls().absent_field_dictionary_primitive_import(module, node, family):
                             continue  # Only this actual Import's completed unread-field data receipt.
                     except CallLimit as exc:
                         return f"the source dictionary primitive import is unread in {module.ref}:{node.lineno}: {exc}"
@@ -4539,20 +4626,16 @@ def _external_constructor_use(
             if isinstance(parent, ast.Attribute) and parent.value is node:
                 continue
             if allow_owner_routes and isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Load):
-                from agents_shipgate.inputs.builder_calls import BuilderCalls, CallLimit
-
                 try:
-                    if BuilderCalls(resolver).source_setter_initializer(module, node, family):
+                    if resolver.builder_calls().source_setter_initializer(module, node, family):
                         continue  # Only this actual saved initializer's complete independent same-slot proof.
-                    if BuilderCalls(resolver).source_saved_bound_ior_initializer(module, node, family):
+                    if resolver.builder_calls().source_saved_bound_ior_initializer(module, node, family):
                         continue  # Only this actual saved method initializer's completed ownership proof.
                 except CallLimit as exc:
                     return f"the saved source setter initializer is unread in {module.ref}:{node.lineno}: {exc}"
             if allow_owner_routes and isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Store):
-                from agents_shipgate.inputs.builder_calls import BuilderCalls, CallLimit
-
                 try:
-                    if BuilderCalls(resolver).operator_metadata_write(module, node, family):
+                    if resolver.builder_calls().operator_metadata_write(module, node, family):
                         continue  # Only this actual Store's explicit independent completed admission.
                 except CallLimit as exc:
                     return f"the operator metadata write is unread in {module.ref}:{node.lineno}: {exc}"
@@ -4582,23 +4665,19 @@ def _external_constructor_use(
             continue  # The longest spelling's own use decides.
         if (allow_owner_routes and isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Load)
                 and node.attr == "__ior__"):
-            from agents_shipgate.inputs.builder_calls import BuilderCalls, CallLimit
-
             try:
-                if BuilderCalls(resolver).source_saved_bound_ior_initializer(module, node, family):
+                if resolver.builder_calls().source_saved_bound_ior_initializer(module, node, family):
                     continue  # Only this selected saved method's independent completed same-slot proof.
             except CallLimit as exc:
                 return f"the saved source method initializer is unread in {module.ref}:{node.lineno}: {exc}"
         if allow_owner_routes and (function_holder or isinstance(node, ast.Name)
                                    or isinstance(node, ast.Attribute) and node.attr == "__dict__"):
-            from agents_shipgate.inputs.builder_calls import BuilderCalls, CallLimit
-
             try:
-                if BuilderCalls(resolver).idempotent_source_slot(module, node, family):
+                if resolver.builder_calls().idempotent_source_slot(module, node, family):
                     continue  # Only this exact completed source-function declaration edge.
-                if isinstance(node, ast.Attribute) and BuilderCalls(resolver).absent_field_dictionary_projection(module, node, family):
+                if isinstance(node, ast.Attribute) and resolver.builder_calls().absent_field_dictionary_projection(module, node, family):
                     continue  # Only the selected intrinsic projection with its own completed unread-field receipt.
-                if isinstance(node, ast.Name) and BuilderCalls(resolver).absent_field_dictionary_namespace(module, node, family):
+                if isinstance(node, ast.Name) and resolver.builder_calls().absent_field_dictionary_namespace(module, node, family):
                     continue  # Only the exact getter argument with its own completed unread-field receipt.
             except CallLimit as exc:
                 return f"the source-module slot is unread in {module.ref}:{node.lineno}: {exc}"
@@ -4946,7 +5025,8 @@ class _AboveScope:
 def _import_search_effects(
     tree: ast.Module, *, excluded: frozenset[int] = frozenset(),
     projections: dict[ast.AST, str] | None = None,
-    scopes: ScopeIndex | None = None,
+    lexical: tuple[ScopeIndex, dict[str, list[_Binding]]] | None = None,
+    nodes: tuple[ast.AST, ...] | None = None,
 ) -> dict[ast.AST, str]:
     """Actual imported search handles whose effects or retention are unread.
 
@@ -4956,10 +5036,10 @@ def _import_search_effects(
     """
     from agents_shipgate.inputs.list_expressions import evaluation_site
 
-    scopes = scopes or ScopeIndex(tree)
+    scopes, module_bindings = lexical or (ScopeIndex(tree), _module_bindings(tree)[0])
     bindings = {
         name: [binding.node for binding in group]
-        for name, group in _module_bindings(tree)[0].items()
+        for name, group in module_bindings.items()
     }
     # Lists are the actual lexical groups; retain each anchor for this invocation.
     # This is a structural import projection, never a receiving or purity proof.
@@ -5003,7 +5083,7 @@ def _import_search_effects(
         imports_by_group[key] = (group, result)
         return result
 
-    for node in ast.walk(tree):
+    for node in nodes if nodes is not None else ast.walk(tree):
         if id(node) in excluded:
             continue
         if isinstance(node, ast.alias):
@@ -5478,7 +5558,7 @@ def _attribute_patches(
                     record(".".join([*holder_dotted, attribute]), node.lineno)
                 else:
                     record(SELF_PATCH + attribute, node.lineno)
-    for producer in _import_search_effects(tree, excluded=excluded):
+    for producer in _import_search_effects(tree, excluded=excluded, lexical=bindings_of()):
         record(IMPORT_SEARCH_PATCH, producer.lineno, producer=producer)
     return patches
 
@@ -5505,7 +5585,9 @@ def _binding_nodes(
         for field_name, value in ast.iter_fields(node):
             values = value if isinstance(value, list) else [value]
             for child in values:
-                if not isinstance(child, ast.AST):
+                # A literal leaf never binds a name. Large lookup tables need
+                # no stack frame for each key and value in either census.
+                if isinstance(child, ast.Constant) or not isinstance(child, ast.AST):
                     continue
                 child_nested, child_walrus_nested = nested, walrus_nested
                 generic = bool(getattr(node, "type_params", ()))

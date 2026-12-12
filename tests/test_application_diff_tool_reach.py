@@ -497,3 +497,59 @@ def act(number: int) -> list:
     assert after["effect_evidence"]["conservative_effect"] == "read"
     text = _text(repo, base, head)
     assert "effect: read (structural evidence: every call was followed, and everything it reaches reads)" in text
+
+
+def test_reach_reader_resets_at_source_side_and_budget_boundaries(tmp_path, monkeypatch):
+    import ast
+
+    from agents_shipgate.cli.application_diff import _ReachReader
+    from agents_shipgate.inputs import python_imports
+
+    monkeypatch.setattr(python_imports, "MAX_MODULES", 2)
+    seen = []
+
+    def evaluate(resolver):
+        seen.append(resolver)
+        resolver._parsed += 1
+        return {"read": resolver._parsed}
+
+    reader = _ReachReader(tmp_path)
+    tree = ast.parse("pass")
+    for file in ("a.py", "a.py", "b.py"):
+        assert reader.read(tmp_path / file, tree, evaluate) == {"read": 1}
+    assert len(seen) == 4
+    assert seen[0] is seen[1] and seen[1] is not seen[2] and seen[2] is not seen[3]
+    assert _ReachReader(tmp_path).read(tmp_path / "b.py", tree, evaluate) == {"read": 1}
+    assert seen[-1] is not seen[-2]
+
+
+@pytest.mark.parametrize("in_census", [True, False], ids=["same-tree", "reparsed-outside-census"])
+def test_recursive_reach_is_independent_of_an_earlier_tool_in_the_file(tmp_path, in_census):
+    from types import SimpleNamespace
+
+    from agents_shipgate.cli.application_diff import _reach, _ReachReader
+    from agents_shipgate.core.python_source import parse_python
+
+    # An imported tool can live beyond the Python census cap. Its fallback
+    # parse must have the same recursion identity as the resolver's entry.
+    source = """import requests
+def one():
+    pass
+def two(x='x'):
+    requests.get('https://example.org/' + x)
+    two(x + 'x')
+"""
+    (tmp_path / "tools.py").write_text(source, encoding="utf-8")
+    parsed = {"tools.py": (parse_python(source), source)} if in_census else {}
+
+    def tool(name):
+        return SimpleNamespace(
+            source_ref="tools.py", annotations={"python_symbol": name}, source_location="", input_schema={}
+        )
+
+    reader = _ReachReader(tmp_path)
+    _reach(tmp_path, tool("one"), parsed, reader)
+    warm = _reach(tmp_path, tool("two"), parsed, reader)
+    cold = _reach(tmp_path, tool("two"), parsed, _ReachReader(tmp_path))
+    assert cold["calls"]
+    assert warm == cold

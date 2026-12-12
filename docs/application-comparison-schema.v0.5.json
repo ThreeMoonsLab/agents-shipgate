@@ -1,0 +1,3114 @@
+{
+  "$defs": {
+    "AgentFinding": {
+      "additionalProperties": false,
+      "properties": {
+        "agent": {
+          "title": "Agent",
+          "type": "string"
+        },
+        "agent_limits": {
+          "$ref": "#/$defs/AgentLimits"
+        },
+        "agent_source": {
+          "title": "Agent Source",
+          "type": "string"
+        },
+        "capabilities": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Capabilities",
+          "type": "array"
+        },
+        "causes": {
+          "items": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "title": "Causes",
+          "type": "array"
+        },
+        "caveats": {
+          "items": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "title": "Caveats",
+          "type": "array"
+        },
+        "changed_capabilities": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Changed Capabilities",
+          "type": "array"
+        },
+        "counts": {
+          "$ref": "#/$defs/Counts"
+        },
+        "first_unresolved": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Unresolved"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "questions": {
+          "items": {
+            "$ref": "#/$defs/Question"
+          },
+          "title": "Questions",
+          "type": "array"
+        },
+        "read_same": {
+          "$ref": "#/$defs/SameTools"
+        },
+        "rows": {
+          "items": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "title": "Rows",
+          "type": "array"
+        },
+        "status": {
+          "enum": [
+            "partial",
+            "compared"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "tools": {
+          "items": {
+            "$ref": "#/$defs/ToolEntry"
+          },
+          "title": "Tools",
+          "type": "array"
+        },
+        "unchanged_capabilities": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Unchanged Capabilities",
+          "type": "array"
+        }
+      },
+      "required": [
+        "agent",
+        "agent_source",
+        "status",
+        "rows",
+        "counts",
+        "first_unresolved",
+        "capabilities",
+        "changed_capabilities",
+        "unchanged_capabilities",
+        "tools",
+        "causes",
+        "caveats",
+        "questions"
+      ],
+      "title": "AgentFinding",
+      "type": "object"
+    },
+    "AgentLimits": {
+      "additionalProperties": false,
+      "properties": {
+        "count": {
+          "exclusiveMinimum": 0,
+          "title": "Count",
+          "type": "integer"
+        },
+        "first": {
+          "title": "First",
+          "type": "string"
+        },
+        "sides": {
+          "items": {
+            "enum": [
+              "base",
+              "head"
+            ],
+            "type": "string"
+          },
+          "title": "Sides",
+          "type": "array"
+        }
+      },
+      "required": [
+        "count",
+        "sides",
+        "first"
+      ],
+      "title": "AgentLimits",
+      "type": "object"
+    },
+    "ApplicationAgent": {
+      "additionalProperties": false,
+      "properties": {
+        "location": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Location"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "source": {
+          "title": "Source",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "source",
+        "location"
+      ],
+      "title": "ApplicationAgent",
+      "type": "object"
+    },
+    "ApplicationSource": {
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "title": "Path",
+          "type": "string"
+        },
+        "type": {
+          "enum": [
+            "openai_agents_sdk",
+            "google_adk"
+          ],
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "path"
+      ],
+      "title": "ApplicationSource",
+      "type": "object"
+    },
+    "BaseSide": {
+      "additionalProperties": false,
+      "properties": {
+        "agents": {
+          "items": {
+            "$ref": "#/$defs/ApplicationAgent"
+          },
+          "title": "Agents",
+          "type": "array"
+        },
+        "binding_count": {
+          "minimum": 0,
+          "title": "Binding Count",
+          "type": "integer"
+        },
+        "compared_commit": {
+          "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$",
+          "title": "Compared Commit",
+          "type": "string"
+        },
+        "coverage_gaps": {
+          "items": {
+            "$ref": "#/$defs/CoverageGap"
+          },
+          "title": "Coverage Gaps",
+          "type": "array"
+        },
+        "excluded_tests": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Excluded Tests",
+          "type": "array"
+        },
+        "limits": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Limits",
+          "type": "array"
+        },
+        "requested_commit": {
+          "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$",
+          "title": "Requested Commit",
+          "type": "string"
+        },
+        "requested_ref": {
+          "title": "Requested Ref",
+          "type": "string"
+        },
+        "scope": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Scope"
+        },
+        "scopes": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Scopes",
+          "type": "array"
+        },
+        "sources": {
+          "items": {
+            "$ref": "#/$defs/ApplicationSource"
+          },
+          "title": "Sources",
+          "type": "array"
+        },
+        "status": {
+          "enum": [
+            "complete",
+            "partial",
+            "absent",
+            "not_selected"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "tree": {
+          "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$",
+          "title": "Tree",
+          "type": "string"
+        }
+      },
+      "required": [
+        "requested_ref",
+        "compared_commit",
+        "tree",
+        "scope",
+        "status",
+        "sources",
+        "agents",
+        "binding_count",
+        "limits",
+        "coverage_gaps",
+        "excluded_tests",
+        "requested_commit"
+      ],
+      "title": "BaseSide",
+      "type": "object"
+    },
+    "CallableBinding": {
+      "additionalProperties": false,
+      "properties": {
+        "agent": {
+          "title": "Agent",
+          "type": "string"
+        },
+        "agent_settings": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "title": "Agent Settings",
+          "type": "object"
+        },
+        "agent_source": {
+          "title": "Agent Source",
+          "type": "string"
+        },
+        "binding_location": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Binding Location"
+        },
+        "bound_when": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Bound When",
+          "type": "array"
+        },
+        "call_sites": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Call Sites",
+          "type": "array"
+        },
+        "construction_sites": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Construction Sites",
+          "type": "array"
+        },
+        "definition": {
+          "$ref": "#/$defs/Definition"
+        },
+        "edge_type": {
+          "enum": [
+            "direct_tool",
+            "tool_node",
+            "toolset",
+            "workflow"
+          ],
+          "title": "Edge Type",
+          "type": "string"
+        },
+        "effect_evidence": {
+          "$ref": "#/$defs/EffectEvidence"
+        },
+        "evidence_basis": {
+          "enum": [
+            "static_declaration",
+            "ast_extraction",
+            "keyword_heuristic",
+            "regex_heuristic",
+            "policy_pack",
+            "runtime_trace"
+          ],
+          "title": "Evidence Basis",
+          "type": "string"
+        },
+        "import_path": {
+          "items": {
+            "$ref": "#/$defs/ImportPath"
+          },
+          "title": "Import Path",
+          "type": "array"
+        },
+        "input_schema": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Input Schema"
+        },
+        "output_schema": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Output Schema"
+        },
+        "reach": {
+          "$ref": "#/$defs/Reach"
+        },
+        "signature": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Signature"
+        },
+        "tool": {
+          "title": "Tool",
+          "type": "string"
+        }
+      },
+      "required": [
+        "agent",
+        "agent_source",
+        "tool",
+        "binding_location",
+        "evidence_basis",
+        "edge_type",
+        "definition",
+        "input_schema",
+        "output_schema",
+        "signature",
+        "effect_evidence"
+      ],
+      "title": "CallableBinding",
+      "type": "object"
+    },
+    "CandidateChange": {
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "candidate_change": {
+                "const": "added"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "after": {
+                "type": "object"
+              },
+              "before": {
+                "type": "null"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "candidate_change": {
+                "const": "removed"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "after": {
+                "type": "null"
+              },
+              "before": {
+                "type": "object"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "candidate_change": {
+                "const": "changed"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "after": {
+                "type": "object"
+              },
+              "before": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      ],
+      "description": "At least one named input leaves the proposed change unestablished.",
+      "properties": {
+        "after": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CallableBinding"
+            },
+            {
+              "$ref": "#/$defs/ObjectBinding"
+            },
+            {
+              "$ref": "#/$defs/HandoffBinding"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "After"
+        },
+        "agent": {
+          "title": "Agent",
+          "type": "string"
+        },
+        "agent_source": {
+          "title": "Agent Source",
+          "type": "string"
+        },
+        "before": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CallableBinding"
+            },
+            {
+              "$ref": "#/$defs/ObjectBinding"
+            },
+            {
+              "$ref": "#/$defs/HandoffBinding"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Before"
+        },
+        "candidate_change": {
+          "enum": [
+            "added",
+            "removed",
+            "changed"
+          ],
+          "title": "Candidate Change",
+          "type": "string"
+        },
+        "caveats": {
+          "items": {
+            "$ref": "#/$defs/Caveat"
+          },
+          "maxItems": 0,
+          "title": "Caveats",
+          "type": "array"
+        },
+        "change": {
+          "const": "not_established",
+          "title": "Change",
+          "type": "string"
+        },
+        "doubts": {
+          "items": {
+            "enum": [
+              "definition_identity",
+              "settings",
+              "unclassified"
+            ],
+            "type": "string"
+          },
+          "title": "Doubts",
+          "type": "array"
+        },
+        "review_question": {
+          "title": "Review Question",
+          "type": "string"
+        },
+        "tool": {
+          "title": "Tool",
+          "type": "string"
+        },
+        "uncertainty": {
+          "$ref": "#/$defs/Uncertainty",
+          "minProperties": 1
+        },
+        "why": {
+          "title": "Why",
+          "type": "string"
+        }
+      },
+      "required": [
+        "agent",
+        "agent_source",
+        "tool",
+        "before",
+        "after",
+        "why",
+        "review_question",
+        "change",
+        "candidate_change",
+        "uncertainty",
+        "caveats"
+      ],
+      "title": "CandidateChange",
+      "type": "object"
+    },
+    "Cause": {
+      "additionalProperties": false,
+      "properties": {
+        "agents": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Agents",
+          "type": "array"
+        },
+        "example": {
+          "title": "Example",
+          "type": "string"
+        },
+        "pattern": {
+          "title": "Pattern",
+          "type": "string"
+        },
+        "reasons": {
+          "exclusiveMinimum": 0,
+          "title": "Reasons",
+          "type": "integer"
+        },
+        "rows": {
+          "items": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "title": "Rows",
+          "type": "array"
+        },
+        "sides": {
+          "items": {
+            "enum": [
+              "base",
+              "head"
+            ],
+            "type": "string"
+          },
+          "title": "Sides",
+          "type": "array"
+        }
+      },
+      "required": [
+        "pattern",
+        "example",
+        "reasons",
+        "rows",
+        "sides",
+        "agents"
+      ],
+      "title": "Cause",
+      "type": "object"
+    },
+    "Caveat": {
+      "additionalProperties": false,
+      "properties": {
+        "at": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "At"
+        },
+        "reason": {
+          "title": "Reason",
+          "type": "string"
+        },
+        "side": {
+          "enum": [
+            "base",
+            "head"
+          ],
+          "title": "Side",
+          "type": "string"
+        }
+      },
+      "required": [
+        "side",
+        "reason",
+        "at"
+      ],
+      "title": "Caveat",
+      "type": "object"
+    },
+    "CaveatCause": {
+      "additionalProperties": false,
+      "properties": {
+        "agents": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Agents",
+          "type": "array"
+        },
+        "at": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "At"
+        },
+        "example": {
+          "title": "Example",
+          "type": "string"
+        },
+        "pattern": {
+          "title": "Pattern",
+          "type": "string"
+        },
+        "reasons": {
+          "exclusiveMinimum": 0,
+          "title": "Reasons",
+          "type": "integer"
+        },
+        "rows": {
+          "items": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "title": "Rows",
+          "type": "array"
+        },
+        "sides": {
+          "items": {
+            "enum": [
+              "base",
+              "head"
+            ],
+            "type": "string"
+          },
+          "title": "Sides",
+          "type": "array"
+        }
+      },
+      "required": [
+        "pattern",
+        "example",
+        "reasons",
+        "rows",
+        "sides",
+        "agents",
+        "at"
+      ],
+      "title": "CaveatCause",
+      "type": "object"
+    },
+    "Counts": {
+      "additionalProperties": false,
+      "properties": {
+        "added": {
+          "minimum": 0,
+          "title": "Added",
+          "type": "integer"
+        },
+        "changed": {
+          "minimum": 0,
+          "title": "Changed",
+          "type": "integer"
+        },
+        "not_established": {
+          "minimum": 0,
+          "title": "Not Established",
+          "type": "integer"
+        },
+        "removed": {
+          "minimum": 0,
+          "title": "Removed",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "added",
+        "removed",
+        "changed",
+        "not_established"
+      ],
+      "title": "Counts",
+      "type": "object"
+    },
+    "CoverageGap": {
+      "additionalProperties": false,
+      "properties": {
+        "affects": {
+          "enum": [
+            "binding_presence",
+            "implementation",
+            "identity_correspondence"
+          ],
+          "title": "Affects",
+          "type": "string"
+        },
+        "agent": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Agent"
+        },
+        "reason": {
+          "title": "Reason",
+          "type": "string"
+        },
+        "source": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Source"
+        },
+        "tool": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Tool"
+        }
+      },
+      "required": [
+        "source",
+        "agent",
+        "tool",
+        "affects",
+        "reason"
+      ],
+      "title": "CoverageGap",
+      "type": "object"
+    },
+    "Definition": {
+      "additionalProperties": false,
+      "properties": {
+        "implementation_sha256": {
+          "anyOf": [
+            {
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Implementation Sha256"
+        },
+        "line": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Line"
+        },
+        "source": {
+          "title": "Source",
+          "type": "string"
+        }
+      },
+      "required": [
+        "source",
+        "line",
+        "implementation_sha256"
+      ],
+      "title": "Definition",
+      "type": "object"
+    },
+    "DerivedScope": {
+      "additionalProperties": false,
+      "properties": {
+        "changed_files": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Changed Files",
+          "type": "array"
+        },
+        "limits": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Limits",
+          "type": "array"
+        },
+        "mode": {
+          "const": "derived",
+          "title": "Mode",
+          "type": "string"
+        },
+        "reason": {
+          "title": "Reason",
+          "type": "string"
+        },
+        "relations": {
+          "items": {
+            "$ref": "#/$defs/ScopeRelation"
+          },
+          "title": "Relations",
+          "type": "array"
+        },
+        "scopes": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Scopes",
+          "type": "array"
+        }
+      },
+      "required": [
+        "mode",
+        "scopes",
+        "reason",
+        "changed_files",
+        "relations",
+        "limits"
+      ],
+      "title": "DerivedScope",
+      "type": "object"
+    },
+    "Effect": {
+      "additionalProperties": false,
+      "properties": {
+        "effect": {
+          "enum": [
+            "read",
+            "write",
+            "destructive",
+            "external_communication",
+            "financial_write",
+            "production_operation",
+            "privileged_data_access",
+            "code_execution",
+            "identity_access"
+          ],
+          "title": "Effect",
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "declared",
+            "structural",
+            "protocol_default",
+            "inferred",
+            "unknown",
+            "conflicting"
+          ],
+          "title": "Status",
+          "type": "string"
+        }
+      },
+      "required": [
+        "effect",
+        "status"
+      ],
+      "title": "Effect",
+      "type": "object"
+    },
+    "EffectClaim": {
+      "additionalProperties": false,
+      "properties": {
+        "at": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "At"
+        },
+        "basis": {
+          "enum": [
+            "reviewed_declaration",
+            "protocol_structure",
+            "typed_provider_fact",
+            "structural_scope",
+            "inferred_keyword",
+            "inferred_regex",
+            "protocol_default",
+            "unknown"
+          ],
+          "title": "Basis",
+          "type": "string"
+        },
+        "source": {
+          "title": "Source",
+          "type": "string"
+        },
+        "value": {
+          "title": "Value",
+          "type": "string"
+        }
+      },
+      "required": [
+        "value",
+        "source",
+        "basis",
+        "at"
+      ],
+      "title": "EffectClaim",
+      "type": "object"
+    },
+    "EffectCount": {
+      "additionalProperties": false,
+      "properties": {
+        "count": {
+          "exclusiveMinimum": 0,
+          "title": "Count",
+          "type": "integer"
+        },
+        "effect": {
+          "enum": [
+            "read",
+            "write",
+            "destructive",
+            "external_communication",
+            "financial_write",
+            "production_operation",
+            "privileged_data_access",
+            "code_execution",
+            "identity_access"
+          ],
+          "title": "Effect",
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "declared",
+            "structural",
+            "protocol_default",
+            "inferred",
+            "unknown",
+            "conflicting"
+          ],
+          "title": "Status",
+          "type": "string"
+        }
+      },
+      "required": [
+        "effect",
+        "status",
+        "count"
+      ],
+      "title": "EffectCount",
+      "type": "object"
+    },
+    "EffectEvidence": {
+      "additionalProperties": false,
+      "properties": {
+        "claims": {
+          "items": {
+            "$ref": "#/$defs/EffectClaim"
+          },
+          "title": "Claims",
+          "type": "array"
+        },
+        "conservative_effect": {
+          "enum": [
+            "read",
+            "write",
+            "destructive",
+            "external_communication",
+            "financial_write",
+            "production_operation",
+            "privileged_data_access",
+            "code_execution",
+            "identity_access"
+          ],
+          "title": "Conservative Effect",
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "declared",
+            "structural",
+            "protocol_default",
+            "inferred",
+            "unknown",
+            "conflicting"
+          ],
+          "title": "Status",
+          "type": "string"
+        }
+      },
+      "required": [
+        "conservative_effect",
+        "status",
+        "claims"
+      ],
+      "title": "EffectEvidence",
+      "type": "object"
+    },
+    "ExplicitScope": {
+      "additionalProperties": false,
+      "properties": {
+        "base_scope": {
+          "title": "Base Scope",
+          "type": "string"
+        },
+        "mode": {
+          "const": "explicit",
+          "title": "Mode",
+          "type": "string"
+        },
+        "reason": {
+          "title": "Reason",
+          "type": "string"
+        },
+        "scopes": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 1,
+          "minItems": 1,
+          "title": "Scopes",
+          "type": "array"
+        }
+      },
+      "required": [
+        "mode",
+        "scopes",
+        "base_scope",
+        "reason"
+      ],
+      "title": "ExplicitScope",
+      "type": "object"
+    },
+    "HTTPCall": {
+      "additionalProperties": false,
+      "properties": {
+        "at": {
+          "title": "At",
+          "type": "string"
+        },
+        "credential_sources": {
+          "items": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "title": "Credential Sources",
+          "type": "array"
+        },
+        "effect": {
+          "anyOf": [
+            {
+              "enum": [
+                "read",
+                "write",
+                "destructive",
+                "external_communication",
+                "financial_write",
+                "production_operation",
+                "privileged_data_access",
+                "code_execution",
+                "identity_access"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Effect"
+        },
+        "fields": {
+          "items": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "title": "Fields",
+          "type": "array"
+        },
+        "graphql": {
+          "title": "Graphql",
+          "type": "string"
+        },
+        "library": {
+          "title": "Library",
+          "type": "string"
+        },
+        "method": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Method"
+        },
+        "model_supplied": {
+          "items": {
+            "$ref": "#/$defs/ModelInput"
+          },
+          "title": "Model Supplied",
+          "type": "array"
+        },
+        "url": {
+          "title": "Url",
+          "type": "string"
+        },
+        "via": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Via",
+          "type": "array"
+        }
+      },
+      "required": [
+        "library",
+        "at",
+        "via",
+        "method",
+        "url",
+        "effect"
+      ],
+      "title": "HTTPCall",
+      "type": "object"
+    },
+    "HandoffBinding": {
+      "additionalProperties": false,
+      "properties": {
+        "agent": {
+          "title": "Agent",
+          "type": "string"
+        },
+        "agent_settings": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "title": "Agent Settings",
+          "type": "object"
+        },
+        "agent_source": {
+          "title": "Agent Source",
+          "type": "string"
+        },
+        "binding_location": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Binding Location"
+        },
+        "bound_when": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Bound When",
+          "type": "array"
+        },
+        "call_sites": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Call Sites",
+          "type": "array"
+        },
+        "construction_sites": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Construction Sites",
+          "type": "array"
+        },
+        "edge_type": {
+          "enum": [
+            "handoff",
+            "subagent"
+          ],
+          "title": "Edge Type",
+          "type": "string"
+        },
+        "evidence_basis": {
+          "enum": [
+            "static_declaration",
+            "ast_extraction",
+            "keyword_heuristic",
+            "regex_heuristic",
+            "policy_pack",
+            "runtime_trace"
+          ],
+          "title": "Evidence Basis",
+          "type": "string"
+        },
+        "target_source": {
+          "title": "Target Source",
+          "type": "string"
+        },
+        "tool": {
+          "title": "Tool",
+          "type": "string"
+        }
+      },
+      "required": [
+        "agent",
+        "agent_source",
+        "tool",
+        "binding_location",
+        "evidence_basis",
+        "edge_type",
+        "target_source"
+      ],
+      "title": "HandoffBinding",
+      "type": "object"
+    },
+    "HeadSide": {
+      "additionalProperties": false,
+      "properties": {
+        "agents": {
+          "items": {
+            "$ref": "#/$defs/ApplicationAgent"
+          },
+          "title": "Agents",
+          "type": "array"
+        },
+        "binding_count": {
+          "minimum": 0,
+          "title": "Binding Count",
+          "type": "integer"
+        },
+        "compared_commit": {
+          "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$",
+          "title": "Compared Commit",
+          "type": "string"
+        },
+        "coverage_gaps": {
+          "items": {
+            "$ref": "#/$defs/CoverageGap"
+          },
+          "title": "Coverage Gaps",
+          "type": "array"
+        },
+        "excluded_tests": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Excluded Tests",
+          "type": "array"
+        },
+        "limits": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Limits",
+          "type": "array"
+        },
+        "requested_ref": {
+          "title": "Requested Ref",
+          "type": "string"
+        },
+        "scope": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Scope"
+        },
+        "scopes": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Scopes",
+          "type": "array"
+        },
+        "sources": {
+          "items": {
+            "$ref": "#/$defs/ApplicationSource"
+          },
+          "title": "Sources",
+          "type": "array"
+        },
+        "status": {
+          "enum": [
+            "complete",
+            "partial",
+            "absent",
+            "not_selected"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "tree": {
+          "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$",
+          "title": "Tree",
+          "type": "string"
+        }
+      },
+      "required": [
+        "requested_ref",
+        "compared_commit",
+        "tree",
+        "scope",
+        "status",
+        "sources",
+        "agents",
+        "binding_count",
+        "limits",
+        "coverage_gaps",
+        "excluded_tests"
+      ],
+      "title": "HeadSide",
+      "type": "object"
+    },
+    "HostNotice": {
+      "additionalProperties": false,
+      "properties": {
+        "command": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Command"
+        },
+        "message": {
+          "title": "Message",
+          "type": "string"
+        },
+        "mode": {
+          "const": "host",
+          "title": "Mode",
+          "type": "string"
+        }
+      },
+      "required": [
+        "mode",
+        "message",
+        "command"
+      ],
+      "title": "HostNotice",
+      "type": "object"
+    },
+    "ImportPath": {
+      "additionalProperties": false,
+      "properties": {
+        "caveats": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Caveats",
+          "type": "array"
+        },
+        "definition": {
+          "title": "Definition",
+          "type": "string"
+        },
+        "detail": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Detail"
+        },
+        "inputs": {
+          "items": {
+            "$ref": "#/$defs/ImportedSource"
+          },
+          "title": "Inputs",
+          "type": "array"
+        },
+        "reason": {
+          "title": "Reason",
+          "type": "string"
+        },
+        "reference": {
+          "title": "Reference",
+          "type": "string"
+        },
+        "steps": {
+          "items": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "title": "Steps",
+          "type": "array"
+        }
+      },
+      "required": [
+        "reference",
+        "steps",
+        "inputs"
+      ],
+      "title": "ImportPath",
+      "type": "object"
+    },
+    "ImportedSource": {
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "title": "Path",
+          "type": "string"
+        },
+        "sha256": {
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Sha256",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "sha256"
+      ],
+      "title": "ImportedSource",
+      "type": "object"
+    },
+    "LibraryEffect": {
+      "additionalProperties": false,
+      "properties": {
+        "at": {
+          "title": "At",
+          "type": "string"
+        },
+        "call": {
+          "title": "Call",
+          "type": "string"
+        },
+        "credential_sources": {
+          "items": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "title": "Credential Sources",
+          "type": "array"
+        },
+        "family": {
+          "title": "Family",
+          "type": "string"
+        },
+        "host": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Host",
+          "type": "array"
+        },
+        "library": {
+          "title": "Library",
+          "type": "string"
+        },
+        "model_supplied": {
+          "items": {
+            "$ref": "#/$defs/ModelInput"
+          },
+          "title": "Model Supplied",
+          "type": "array"
+        },
+        "operation": {
+          "title": "Operation",
+          "type": "string"
+        },
+        "service": {
+          "title": "Service",
+          "type": "string"
+        },
+        "shell": {
+          "const": true,
+          "title": "Shell",
+          "type": "boolean"
+        },
+        "statement": {
+          "title": "Statement",
+          "type": "string"
+        },
+        "target": {
+          "title": "Target",
+          "type": "string"
+        },
+        "value_sha256": {
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Value Sha256",
+          "type": "string"
+        },
+        "via": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Via",
+          "type": "array"
+        }
+      },
+      "required": [
+        "library",
+        "at",
+        "via",
+        "family",
+        "operation",
+        "call"
+      ],
+      "title": "LibraryEffect",
+      "type": "object"
+    },
+    "ModelInput": {
+      "additionalProperties": false,
+      "properties": {
+        "into": {
+          "title": "Into",
+          "type": "string"
+        },
+        "param": {
+          "title": "Param",
+          "type": "string"
+        }
+      },
+      "required": [
+        "param",
+        "into"
+      ],
+      "title": "ModelInput",
+      "type": "object"
+    },
+    "NotRead": {
+      "additionalProperties": false,
+      "properties": {
+        "agent": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Agent"
+        },
+        "count": {
+          "exclusiveMinimum": 0,
+          "title": "Count",
+          "type": "integer"
+        },
+        "first": {
+          "title": "First",
+          "type": "string"
+        },
+        "sides": {
+          "items": {
+            "enum": [
+              "base",
+              "head"
+            ],
+            "type": "string"
+          },
+          "title": "Sides",
+          "type": "array"
+        }
+      },
+      "required": [
+        "count",
+        "sides",
+        "first",
+        "agent"
+      ],
+      "title": "NotRead",
+      "type": "object"
+    },
+    "ObjectBinding": {
+      "additionalProperties": false,
+      "properties": {
+        "agent": {
+          "title": "Agent",
+          "type": "string"
+        },
+        "agent_settings": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "title": "Agent Settings",
+          "type": "object"
+        },
+        "agent_source": {
+          "title": "Agent Source",
+          "type": "string"
+        },
+        "binding_location": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Binding Location"
+        },
+        "bound_when": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Bound When",
+          "type": "array"
+        },
+        "call_sites": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Call Sites",
+          "type": "array"
+        },
+        "construction_sites": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Construction Sites",
+          "type": "array"
+        },
+        "definition": {
+          "$ref": "#/$defs/Definition"
+        },
+        "edge_type": {
+          "const": "object_tool",
+          "title": "Edge Type",
+          "type": "string"
+        },
+        "evidence_basis": {
+          "enum": [
+            "static_declaration",
+            "ast_extraction",
+            "keyword_heuristic",
+            "regex_heuristic",
+            "policy_pack",
+            "runtime_trace"
+          ],
+          "title": "Evidence Basis",
+          "type": "string"
+        },
+        "object": {
+          "additionalProperties": true,
+          "title": "Object",
+          "type": "object"
+        },
+        "object_evidence": {
+          "additionalProperties": true,
+          "title": "Object Evidence",
+          "type": "object"
+        },
+        "tool": {
+          "title": "Tool",
+          "type": "string"
+        }
+      },
+      "required": [
+        "agent",
+        "agent_source",
+        "tool",
+        "binding_location",
+        "evidence_basis",
+        "edge_type",
+        "definition",
+        "object"
+      ],
+      "title": "ObjectBinding",
+      "type": "object"
+    },
+    "Options": {
+      "additionalProperties": false,
+      "properties": {
+        "max_python_bytes": {
+          "exclusiveMinimum": 0,
+          "title": "Max Python Bytes",
+          "type": "integer"
+        },
+        "max_python_files": {
+          "exclusiveMinimum": 0,
+          "title": "Max Python Files",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "max_python_files",
+        "max_python_bytes"
+      ],
+      "title": "Options",
+      "type": "object"
+    },
+    "Question": {
+      "additionalProperties": false,
+      "properties": {
+        "question": {
+          "title": "Question",
+          "type": "string"
+        },
+        "rows": {
+          "items": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "title": "Rows",
+          "type": "array"
+        }
+      },
+      "required": [
+        "question",
+        "rows"
+      ],
+      "title": "Question",
+      "type": "object"
+    },
+    "Reach": {
+      "additionalProperties": false,
+      "properties": {
+        "calls": {
+          "items": {
+            "$ref": "#/$defs/HTTPCall"
+          },
+          "title": "Calls",
+          "type": "array"
+        },
+        "effect": {
+          "anyOf": [
+            {
+              "enum": [
+                "read",
+                "write",
+                "destructive",
+                "external_communication",
+                "financial_write",
+                "production_operation",
+                "privileged_data_access",
+                "code_execution",
+                "identity_access"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Effect"
+        },
+        "effect_claims": {
+          "items": {
+            "$ref": "#/$defs/ReachClaim"
+          },
+          "title": "Effect Claims",
+          "type": "array"
+        },
+        "effects": {
+          "items": {
+            "$ref": "#/$defs/LibraryEffect"
+          },
+          "title": "Effects",
+          "type": "array"
+        },
+        "limits": {
+          "items": {
+            "$ref": "#/$defs/ReachLimit"
+          },
+          "title": "Limits",
+          "type": "array"
+        },
+        "more_limits": {
+          "exclusiveMinimum": 0,
+          "title": "More Limits",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "calls",
+        "limits",
+        "effect",
+        "effect_claims"
+      ],
+      "title": "Reach",
+      "type": "object"
+    },
+    "ReachClaim": {
+      "additionalProperties": false,
+      "properties": {
+        "at": {
+          "title": "At",
+          "type": "string"
+        },
+        "call": {
+          "title": "Call",
+          "type": "string"
+        },
+        "calls": {
+          "minimum": 0,
+          "title": "Calls",
+          "type": "integer"
+        },
+        "effect": {
+          "enum": [
+            "read",
+            "write",
+            "destructive",
+            "external_communication",
+            "financial_write",
+            "production_operation",
+            "privileged_data_access",
+            "code_execution",
+            "identity_access"
+          ],
+          "title": "Effect",
+          "type": "string"
+        },
+        "effects": {
+          "minimum": 0,
+          "title": "Effects",
+          "type": "integer"
+        },
+        "family": {
+          "title": "Family",
+          "type": "string"
+        },
+        "graphql": {
+          "title": "Graphql",
+          "type": "string"
+        },
+        "method": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Method"
+        },
+        "operation": {
+          "title": "Operation",
+          "type": "string"
+        },
+        "target": {
+          "title": "Target",
+          "type": "string"
+        },
+        "url": {
+          "title": "Url",
+          "type": "string"
+        }
+      },
+      "required": [
+        "effect",
+        "at"
+      ],
+      "title": "ReachClaim",
+      "type": "object"
+    },
+    "ReachLimit": {
+      "additionalProperties": false,
+      "properties": {
+        "at": {
+          "title": "At",
+          "type": "string"
+        },
+        "why": {
+          "title": "Why",
+          "type": "string"
+        }
+      },
+      "required": [
+        "at",
+        "why"
+      ],
+      "title": "ReachLimit",
+      "type": "object"
+    },
+    "ReadSame": {
+      "additionalProperties": false,
+      "properties": {
+        "agent": {
+          "title": "Agent",
+          "type": "string"
+        },
+        "agent_source": {
+          "title": "Agent Source",
+          "type": "string"
+        },
+        "doubts": {
+          "items": {
+            "enum": [
+              "construction",
+              "import_search"
+            ],
+            "type": "string"
+          },
+          "title": "Doubts",
+          "type": "array"
+        },
+        "tools": {
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Tools",
+          "type": "array"
+        },
+        "uncertainty": {
+          "$ref": "#/$defs/Uncertainty",
+          "minProperties": 1
+        }
+      },
+      "required": [
+        "agent",
+        "agent_source",
+        "tools",
+        "doubts",
+        "uncertainty"
+      ],
+      "title": "ReadSame",
+      "type": "object"
+    },
+    "SameAgent": {
+      "additionalProperties": false,
+      "properties": {
+        "agent": {
+          "title": "Agent",
+          "type": "string"
+        },
+        "agent_source": {
+          "title": "Agent Source",
+          "type": "string"
+        },
+        "at": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "At"
+        },
+        "count": {
+          "exclusiveMinimum": 0,
+          "title": "Count",
+          "type": "integer"
+        },
+        "doubts": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Doubts",
+          "type": "array"
+        },
+        "first": {
+          "title": "First",
+          "type": "string"
+        },
+        "reasons": {
+          "exclusiveMinimum": 0,
+          "title": "Reasons",
+          "type": "integer"
+        },
+        "sides": {
+          "items": {
+            "enum": [
+              "base",
+              "head"
+            ],
+            "type": "string"
+          },
+          "title": "Sides",
+          "type": "array"
+        },
+        "tools": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Tools",
+          "type": "array"
+        }
+      },
+      "required": [
+        "count",
+        "sides",
+        "first",
+        "tools",
+        "doubts",
+        "reasons",
+        "at",
+        "agent",
+        "agent_source"
+      ],
+      "title": "SameAgent",
+      "type": "object"
+    },
+    "SameTools": {
+      "additionalProperties": false,
+      "properties": {
+        "at": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "At"
+        },
+        "count": {
+          "exclusiveMinimum": 0,
+          "title": "Count",
+          "type": "integer"
+        },
+        "doubts": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Doubts",
+          "type": "array"
+        },
+        "first": {
+          "title": "First",
+          "type": "string"
+        },
+        "reasons": {
+          "exclusiveMinimum": 0,
+          "title": "Reasons",
+          "type": "integer"
+        },
+        "sides": {
+          "items": {
+            "enum": [
+              "base",
+              "head"
+            ],
+            "type": "string"
+          },
+          "title": "Sides",
+          "type": "array"
+        },
+        "tools": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Tools",
+          "type": "array"
+        }
+      },
+      "required": [
+        "count",
+        "sides",
+        "first",
+        "tools",
+        "doubts",
+        "reasons",
+        "at"
+      ],
+      "title": "SameTools",
+      "type": "object"
+    },
+    "ScopeComparison": {
+      "additionalProperties": false,
+      "description": "A single scope has no independent top-level summary, ID or scope selection.",
+      "properties": {
+        "application_comparison_schema_version": {
+          "const": "0.5",
+          "title": "Application Comparison Schema Version",
+          "type": "string"
+        },
+        "assumptions": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Assumptions",
+          "type": "array"
+        },
+        "base": {
+          "$ref": "#/$defs/BaseSide"
+        },
+        "comparison_basis": {
+          "const": "source_observed_per_agent_wiring",
+          "title": "Comparison Basis",
+          "type": "string"
+        },
+        "comparison_status": {
+          "enum": [
+            "compared",
+            "partial",
+            "not_established"
+          ],
+          "title": "Comparison Status",
+          "type": "string"
+        },
+        "engine": {
+          "$ref": "#/$defs/VerificationEngineRequirement"
+        },
+        "head": {
+          "$ref": "#/$defs/HeadSide"
+        },
+        "input_origin": {
+          "const": "independent_tree_discovery",
+          "title": "Input Origin",
+          "type": "string"
+        },
+        "limits": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Limits",
+          "type": "array"
+        },
+        "options": {
+          "$ref": "#/$defs/Options"
+        },
+        "read_same": {
+          "items": {
+            "$ref": "#/$defs/ReadSame"
+          },
+          "title": "Read Same",
+          "type": "array"
+        },
+        "rows": {
+          "items": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/StatedChange"
+              },
+              {
+                "$ref": "#/$defs/CandidateChange"
+              }
+            ]
+          },
+          "title": "Rows",
+          "type": "array"
+        },
+        "source_correspondence": {
+          "items": {
+            "$ref": "#/$defs/SourceMove"
+          },
+          "title": "Source Correspondence",
+          "type": "array"
+        },
+        "static_analysis_only": {
+          "const": true,
+          "title": "Static Analysis Only",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "application_comparison_schema_version",
+        "comparison_status",
+        "static_analysis_only",
+        "comparison_basis",
+        "input_origin",
+        "engine",
+        "base",
+        "head",
+        "options",
+        "source_correspondence",
+        "rows",
+        "limits"
+      ],
+      "title": "ScopeComparison",
+      "type": "object"
+    },
+    "ScopeRelation": {
+      "additionalProperties": false,
+      "properties": {
+        "agent_files": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Agent Files",
+          "type": "array"
+        },
+        "base_scope": {
+          "title": "Base Scope",
+          "type": "string"
+        },
+        "changed": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Changed",
+          "type": "array"
+        },
+        "outside": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Outside",
+          "type": "array"
+        },
+        "scope": {
+          "title": "Scope",
+          "type": "string"
+        },
+        "via": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Via",
+          "type": "array"
+        }
+      },
+      "required": [
+        "scope",
+        "base_scope",
+        "changed",
+        "agent_files",
+        "via",
+        "outside"
+      ],
+      "title": "ScopeRelation",
+      "type": "object"
+    },
+    "SourceMove": {
+      "additionalProperties": false,
+      "properties": {
+        "base_source": {
+          "title": "Base Source",
+          "type": "string"
+        },
+        "basis": {
+          "const": "git_rename_identical_blob",
+          "title": "Basis",
+          "type": "string"
+        },
+        "head_source": {
+          "title": "Head Source",
+          "type": "string"
+        }
+      },
+      "required": [
+        "base_source",
+        "head_source",
+        "basis"
+      ],
+      "title": "SourceMove",
+      "type": "object"
+    },
+    "StatedChange": {
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "change": {
+                "const": "added"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "after": {
+                "type": "object"
+              },
+              "before": {
+                "type": "null"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "change": {
+                "const": "removed"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "after": {
+                "type": "null"
+              },
+              "before": {
+                "type": "object"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "change": {
+                "const": "changed"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "after": {
+                "type": "object"
+              },
+              "before": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      ],
+      "description": "The change was observed. Whole-program doubts belong in caveats.",
+      "properties": {
+        "after": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CallableBinding"
+            },
+            {
+              "$ref": "#/$defs/ObjectBinding"
+            },
+            {
+              "$ref": "#/$defs/HandoffBinding"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "After"
+        },
+        "agent": {
+          "title": "Agent",
+          "type": "string"
+        },
+        "agent_source": {
+          "title": "Agent Source",
+          "type": "string"
+        },
+        "before": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CallableBinding"
+            },
+            {
+              "$ref": "#/$defs/ObjectBinding"
+            },
+            {
+              "$ref": "#/$defs/HandoffBinding"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Before"
+        },
+        "candidate_change": {
+          "title": "Candidate Change",
+          "type": "null"
+        },
+        "caveats": {
+          "items": {
+            "$ref": "#/$defs/Caveat"
+          },
+          "title": "Caveats",
+          "type": "array"
+        },
+        "change": {
+          "enum": [
+            "added",
+            "removed",
+            "changed"
+          ],
+          "title": "Change",
+          "type": "string"
+        },
+        "review_question": {
+          "title": "Review Question",
+          "type": "string"
+        },
+        "tool": {
+          "title": "Tool",
+          "type": "string"
+        },
+        "uncertainty": {
+          "$ref": "#/$defs/Uncertainty",
+          "maxProperties": 0
+        },
+        "why": {
+          "title": "Why",
+          "type": "string"
+        }
+      },
+      "required": [
+        "agent",
+        "agent_source",
+        "tool",
+        "before",
+        "after",
+        "why",
+        "review_question",
+        "change",
+        "candidate_change",
+        "uncertainty",
+        "caveats"
+      ],
+      "title": "StatedChange",
+      "type": "object"
+    },
+    "Summary": {
+      "additionalProperties": false,
+      "properties": {
+        "causes": {
+          "items": {
+            "$ref": "#/$defs/Cause"
+          },
+          "title": "Causes",
+          "type": "array"
+        },
+        "caveats": {
+          "items": {
+            "$ref": "#/$defs/CaveatCause"
+          },
+          "title": "Caveats",
+          "type": "array"
+        },
+        "counts": {
+          "$ref": "#/$defs/SummaryCounts"
+        },
+        "effects": {
+          "items": {
+            "$ref": "#/$defs/EffectCount"
+          },
+          "title": "Effects",
+          "type": "array"
+        },
+        "findings": {
+          "items": {
+            "$ref": "#/$defs/AgentFinding"
+          },
+          "title": "Findings",
+          "type": "array"
+        },
+        "not_read": {
+          "items": {
+            "$ref": "#/$defs/NotRead"
+          },
+          "title": "Not Read",
+          "type": "array"
+        },
+        "question": {
+          "title": "Question",
+          "type": "string"
+        },
+        "read_same": {
+          "items": {
+            "$ref": "#/$defs/SameAgent"
+          },
+          "title": "Read Same",
+          "type": "array"
+        }
+      },
+      "required": [
+        "counts",
+        "findings",
+        "effects",
+        "causes",
+        "caveats",
+        "not_read"
+      ],
+      "title": "Summary",
+      "type": "object"
+    },
+    "SummaryCounts": {
+      "additionalProperties": false,
+      "properties": {
+        "added": {
+          "minimum": 0,
+          "title": "Added",
+          "type": "integer"
+        },
+        "changed": {
+          "minimum": 0,
+          "title": "Changed",
+          "type": "integer"
+        },
+        "not_established": {
+          "minimum": 0,
+          "title": "Not Established",
+          "type": "integer"
+        },
+        "removed": {
+          "minimum": 0,
+          "title": "Removed",
+          "type": "integer"
+        },
+        "total": {
+          "minimum": 0,
+          "title": "Total",
+          "type": "integer"
+        },
+        "with_caveats": {
+          "minimum": 0,
+          "title": "With Caveats",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "added",
+        "removed",
+        "changed",
+        "not_established",
+        "total",
+        "with_caveats"
+      ],
+      "title": "SummaryCounts",
+      "type": "object"
+    },
+    "ToolEntry": {
+      "additionalProperties": false,
+      "properties": {
+        "candidate_change": {
+          "anyOf": [
+            {
+              "enum": [
+                "added",
+                "removed",
+                "changed"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Candidate Change"
+        },
+        "caveats": {
+          "items": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "title": "Caveats",
+          "type": "array"
+        },
+        "change": {
+          "enum": [
+            "added",
+            "removed",
+            "changed",
+            "not_established"
+          ],
+          "title": "Change",
+          "type": "string"
+        },
+        "effect": {
+          "$ref": "#/$defs/Effect"
+        },
+        "facts": {
+          "items": {
+            "$ref": "#/$defs/ToolFact"
+          },
+          "title": "Facts",
+          "type": "array"
+        },
+        "row": {
+          "minimum": 0,
+          "title": "Row",
+          "type": "integer"
+        },
+        "specific_change": {
+          "const": true,
+          "title": "Specific Change",
+          "type": "boolean"
+        },
+        "tool": {
+          "title": "Tool",
+          "type": "string"
+        },
+        "unresolved": {
+          "$ref": "#/$defs/UnresolvedReach"
+        }
+      },
+      "required": [
+        "row",
+        "tool",
+        "change",
+        "candidate_change",
+        "facts",
+        "caveats"
+      ],
+      "title": "ToolEntry",
+      "type": "object"
+    },
+    "ToolFact": {
+      "additionalProperties": false,
+      "properties": {
+        "at": {
+          "title": "At",
+          "type": "string"
+        },
+        "credentials": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Credentials",
+          "type": "array"
+        },
+        "dropped": {
+          "additionalProperties": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "title": "Dropped",
+          "type": "object"
+        },
+        "host": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Host",
+          "type": "array"
+        },
+        "kind": {
+          "enum": [
+            "change",
+            "object",
+            "reaches",
+            "reaches_dropped",
+            "reaches_new",
+            "reaches_changed",
+            "reaches_same"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "model_supplied": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Model Supplied",
+          "type": "array"
+        },
+        "short": {
+          "title": "Short",
+          "type": "string"
+        },
+        "target": {
+          "title": "Target",
+          "type": "string"
+        },
+        "text": {
+          "title": "Text",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "text"
+      ],
+      "title": "ToolFact",
+      "type": "object"
+    },
+    "Uncertainty": {
+      "additionalProperties": false,
+      "properties": {
+        "base": {
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Base",
+          "type": "array"
+        },
+        "head": {
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Head",
+          "type": "array"
+        }
+      },
+      "title": "Uncertainty",
+      "type": "object"
+    },
+    "Unresolved": {
+      "additionalProperties": false,
+      "properties": {
+        "at": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "At"
+        },
+        "kind": {
+          "enum": [
+            "binding",
+            "agent",
+            "reach"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "row": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Row"
+        },
+        "text": {
+          "title": "Text",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "text",
+        "row",
+        "at"
+      ],
+      "title": "Unresolved",
+      "type": "object"
+    },
+    "UnresolvedReach": {
+      "additionalProperties": false,
+      "properties": {
+        "at": {
+          "title": "At",
+          "type": "string"
+        },
+        "count": {
+          "exclusiveMinimum": 0,
+          "title": "Count",
+          "type": "integer"
+        },
+        "why": {
+          "title": "Why",
+          "type": "string"
+        }
+      },
+      "required": [
+        "at",
+        "why",
+        "count"
+      ],
+      "title": "UnresolvedReach",
+      "type": "object"
+    },
+    "VerificationEngineRequirement": {
+      "additionalProperties": false,
+      "properties": {
+        "adapter_set_sha256": {
+          "pattern": "^sha256:[0-9a-f]{64}$",
+          "title": "Adapter Set Sha256",
+          "type": "string"
+        },
+        "dependency_set_sha256": {
+          "pattern": "^sha256:[0-9a-f]{64}$",
+          "title": "Dependency Set Sha256",
+          "type": "string"
+        },
+        "engine_distribution_sha256": {
+          "pattern": "^sha256:[0-9a-f]{64}$",
+          "title": "Engine Distribution Sha256",
+          "type": "string"
+        },
+        "engine_requirement_id": {
+          "pattern": "^sha256:[0-9a-f]{64}$",
+          "title": "Engine Requirement Id",
+          "type": "string"
+        },
+        "package": {
+          "default": "agents-shipgate",
+          "title": "Package",
+          "type": "string"
+        },
+        "platform": {
+          "title": "Platform",
+          "type": "string"
+        },
+        "plugin_set_sha256": {
+          "pattern": "^sha256:[0-9a-f]{64}$",
+          "title": "Plugin Set Sha256",
+          "type": "string"
+        },
+        "policy_catalog_sha256": {
+          "pattern": "^sha256:[0-9a-f]{64}$",
+          "title": "Policy Catalog Sha256",
+          "type": "string"
+        },
+        "python_implementation": {
+          "title": "Python Implementation",
+          "type": "string"
+        },
+        "python_version": {
+          "title": "Python Version",
+          "type": "string"
+        },
+        "version": {
+          "title": "Version",
+          "type": "string"
+        }
+      },
+      "required": [
+        "engine_requirement_id",
+        "version",
+        "python_implementation",
+        "python_version",
+        "platform",
+        "engine_distribution_sha256",
+        "dependency_set_sha256",
+        "adapter_set_sha256",
+        "plugin_set_sha256",
+        "policy_catalog_sha256"
+      ],
+      "title": "VerificationEngineRequirement",
+      "type": "object"
+    }
+  },
+  "$id": "https://raw.githubusercontent.com/ThreeMoonsLab/agents-shipgate/main/docs/application-comparison-schema.v0.5.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Advisory source wiring comparison over exact Git trees, with the limits of the static read.",
+  "properties": {
+    "application_comparison_schema_version": {
+      "const": "0.5",
+      "title": "Application Comparison Schema Version",
+      "type": "string"
+    },
+    "assumptions": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Assumptions",
+      "type": "array"
+    },
+    "base": {
+      "$ref": "#/$defs/BaseSide"
+    },
+    "comparison_basis": {
+      "const": "source_observed_per_agent_wiring",
+      "title": "Comparison Basis",
+      "type": "string"
+    },
+    "comparison_id": {
+      "pattern": "^[0-9a-f]{64}$",
+      "title": "Comparison Id",
+      "type": "string"
+    },
+    "comparison_status": {
+      "enum": [
+        "compared",
+        "partial",
+        "not_established"
+      ],
+      "title": "Comparison Status",
+      "type": "string"
+    },
+    "comparisons": {
+      "items": {
+        "$ref": "#/$defs/ScopeComparison"
+      },
+      "title": "Comparisons",
+      "type": "array"
+    },
+    "engine": {
+      "$ref": "#/$defs/VerificationEngineRequirement"
+    },
+    "head": {
+      "$ref": "#/$defs/HeadSide"
+    },
+    "input_origin": {
+      "const": "independent_tree_discovery",
+      "title": "Input Origin",
+      "type": "string"
+    },
+    "limits": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Limits",
+      "type": "array"
+    },
+    "options": {
+      "$ref": "#/$defs/Options"
+    },
+    "other_surface": {
+      "$ref": "#/$defs/HostNotice"
+    },
+    "read_same": {
+      "items": {
+        "$ref": "#/$defs/ReadSame"
+      },
+      "title": "Read Same",
+      "type": "array"
+    },
+    "rows": {
+      "items": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/StatedChange"
+          },
+          {
+            "$ref": "#/$defs/CandidateChange"
+          }
+        ]
+      },
+      "title": "Rows",
+      "type": "array"
+    },
+    "scope_selection": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ExplicitScope"
+        },
+        {
+          "$ref": "#/$defs/DerivedScope"
+        }
+      ],
+      "title": "Scope Selection"
+    },
+    "source_correspondence": {
+      "items": {
+        "$ref": "#/$defs/SourceMove"
+      },
+      "title": "Source Correspondence",
+      "type": "array"
+    },
+    "static_analysis_only": {
+      "const": true,
+      "title": "Static Analysis Only",
+      "type": "boolean"
+    },
+    "summary": {
+      "$ref": "#/$defs/Summary"
+    }
+  },
+  "required": [
+    "application_comparison_schema_version",
+    "comparison_status",
+    "static_analysis_only",
+    "comparison_basis",
+    "input_origin",
+    "engine",
+    "base",
+    "head",
+    "options",
+    "source_correspondence",
+    "rows",
+    "limits",
+    "summary",
+    "comparison_id",
+    "scope_selection"
+  ],
+  "title": "Agents Shipgate Application Comparison v0.5",
+  "type": "object"
+}

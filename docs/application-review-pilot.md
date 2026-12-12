@@ -38,10 +38,16 @@ or inputs. Score useful recovery separately when a reviewer can identify the
 named limitation and take the appropriate next step. Record setup and fetch
 time, engine time, and reviewer reading and decision time independently.
 
-Before any external enrollment or delivery, record the owner's dated ruling
-on how the released-build value gate applies to the application route.
-Follow the applicable gate and obtain participant consent for collection and
-publication. Record approval separately for names, source links, and raw
+The [owner's application clause of October 6, 2026](https://github.com/ThreeMoonsLab/agents-shipgate/issues/830#issuecomment-6029851971)
+requires the released-wheel evaluation of #868 before any application
+outreach. The December 13 checkpoint records the result or the shortfall.
+Keep the holdout sealed until the designated release. A missing release,
+independent score or 24-hour repeat keeps enrollment on hold. Host V1
+continues to govern host outreach separately.
+
+After a pass, obtain individual owner approval for each of at most five
+notes. Halt outreach on any factual error report. Obtain participant
+consent for collection and publication. Record approval separately for names, source links, and raw
 artifacts. [Released-build value gate #830](https://github.com/ThreeMoonsLab/agents-shipgate/issues/830),
 [enrollment and consent #653](https://github.com/ThreeMoonsLab/agents-shipgate/issues/653).
 

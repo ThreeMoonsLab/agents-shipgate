@@ -16,6 +16,7 @@ import importlib.util
 import json
 import re
 import subprocess
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -827,6 +828,7 @@ def test_retained_replay_keeps_input_pins_and_refuses_to_overwrite(
         with pytest.raises(KeyboardInterrupt):
             run.main([*args, "--retain-run"])
         assert not (out / "runs.json").exists()
+        assert not (out / "completed.json").exists()
     else:
         assert run.main([*args, "--retain-run"]) == 0
         summarized = summarize.load_run(corpus, out)["case"]
@@ -838,14 +840,92 @@ def test_retained_replay_keeps_input_pins_and_refuses_to_overwrite(
     assert inputs["corpus_sha256"] == hashlib.sha256(corpus_path.read_bytes()).hexdigest()
     assert inputs["engine_launcher_sha256"] == hashlib.sha256(engine.read_bytes()).hexdigest()
     assert inputs["fetch_requested"] is False
+    assert inputs["agent_mode"] is True
     for repeat in (args, [*args, "--retain-run"]):
         with pytest.raises(SystemExit, match="2"):
             run.main(repeat)
         assert {path.name: path.read_bytes() for path in out.iterdir()} == before
 
 
+def test_retained_receipt_binds_only_its_members_and_inputs(tmp_path, monkeypatch):
+    _, corpus, clones, out = _runner_case(tmp_path, ("ok", "refused", "bad", "timeout", "missing"))
+    engine = tmp_path / "engine"
+    message = {"error": "objects_missing", "message": "x" * 4500, "next_action": "hydrate"}
+
+    def execute(command, **kwargs):
+        if command[0] == "git":
+            return _git_ok(command)
+        assert kwargs["env"]["AGENTS_SHIPGATE_AGENT_MODE"] == "1"
+        member = kwargs["cwd"].name
+        if member == "o__timeout":
+            raise subprocess.TimeoutExpired(
+                command, kwargs["timeout"], stderr=b"Traceback (most recent call last):\n"
+            )
+        if member == "o__refused":
+            return subprocess.CompletedProcess(command, 2, "", "error\n" + json.dumps(message) + "\n")
+        if member == "o__bad":
+            return subprocess.CompletedProcess(command, 0, "not JSON", "")
+        return subprocess.CompletedProcess(command, 0, json.dumps(_pinned_answer()), "")
+
+    monkeypatch.setenv("AGENTS_SHIPGATE_AGENT_MODE", "0")
+    monkeypatch.setattr(run, "complete", lambda clone, sha: clone.name != "o__missing")
+    monkeypatch.setattr(run.subprocess, "run", execute)
+    assert run.main(["--engine", str(engine), "--corpus", str(corpus), "--clones", str(clones),
+                     "--out", str(out), "--retain-run"]) == 1
+    receipt = json.loads((out / "completed.json").read_text())
+    records = json.loads((out / "runs.json").read_text())
+    inputs = json.loads((out / "run-inputs.json").read_text())
+    start = datetime.fromisoformat(inputs["started_at_utc"])
+    end = datetime.fromisoformat(receipt["finished_at_utc"])
+    assert start <= end <= datetime.now(UTC)
+    assert receipt["inputs_sha256"] == hashlib.sha256((out / "run-inputs.json").read_bytes()).hexdigest()
+    assert receipt["runs_sha256"] == hashlib.sha256((out / "runs.json").read_bytes()).hexdigest()
+    assert receipt["files"] == {
+        name: hashlib.sha256((out / name).read_bytes()).hexdigest()
+        for name in ("ok.json", "ok.err", "refused.err", "bad.json", "bad.err")
+    }
+    assert [record["traceback"] for record in records] == [False, False, False, True, False]
+    assert [record["refusal"] for record in records] == [
+        None, {"error": "objects_missing", "next_action": "hydrate"}, None, None, None,
+    ]
+    assert len((out / "refused.err").read_text()) == 4000
+    (out / "unrelated.json").write_text("outside this run")
+    assert run._output_hashes(out, records) == receipt["files"]
+    (out / "ok.json").write_text("{}")
+    assert run._output_hashes(out, records) != receipt["files"]
+
+
+@pytest.mark.parametrize("code", [0, 2])
+def test_traceback_before_stderr_tail_overrides_an_apparent_success_or_refusal(tmp_path, monkeypatch, code):
+    corpus, _, clones, out = _runner_case(tmp_path, ("case",))
+    out.mkdir()
+    diagnostic = json.dumps({"error": "config_error", "next_action": "review"})
+    stderr = "Traceback (most recent call last):\n" + "x" * 4100 + "\n" + diagnostic
+    result = subprocess.CompletedProcess([], code, json.dumps(_pinned_answer()), stderr)
+    monkeypatch.setattr(run.subprocess, "run", lambda *args, **kwargs: result)
+    record = run.run_member(corpus["members"][0], engine=["engine"], clones=clones, out=out)
+    assert "Traceback" not in (out / "case.err").read_text()
+    assert record["traceback"] is True and record["refusal"] is None
+
+
 @pytest.mark.parametrize(
-    ("field", "value"), [("slug", "runs"), ("head", "HEAD"), ("repository", "invalid-repository")],
+    ("code", "stderr"),
+    [
+        (2, "no machine-readable recovery"),
+        (2, '{"error":true,"next_action":"review"}'),
+        (2, '{"error":"config_error","next_action":"  "}'),
+        (2, '{"error":"config_error","next_action":null,"next_action":"review"}'),
+        (2, '{"error":"config_error","next_action":"review"}\nnot the final line'),
+        (1, '{"error":"internal_error","next_action":"review"}'),
+    ],
+)
+def test_incomplete_or_unexpected_errors_are_not_structured_refusals(code, stderr):
+    assert run._refusal(stderr, code) is None
+
+
+@pytest.mark.parametrize(
+    ("field", "value"), [("slug", "runs"), ("slug", "Completed"),
+                         ("head", "HEAD"), ("repository", "invalid-repository")],
 )
 def test_replay_rejects_invalid_inputs_before_creating_output(
     tmp_path: Path, field: str, value: str,
