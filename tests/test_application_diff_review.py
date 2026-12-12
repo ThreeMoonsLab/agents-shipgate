@@ -69,8 +69,8 @@ def test_unknown_implementation_does_not_hide_an_observed_addition(repo, monkeyp
 
     definition = module._definition
 
-    def missing(root, tool, *args):
-        value = definition(root, tool, *args)
+    def missing(root, tool, *args, parsed):
+        value = definition(root, tool, *args, parsed=parsed)
         if tool.name == "lookup":
             value["implementation_sha256"] = None
         return value

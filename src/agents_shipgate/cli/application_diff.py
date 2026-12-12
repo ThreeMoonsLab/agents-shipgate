@@ -7,6 +7,7 @@ constructs a release manifest, supplies declarations, or publishes a verdict.
 from __future__ import annotations
 
 import ast
+import copy
 import functools
 import hashlib
 import json
@@ -53,6 +54,7 @@ from agents_shipgate.cli.application_summary import (
     effect_phrase,
     summary_lines,
 )
+from agents_shipgate.cli.diff_notice import host_notice, notice_line
 from agents_shipgate.cli.discovery import detect_workspace
 from agents_shipgate.cli.discovery.artifacts import _candidate_files, _skip_part
 from agents_shipgate.cli.discovery.signals import _is_test_path
@@ -105,14 +107,17 @@ from agents_shipgate.inputs.python_imports import (
     ImportResolver,
     RepositoryLayout,
     ScopeIndex,
+    application_syntax,
     repository_layout,
 )
 from agents_shipgate.inputs.tool_effects import CLAIM_EFFECTS
 from agents_shipgate.inputs.tool_reach import read_tool_reach
+from agents_shipgate.schemas.diff_versions import (
+    APPLICATION_COMPARISON_SCHEMA_VERSION as SCHEMA_VERSION,
+)
 from agents_shipgate.schemas.manifest import ToolSourceConfig
 
 SUPPORTED = frozenset({"openai_agents_sdk", "google_adk"})
-SCHEMA_VERSION = "0.5"
 #: Doubts about whether an agent holds a binding, or which file an import
 #: search reaches, never about what the binding read is: a binding that reads
 #: the same on both sides with only these is no candidate change (#1146).
@@ -359,7 +364,9 @@ def _source_path(root: Path, ref: str) -> str:
     return ref
 
 
-def _definition(root: Path, tool: Any, agent: str | None = None) -> dict[str, Any]:
+def _definition(
+    root: Path, tool: Any, agent: str | None = None, *, parsed: dict[str, tuple[ast.Module, str]],
+) -> dict[str, Any]:
     """Read a unique function's AST; line movement/comments are not changes."""
     path = _source_path(root, tool.source_ref or "")
     symbol = tool.annotations.get("python_symbol")
@@ -373,7 +380,7 @@ def _definition(root: Path, tool: Any, agent: str | None = None) -> dict[str, An
     if not file.is_file() or not file.resolve().is_relative_to(root.resolve()):
         return {"source": path, "line": None, "implementation_sha256": None}
     try:
-        tree = parse_python(file.read_bytes())
+        tree = parsed[path][0] if path in parsed else parse_python(file.read_bytes())
         location = tool.source_location or ""
         line = location.rsplit(":", 1)[-1]
         nodes = [
@@ -389,7 +396,8 @@ def _definition(root: Path, tool: Any, agent: str | None = None) -> dict[str, An
         nodes = []
     if len(nodes) != 1:
         return {"source": path, "line": None, "implementation_sha256": None}
-    node = nodes[0]
+    # Keep the shared census tree intact for other bindings and reach.
+    node = copy.copy(nodes[0])
     # Docstrings are description evidence, not an implementation change.
     body = node.body
     if (
@@ -443,7 +451,41 @@ def _definition(root: Path, tool: Any, agent: str | None = None) -> dict[str, An
     return result
 
 
-def _reach(root: Path, tool: Any) -> dict[str, Any]:
+@dataclass
+class _ReachReader:
+    """One immutable side and one entry file at a time.
+
+    Bindings from one source often call the same imported helpers. Keep the
+    resolver while their entry file stays the same. The scope changes when
+    entering another side and an imported file must never become a free entry.
+    """
+
+    root: Path
+    current: tuple[tuple[Path, ast.Module], ImportResolver] | None = None
+
+    def read(
+        self, file: Path, tree: ast.Module, evaluate: Callable[[ImportResolver], dict[str, Any]],
+    ) -> dict[str, Any]:
+        # A fallback parse outside the census has different node identities.
+        # Resolving recursion against another tree changes the reach evidence.
+        entry = (file, tree)
+        previous, self.current = self.current, None
+        reused = previous is not None and previous[0] == entry
+        resolver = previous[1] if previous is not None and reused else ImportResolver(self.root)
+        answer = evaluate(resolver)
+        if reused and resolver._import_search_budget_spent():
+            # The budget is per binding. A previous lookup must never cause
+            # a later tool to lose evidence. Re-establish this one in full.
+            resolver = ImportResolver(self.root)
+            answer = evaluate(resolver)
+        if not resolver._import_search_budget_spent():
+            self.current = (entry, resolver)
+        return answer
+
+
+def _reach(
+    root: Path, tool: Any, parsed: dict[str, tuple[ast.Module, str]], reader: _ReachReader,
+) -> dict[str, Any]:
     """The outbound HTTP calls the tool's own code makes, read statically (#872).
 
     Evidence beside the signature, never meaning: what a tool reaches can say
@@ -468,8 +510,11 @@ def _reach(root: Path, tool: Any) -> dict[str, Any]:
     location = tool.source_location or ""
     line = location.rsplit(":", 1)[-1]
     try:
-        text = decode_python_source(file.read_bytes())
-        tree = parse_python(text)
+        if path in parsed:
+            tree, text = parsed[path]
+        else:
+            text = decode_python_source(file.read_bytes())
+            tree = parse_python(text)
         nodes = [
             (node, enclosing)
             for node, enclosing in _functions(tree)
@@ -479,21 +524,28 @@ def _reach(root: Path, tool: Any) -> dict[str, Any]:
             nodes = [(node, enclosing) for node, enclosing in nodes if node in tree.body]
         if len(nodes) != 1:
             return {}
-        resolver = ImportResolver(root)
-        module = resolver.entry(file, tree, text)
-        if module is None:
-            return {}
-        properties = (tool.input_schema or {}).get("properties")
-        return read_tool_reach(
-            resolver,
-            module,
-            nodes[0][0],
-            model_params=frozenset(properties) if isinstance(properties, dict) else frozenset(),
-            enclosing=nodes[0][1],
-            is_test=_is_test_path,
-        )
+        return reader.read(file, tree, functools.partial(
+            _tool_calls, file, tree, text, tool, nodes[0],
+        ))
     except (SyntaxError, ValueError, RecursionError, OSError):
         return {}
+
+
+def _tool_calls(
+    file: Path, tree: ast.Module, text: str, tool: Any, selected: tuple, resolver: ImportResolver,
+) -> dict[str, Any]:
+    module = resolver.entry(file, tree, text)
+    if module is None:
+        return {}
+    properties = (tool.input_schema or {}).get("properties")
+    return read_tool_reach(
+        resolver,
+        module,
+        selected[0],
+        model_params=frozenset(properties) if isinstance(properties, dict) else frozenset(),
+        enclosing=selected[1],
+        is_test=_is_test_path,
+    )
 
 
 def _functions(
@@ -900,8 +952,10 @@ def observe(found: _Discovered, *, max_python_files: int, census: bool) -> Obser
         ToolSourceConfig(id=f"{kind}:{path}", type=kind, path=path) for kind, path in found.entries
     ]
     result.sources = [{"type": s.type, "path": s.path} for s in sources]
-    for source in sources:
-        _observe_source(result, root, source)
+    reader = _ReachReader(root)
+    with application_syntax(root, parsed):
+        for source in sources:
+            _observe_source(result, root, source, parsed, reader)
     _attach_call_sites(result)
     result.unread = _unread(found)
     return result
@@ -1158,7 +1212,10 @@ def _attach_call_sites(result: Observations) -> None:
             binding["call_sites"] = list(result.supplied[key[:2]][1])
 
 
-def _observe_source(result: Observations, root: Path, source: ToolSourceConfig) -> None:
+def _observe_source(
+    result: Observations, root: Path, source: ToolSourceConfig, parsed: dict[str, tuple[ast.Module, str]],
+    reader: _ReachReader,
+) -> None:
     """Each reader's unlocated gaps cover its input file, not other sources.
 
     A reader's agent-level observations narrow that further. Cross-module
@@ -1364,7 +1421,7 @@ def _observe_source(result: Observations, root: Path, source: ToolSourceConfig) 
         if key in ambiguous_agents:
             continue
         tool = tool_by_id[edge.tool_id]
-        definition = _definition(root, tool, key[1])
+        definition = _definition(root, tool, key[1], parsed=parsed)
         if definition.get("unestablished"):
             result.gap(
                 definition["unestablished"],
@@ -1406,7 +1463,7 @@ def _observe_source(result: Observations, root: Path, source: ToolSourceConfig) 
             if len(listed) > 1:
                 binding["construction_sites"] = listed
         if binding_key not in result.bindings:
-            reach = _reach(root, tool)
+            reach = _reach(root, tool, parsed, reader)
             if reach:
                 binding["reach"] = reach
             binding["effect_evidence"] = _effect_evidence(tool, reach)
@@ -3554,6 +3611,8 @@ def run_application_diff(
         "summary": build_summary(payload),
         **payload,
     }
+    notice = host_notice(workspace, base_commit, head_commit, derived=scope is None and bool(pairs))
+    payload.update({"other_surface": notice} if notice else {})
     payload["comparison_id"] = _digest(payload)
     if json_output:
         typer.echo(json.dumps(payload, ensure_ascii=False, indent=2))
@@ -3800,11 +3859,11 @@ def _combined(
     }
 
 
-def _print_comparison(payload: dict[str, Any], base_commit: str, head_commit: str) -> None:
+def _print_scope(payload: dict[str, Any]) -> None:
     from agents_shipgate.cli.diff import _one_line
 
-    status = payload["comparison_status"]
-    typer.echo(f"Application comparison: {status} ({base_commit[:12]} → {head_commit[:12]})")
+    if notice := payload.get("other_surface"):
+        typer.echo(notice_line(notice))
     selection = payload.get("scope_selection") or {}
     if selection.get("mode") == "derived":
         scopes = ", ".join(selection["scopes"]) or "none"
@@ -3813,6 +3872,14 @@ def _print_comparison(payload: dict[str, Any], base_commit: str, head_commit: st
             typer.echo(f"  scope limit: {_one_line(limit)}")
     if payload.get("comparisons") == []:
         typer.echo("The change touches no supported application agent; nothing was compared.")
+
+
+def _print_comparison(payload: dict[str, Any], base_commit: str, head_commit: str) -> None:
+    from agents_shipgate.cli.diff import _one_line
+
+    status = payload["comparison_status"]
+    typer.echo(f"Application comparison: {status} ({base_commit[:12]} → {head_commit[:12]})")
+    _print_scope(payload)
     # What the reviewer decides comes first (#914); the rows follow it.
     for line in summary_lines(payload["summary"]):
         typer.echo(_one_line(line))

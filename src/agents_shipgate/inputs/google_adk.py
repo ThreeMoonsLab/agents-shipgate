@@ -38,7 +38,6 @@ from agents_shipgate.core.privacy import is_credential_key, redact_url_credentia
 from agents_shipgate.core.python_source import parse_python
 from agents_shipgate.core.source_warnings import adk_unresolved_tool_warning
 from agents_shipgate.inputs.builder_calls import (
-    BuilderCalls,
     ConstructionContext,
     Invocation,
 )
@@ -1153,7 +1152,7 @@ class _PythonAdkExtractor:
         self.agent_call_list = self._agent_calls()
         # Built on first use: most constructions spell a literal list.
         self._lists: ListExpressions | None = None
-        self._builder_calls = BuilderCalls(self.resolver) if self.resolver is not None else None
+        self._builder_calls = self.resolver.builder_calls() if self.resolver is not None else None
         self._invocation: Invocation | None = None
         # Tools bound as objects, read only for ``diff --application`` (#910).
         object_rule = object_bindings_rule()
@@ -2165,10 +2164,7 @@ class _PythonAdkExtractor:
             return []
         local = self._builder_calls.scopes(module).enclosing_bindings(member.expr, spelling.split(".", 1)[0]) if self._builder_calls else []
         if local and self._builder_calls is not None:
-            resolution, long_running = self._builder_calls.resolve(module, member.expr), False
-            if resolution.definition is not None and resolution.module is not None and resolution.definition not in resolution.module.tree.body:
-                resolution = Resolution(reference=spelling, reason=LOCAL_BINDING,
-                                        detail=f"the caller-local tool at {module.ref}:{resolution.definition.lineno} has an enclosing closure, which this increment does not follow")
+            resolution, long_running = member.resolve_tool(self._builder_calls), False
         else:
             resolution, long_running = self._resolve_reference(spelling, module)
         if resolution is not None and resolution.resolved:

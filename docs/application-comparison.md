@@ -34,6 +34,22 @@ A reviewer can inspect the new callable and decide whether that agent should
 receive it. A body change is a request to review the implementation; it does not
 establish widening, narrowing, business impact or runtime behavior.
 
+## Changes that also touch host configuration
+
+A mixed change can carry one advisory line in each mode and in its PR
+comment. JSON places the same message and command in the optional top-level
+`other_surface` object. The command uses the merge base and head actually
+compared. Host mode sets `command` to `null` for uncommitted changes because
+application mode compares commits. Commit the edits before comparing them.
+
+This hint uses changed host configuration and workflow paths. To find
+application code, host mode checks SDK and ADK signals on each side in up
+to 64 changed non-test Python files, parsing up to 2 MB per side. A helper
+with no framework signal, a file beyond the bound or an unread input can
+leave the hint absent. Application mode also knows when an imported helper
+selected an agent. For full review run both commands on the same commits.
+The hint has no effect on coverage, control or the release decision.
+
 ## Findings first
 
 The text opens with one **finding per changed agent**, then the rows. A finding
@@ -685,10 +701,13 @@ and the summary gains `counts.with_caveats`, `caveats[]`,
 that state a change first. #1148 extends it too: a row's side gains
 `call_sites`, present only when a builder's caller supplies the agent's lists,
 naming the calls that built the agent the row is about (see
-[A builder's other callers](#a-builders-other-callers)). Neither version has a
-published schema document yet (#1044).
-This is a separate advisory
-artifact from the existing host diff JSON and verifier receipt.
+[A builder's other callers](#a-builders-other-callers)).
+
+Validate this advisory response against the [0.5 JSON Schema](application-comparison-schema.v0.5.json).
+Read `application_comparison_schema_version` and `application_comparison_schema_path`
+from `contract --json` to discover the installed version. The released 0.4
+application comparison has no published schema. The [host diff](host-boundary-support.md)
+and verifier receipt are separate artifacts.
 
 - `compared`: the selected supported source observations were compared. An
   unchanged submodule may still be named in `limits` (see below); it cannot

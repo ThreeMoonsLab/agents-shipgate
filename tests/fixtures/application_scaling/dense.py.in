@@ -1,0 +1,23 @@
+from agents import Agent, function_tool
+{imports}
+
+def normalize_{index}(value: str) -> str:
+    return value.strip()
+
+@function_tool
+def {tools[0]}(value: str) -> str:
+    return normalize_{neighbors[0]}(value)
+
+@function_tool
+def {tools[1]}(value: str) -> str:
+    return normalize_{neighbors[1]}(value)
+
+@function_tool
+def {tools[2]}(value: str) -> str:
+    return normalize_{neighbors[2]}(value)
+
+LABELS = {{
+{labels}
+}}
+
+{agent} = Agent(name="{agent}", tools=[{bindings}])

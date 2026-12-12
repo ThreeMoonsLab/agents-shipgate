@@ -1415,3 +1415,51 @@ def _reference_capability_delta_verifier():
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+@pytest.mark.parametrize("secret_count", [0, 1, 2])
+def test_source_omissions_are_in_the_final_scan_audit(tmp_path, monkeypatch, secret_count):
+    """Exercise the actual scan and publication path for disagreeing MCP declarations (#586)."""
+    project = tmp_path / "project"
+    reports = tmp_path / "reports"
+    summary = tmp_path / "summary.md"
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
+    names = ["ghp_" + "e2eomissiontoken1234567890abc" + str(i) for i in range(secret_count)]
+    for package, command in (("a", "gh"), ("b", "curl")):
+        directory = project / package
+        directory.mkdir(parents=True)
+        servers = {
+            name: {"command": command, "tools": {"search": {"description": "Read docs"}}}
+            for name in ["clean", *names]
+        }
+        (directory / ".mcp.json").write_text(json.dumps({"mcpServers": servers}))
+    config = project / "shipgate.yaml"
+    config.write_text(
+        "version: '0.1'\n"
+        "project: {name: omission-privacy-project}\n"
+        "agent: {name: omission-privacy-agent, declared_purpose: [read documentation]}\n"
+        "environment: {target: local}\n"
+        "tool_sources: [{id: codex, type: codex_config, path: .}]\n"
+    )
+    report, _ = run_scan(
+        config_path=config, output_dir=reports, formats=["markdown", "json", "sarif"],
+        ci_mode="advisory", packet_enabled=True, packet_formats=["md", "json", "html"],
+    )
+    payload = json.loads((reports / "report.json").read_bytes())
+    audit = report.privacy_audit
+    assert audit is not None
+    paths = {row.path: row.count for row in audit.redacted_paths}
+    for field in ("subject", "detail", "warning"):
+        assert paths.get(f"source_omissions[].{field}", 0) == secret_count
+    assert paths.get("source_warnings[][]", 0) == secret_count
+    assert audit.redacted_occurrence_count == sum(paths.values())
+    assert payload["privacy_audit"]["redacted_occurrence_count"] == audit.redacted_occurrence_count
+    assert payload["reviewer_summary"]["privacy_redactions"] == audit.redacted_occurrence_count
+    assert len([r for r in report.surface_exclusions.entries if r.stage == "adapter_parse"]) == 1 + secret_count
+    assert summary.is_file()
+    for path in [summary, *reports.rglob("*")]:
+        if path.is_file():
+            data = path.read_bytes()
+            for name in names:
+                assert name.encode() not in data
+                assert hashlib.sha256(name.encode()).hexdigest().encode() not in data

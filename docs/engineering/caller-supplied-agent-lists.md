@@ -223,10 +223,26 @@ readers accept only a single container argument, so custom
 `isinstance` metaclass dispatch cannot acquire the list through this route.
 
 Imported dictionaries and module-owned literal dictionary projections remain
-unread. Returned members must be direct names in the factory's lexical module;
-foreign returned-list members, dotted/wrapper members, nested tool closures,
-foreign target-agent surfaces and runtime runner retention remain subsequent
-increments. This entry does not establish Vesta acceptance or complete #874.
+unread. Foreign returned-list members, dotted or wrapped members and foreign
+target-agent surfaces also remain outside this proof.
+
+### Functions defined inside the factory
+
+Both Python readers can follow a literal dictionary of disjoint tool lists
+whose functions are defined directly in a synchronous module-level factory.
+The functions must be independent of the factory's parameters and other
+locals. A Google ADK function must be undecorated. An OpenAI Agents SDK
+function must have the single, unmodified `@function_tool` decorator imported
+from `agents`. The proof checks the entire dictionary, including groups that
+the call did not select. A duplicate tool, unknown caller, changed list,
+nonliteral key or unverified decorator prevents this inference.
+
+The factory is limited to 64 definitions and 20,000 syntax nodes. The
+existing caller, import and ownership bounds apply independently. The
+comparison preserves the factory call, builder, caller and exact definition
+line. A tool that reads a database handle or user ID from the enclosing
+function needs evidence about that particular closure. Vesta #58 still has
+this limitation, along with unread caller and namespace paths.
 
 ## Constructor identity and retained namespaces
 
@@ -487,6 +503,34 @@ incomplete. Imported literal lists use the bounded shared-list borrower census
 and strict member ownership, including namespace, function and class carriers,
 reexports and their forward dependencies. Indexing, iteration, opaque consumers,
 custom receivers, metadata and unfinished ownership still retain named limits.
+
+## Consumed SDK builders in application comparison
+
+`diff --application` can follow a builder's returned agent to the first
+positional argument of `Runner.run` or `Runner.run_sync`. These paths require
+an unambiguous `from agents import Runner`, including a local import, and
+no other use of the agent handle. The reader recognizes a single assignment,
+one slot of a returned tuple unpacked at every caller, and a private cache
+initialized to `None` and populated under an `is None` guard. Every accessor
+call must go directly to the runner. The result may be discarded or read for
+`final_output`, a direct `if result.interruptions` test, or `to_input_list()`.
+Returning the result, inspecting `last_agent`, aliasing the handle, or
+mutating the list keeps the existing limit.
+
+The application reader can also follow an imported literal list of names
+used once by a returned agent through up to three builders and 128 caller
+sites. Each caller must place the agent in a literal SDK handoff list or
+send it directly to the runner. A separate import check that discards the
+result of `importlib.import_module(name)` may leave this source list
+readable. Retaining the imported module, assigning through an alias, or an
+unresolved caller still prevents that proof. Constructor doubts and the
+repository-wide search for list writes apply independently. A dynamic
+`setattr` in another module can therefore still withhold a row. The ordinary
+scan keeps its existing ownership checks.
+
+These paths do not establish tools that capture values from an enclosing
+factory or a list stored on an instance by a superclass constructor. Both
+remain named gaps for #874.
 
 ## Read bounds and evidence
 

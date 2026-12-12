@@ -70,6 +70,9 @@ Writes / verifies:
 - docs/capability-lock-diff-schema.v0.10.json
                                 (from agents_shipgate.schemas.capabilities.
                                  CapabilityLockDiffArtifactV1)
+- docs/capability-diff-schema.v0.4.json
+- docs/application-comparison-schema.v0.5.json
+                                (from agents_shipgate.schemas.diff)
 - docs/capability-payload-schema.v1.json
                                 (from agents_shipgate.schemas.capability_payload.
                                  CapabilityPayloadV1)
@@ -2144,6 +2147,76 @@ def build_capability_lock_schema() -> tuple[Path, str]:
     return target, _canonical_json(schema)
 
 
+def _diff_schema(model: type, path: str, name: str, version: str) -> dict[str, Any]:
+    """Describe the actual JSON response, including keys emitted by default."""
+
+    from pydantic import TypeAdapter
+
+    schema = TypeAdapter(model).json_schema(mode="serialization")
+    schema["$id"] = f"https://raw.githubusercontent.com/ThreeMoonsLab/agents-shipgate/main/{path}"
+    schema["$schema"] = "https://json-schema.org/draft/2020-12/schema"
+    schema["title"] = f"Agents Shipgate {name} v{version}"
+    return schema
+
+
+def build_capability_diff_schema() -> tuple[Path, str]:
+    from agents_shipgate.schemas.diff import CapabilityDiff
+    from agents_shipgate.schemas.diff_versions import (
+        CAPABILITY_DIFF_SCHEMA_PATH,
+        CAPABILITY_DIFF_SCHEMA_VERSION,
+    )
+
+    schema = _diff_schema(
+        CapabilityDiff, CAPABILITY_DIFF_SCHEMA_PATH, "Capability Diff", CAPABILITY_DIFF_SCHEMA_VERSION
+    )
+    # The CLI serializes every dataclass and nested model field, including
+    # defaults. Their input schemas also accept omitted defaults.
+    for record in schema["$defs"].values():
+        if "properties" in record:
+            record["required"] = list(record["properties"])
+    schema["dependentRequired"] = {"head_ref": ["head_commit"], "head_commit": ["head_ref"]}
+    schema["if"] = {"properties": {"comparison_status": {"const": "incomparable"}}}
+    schema["then"] = {
+        "properties": {
+            "rows": {"maxItems": 0},
+            "incomparable_reasons": {"minItems": 1},
+            "review": {"type": "null"},
+        }
+    }
+    return DOCS / Path(CAPABILITY_DIFF_SCHEMA_PATH).name, _canonical_json(schema)
+
+
+def build_application_comparison_schema() -> tuple[Path, str]:
+    from agents_shipgate.schemas.diff import ApplicationComparison
+    from agents_shipgate.schemas.diff_versions import (
+        APPLICATION_COMPARISON_SCHEMA_PATH,
+        APPLICATION_COMPARISON_SCHEMA_VERSION,
+    )
+
+    schema = _diff_schema(
+        ApplicationComparison,
+        APPLICATION_COMPARISON_SCHEMA_PATH,
+        "Application Comparison",
+        APPLICATION_COMPARISON_SCHEMA_VERSION,
+    )
+    # A missing side is the difference between an addition and a removal,
+    # including when a reader withholds the change.
+    for row, key in (("StatedChange", "change"), ("CandidateChange", "candidate_change")):
+        schema["$defs"][row]["allOf"] = [
+            {
+                "if": {"properties": {key: {"const": change}}},
+                "then": {
+                    "properties": {
+                        "before": {"type": "null" if change == "added" else "object"},
+                        "after": {"type": "null" if change == "removed" else "object"},
+                    }
+                },
+            }
+            for change in ("added", "removed", "changed")
+        ]
+    return DOCS / Path(APPLICATION_COMPARISON_SCHEMA_PATH).name, _canonical_json(schema)
+
+
 def build_capability_lock_diff_schema() -> tuple[Path, str]:
     """Generate the stable capability-lock diff schema."""
 
@@ -3568,6 +3641,8 @@ BUILDERS: tuple[tuple[str, Callable[[], tuple[Path, str]]], ...] = (
     ("preflight", build_preflight_schema),
     ("capability_lock", build_capability_lock_schema),
     ("capability_lock_diff", build_capability_lock_diff_schema),
+    ("capability_diff", build_capability_diff_schema),
+    ("application_comparison", build_application_comparison_schema),
     ("capability_payload", build_capability_payload_schema),
     ("capability_payload_state_example", build_capability_payload_state_example),
     ("capability_payload_delta_example", build_capability_payload_delta_example),
@@ -3624,6 +3699,8 @@ _SCHEMA_INDEX_TOPICS = {
     "preflight": ("`preflight --json`", "agent-contract-current.md"),
     "capability_lock": ("`verify` and `capability export`", "capability-standard.md"),
     "capability_lock_diff": ("`verify` and `capability diff`", "capability-standard.md"),
+    "capability_diff": ("`diff --json`", "host-boundary-support.md"),
+    "application_comparison": ("`diff --application --json`", "application-comparison.md"),
     "capability_payload": ("Capability state and delta exports", "capability-payload.md"),
     "capability_delta_attestation": ("Capability delta export", "capability-delta-attestation.md"),
     "capability_payload_v2": ("Capability state and delta exports with definition digests", "capability-payload.md"),

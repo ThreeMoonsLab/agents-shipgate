@@ -32,13 +32,21 @@ entry is a statement someone else chose to publish — so they are never added
 together, and a pilot participant appears in the registry only by adding
 themselves.
 
+## Application-diff checkpoint — 2026-12-11
+
+The [October 6 ruling](https://github.com/ThreeMoonsLab/agents-shipgate/issues/830#issuecomment-6029851971)
+selects the application benchmark for application outreach and retains V1
+for host outreach. The scheduled release evaluation has no recorded pass.
+Keep invitations on hold. Development replays do not change the pilot
+denominators. Record a dated shortfall at the December 13 checkpoint if
+any required evidence is unavailable.
+
 ## Application-diff route — 2026-11-16
 
 The [application-diff protocol](application-review-pilot.md) is prepared.
 No application-route invitations, reviewer tasks, or eligible second-change
 observations have been recorded. Both reviewer-value and voluntary-reuse
-rates have a denominator of zero. The owner ruling on the released-build
-outreach gate and the qualifying release are pending.
+rates have a denominator of zero. The qualifying release evaluation remained pending.
 
 Development evidence from 2026-11-16 covers six PRs replayed from source at
 `fc8cbb670766d2f63550f1864039479d789ff6d1`. Five comparisons were partial.

@@ -9,9 +9,9 @@ and ``agent-result-schema.v1.json``)
 MUST match what
 ``scripts/generate_schemas.py`` produces from the live Pydantic models.
 
-These tests call the generator's builder functions directly — no
-subprocess, no I/O — so a Pydantic edit that forgets to regenerate
-fails the test locally with a clear diff before CI runs the same check.
+These tests call the generator's builder functions directly, so an edit that
+forgets to regenerate fails locally with a clear diff. The advisory comparison
+tests also validate real CLI responses against the advertised schema files.
 
 If a test here fails, run::
 
@@ -26,10 +26,17 @@ from __future__ import annotations
 
 import difflib
 import importlib.util
+import json
 import re
 from pathlib import Path
 
 import pytest
+from jsonschema import Draft202012Validator
+from test_application_diff import SDK, commit, run
+from test_application_diff import repo as repo
+from typer.testing import CliRunner
+
+from agents_shipgate.cli.main import app
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 GENERATOR_PATH = REPO_ROOT / "scripts" / "generate_schemas.py"
@@ -128,6 +135,121 @@ def test_capability_payload_schema_matches_committed_file(generator):
     _assert_match(target, content)
 
 
+@pytest.fixture(scope="module")
+def diff_validators(generator):
+    """Use the files and versions advertised by the installed CLI."""
+
+    result = CliRunner().invoke(app, ["contract", "--json"])
+    assert result.exit_code == 0, result.output
+    contract = json.loads(result.output)
+    validators = {}
+    for family, builder in (
+        ("capability_diff", generator.build_capability_diff_schema),
+        ("application_comparison", generator.build_application_comparison_schema),
+    ):
+        target, content = builder()
+        _assert_match(target, content)
+        path = contract[f"{family}_schema_path"]
+        assert REPO_ROOT / path == target
+        schema = json.loads(target.read_text(encoding="utf-8"))
+        Draft202012Validator.check_schema(schema)
+        assert schema["$id"].endswith(f"/main/{path}")
+        key = f"{family}_schema_version"
+        assert schema["properties"][key]["const"] == contract[key]
+        validators[family] = Draft202012Validator(schema)
+    return validators
+
+
+def _host_diff(repo, base, *args):
+    result = CliRunner().invoke(
+        app, ["diff", "--workspace", str(repo), "--base", base, "--json", *args]
+    )
+    assert result.exit_code == 0, result.output
+    return json.loads(result.output)
+
+
+def test_host_diff_schema_covers_both_targets_and_unread_inputs(repo, diff_validators):
+    validator = diff_validators["capability_diff"]
+    path = ".claude/settings.json"
+    broken = commit(repo, {path: "{bad json"})
+    base = commit(repo, {path: '{"permissions":{"allow":["Read(**)"]}}'})
+    head = commit(repo, {path: '{"permissions":{"allow":["Bash(*)"]}}'})
+    committed = _host_diff(repo, base, "--head", head)
+    working = _host_diff(repo, base)
+    unread = _host_diff(repo, broken)
+    assert committed["head_commit"] == head and "head_commit" not in working
+    assert committed["rows"] == working["rows"] and working["rows"]
+    assert unread["comparison_status"] == "incomparable"
+    for payload in (committed, working, unread):
+        validator.validate(payload)
+    assert not validator.is_valid({**working, "head_ref": head})
+    assert not validator.is_valid({**unread, "rows": committed["rows"]})
+    assert not validator.is_valid({**working, "static_analysis_only": False})
+    del committed["rows"][0]["expands"]
+    assert not validator.is_valid(committed)
+
+
+def test_application_schema_distinguishes_observed_and_candidate_changes(repo, diff_validators):
+    validator = diff_validators["application_comparison"]
+    broken = commit(repo, {"agent.py": "from agents import Agent\nAgent(\n"})
+    base = commit(repo, {"agent.py": SDK.replace("TOOLS", "[lookup]")})
+    head = commit(repo, {"agent.py": SDK.replace("TOOLS", "[lookup, execute]")})
+    candidate = run(repo, broken, base)
+    observed = run(repo, base, head, "--scope", ".")
+    assert candidate["rows"][0]["change"] == "not_established"
+    assert observed["rows"][0]["change"] == "added"
+    validator.validate(candidate)
+    validator.validate(observed)
+    assert not validator.is_valid({**observed, "application_comparison_schema_version": "0.4"})
+    assert not validator.is_valid({**observed, "release_decision": {"decision": "passed"}})
+    row = observed["rows"][0]
+    assert not validator.is_valid({**observed, "rows": [{**row, "before": row["after"]}]})
+    del row["caveats"]
+    assert not validator.is_valid(observed)
+    candidate["rows"][0]["uncertainty"] = {}
+    assert not validator.is_valid(candidate)
+
+
+def test_application_schema_covers_zero_and_multiple_derived_scopes(repo, diff_validators):
+    validator = diff_validators["application_comparison"]
+    paths = ("first/agent.py", "second/agent.py")
+    base = commit(repo, {path: SDK.replace("TOOLS", "[lookup]") for path in paths})
+    docs = commit(repo, {"README.md": "No Python changes"})
+    head = commit(repo, {path: SDK.replace("TOOLS", "[execute]") for path in paths})
+    empty = run(repo, base, docs)
+    multi = run(repo, docs, head)
+    assert empty["comparison_status"] == "not_established"
+    assert len(multi["comparisons"]) == 2
+    validator.validate(empty)
+    validator.validate(multi)
+    del multi["comparisons"][0]["base"]["tree"]
+    assert not validator.is_valid(multi)
+
+
+def test_diff_schemas_only_accept_a_notice_for_the_other_mode(repo, diff_validators):
+    base = commit(repo, {"agent.py": SDK.replace("TOOLS", "[lookup]")})
+    head = commit(
+        repo,
+        {
+            "agent.py": SDK.replace("TOOLS", "[lookup, execute]"),
+            ".claude/settings.json": '{"permissions":{"allow":["Bash(*)"]}}',
+        },
+    )
+    application = run(repo, base, head)
+    host = _host_diff(repo, base, "--head", head)
+    (repo / "agent.py").write_text(SDK.replace("TOOLS", "[execute]"), encoding="utf-8")
+    dirty = _host_diff(repo, base)
+    assert dirty["other_surface"]["command"] is None
+    diff_validators["capability_diff"].validate(dirty)
+    for family, doc, other in (
+        ("application_comparison", application, host),
+        ("capability_diff", host, application),
+    ):
+        validator = diff_validators[family]
+        validator.validate(doc)
+        assert not validator.is_valid({**doc, "other_surface": other["other_surface"]})
+
+
 def test_capability_payload_examples_match_committed_files(generator):
     """The worked examples are generated from a shipped sample, not written.
 
@@ -221,6 +343,8 @@ def test_builders_are_pure(generator):
         generator.build_agent_boundary_result_schema,
         generator.build_verify_run_schema,
         generator.build_agent_handoff_schema,
+        generator.build_capability_diff_schema,
+        generator.build_application_comparison_schema,
         generator.build_attestation_schema,
         generator.build_org_governance_schema,
         generator.build_org_evidence_bundle_schema,

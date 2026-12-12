@@ -481,7 +481,14 @@
   "tests/test_application_list_changes.py": 338.2,
   "tests/test_application_evidence.py": 302.4,
   "tests/test_application_list_evidence.py": 165.7,
-  "tests/test_application_outside_callers.py": 388.9
+  "tests/test_application_outside_callers.py": 388.9,
+  "tests/test_application_release_review.py": 0.0,
+  "tests/test_application_scaling.py": 9.8,
+  "tests/test_mixed_diff.py": 19.7,
+  "tests/test_nested_dictionary_tools.py": 16.4,
+  "tests/test_oss_discover.py": 0.1,
+  "tests/test_oss_loop.py": 0.9,
+  "tests/test_sdk_builder_lists.py": 62.5
  },
  "measured_at": "cbff1ef0b101",
  "measurement": {
@@ -1113,6 +1120,23 @@
    "case_count": 278,
    "command": "the SHIPGATE_TIMING line the pull-request suite prints for this file",
    "time_basis": "CI worker seconds under coverage, four workers"
+  },
+  {
+   "source": "junit",
+   "measured_at": "705178c46e5e with application review and benchmark increments",
+   "report_sha256": "eff040fef86c7ad7e7565c83439cc31975b91681cbd7d94b14dbb9294b42c1ee",
+   "files": {
+    "tests/test_application_release_review.py": 0.0,
+    "tests/test_application_scaling.py": 9.8,
+    "tests/test_mixed_diff.py": 19.7,
+    "tests/test_nested_dictionary_tools.py": 16.4,
+    "tests/test_oss_discover.py": 0.1,
+    "tests/test_oss_loop.py": 0.9,
+    "tests/test_sdk_builder_lists.py": 62.5
+   },
+   "case_count": 224,
+   "command": "python -m pytest tests/test_application_release_review.py tests/test_application_scaling.py tests/test_mixed_diff.py tests/test_nested_dictionary_tools.py tests/test_oss_discover.py tests/test_oss_loop.py tests/test_sdk_builder_lists.py -n 2 -m \"not perf and not slow\" --junitxml=application-review-increments.xml",
+   "time_basis": "JUnit testcase time; original full-suite measurements retained"
   }
  ]
 }

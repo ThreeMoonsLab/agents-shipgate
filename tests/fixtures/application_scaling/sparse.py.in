@@ -1,0 +1,12 @@
+from agents import Agent, function_tool
+from .helper0 import lookup
+
+@function_tool
+def get_order(value: str) -> str:
+    return lookup(value)
+
+@function_tool
+def cancel_order(value: str) -> str:
+    return lookup(value)
+
+support = Agent(name="support", tools=[TOOLS])

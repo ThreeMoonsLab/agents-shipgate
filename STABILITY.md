@@ -15,7 +15,15 @@ its doubts (whether the agent holds it, or which file an import search
 reaches). A doubt about which definition or settings are bound keeps the row,
 with optional `doubts`. `compared` can become `partial` when a handoff or
 sub-agent target name is bound more than once or an MCP endpoint cannot be
-named. No published schema document exists for either version yet (#1044).
+named.
+
+Unreleased (#1044), runtime contract v43 publishes JSON Schemas for
+[host diff 0.4](docs/capability-diff-schema.v0.4.json) and
+[application comparison 0.5](docs/application-comparison-schema.v0.5.json).
+Match the version in the response to the corresponding version in
+`contract --json` before validating against its schema path. Earlier builds
+lack these four contract fields. Application comparison 0.4 has no published
+schema. Both commands remain advisory.
 
 Unreleased, #1147: application comparison `0.5`, still unreleased, also gives
 every row `caveats`. A row the comparison read on both sides whose every
@@ -6815,6 +6823,12 @@ Stable JSON fields:
   emitted by `agents-shipgate capability export`.
 - `capability_lock_diff_schema_version` — current stable semantic diff schema
   emitted by `agents-shipgate capability diff`.
+- `capability_diff_schema_version` / `capability_diff_schema_path` —
+  version and checked-in JSON Schema path for the advisory host comparison
+  emitted by `agents-shipgate diff --json`.
+- `application_comparison_schema_version` / `application_comparison_schema_path` —
+  version and checked-in JSON Schema path for the advisory source comparison
+  emitted by `agents-shipgate diff --application --json`.
 - `capability_payload_schema_version` / `capability_payload_schema_path` —
   version and checked-in JSON Schema path of the frozen
   `shipgate.capability_payload/v1`, the payload whose `delta` view the `v1`

@@ -20,6 +20,15 @@ Every route, permission, headline and exit code is unchanged, a `0.21`
 verifier reads as it was published, and `minimum_control_contract_version`
 stays `21`.
 
+Runtime contract v43 also exposes the versions and repository-relative schema
+paths of the two advisory comparisons (#1044). Match `diff --json` to
+`capability_diff_schema_version` and [`capability_diff_schema_path`](capability-diff-schema.v0.4.json),
+and `diff --application --json` to `application_comparison_schema_version`
+and [`application_comparison_schema_path`](application-comparison-schema.v0.5.json).
+The separate `capability diff` command compares capability locks and keeps
+`capability_lock_diff_schema_version`. None of these comparisons grants merge
+authority.
+
 Runtime contract v42, new in 1.3.0, stops an empty preflight plan from minting
 authority (#610). Through preflight `0.5` a plan that named nothing to route
 returned the shared `complete` state, whose `permissions` grant `merge` and

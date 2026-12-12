@@ -59,6 +59,22 @@ SHADOWED_PATH_ITEM_OPERATION = "shadowed_path_item_operation"
 _MISSING = object()
 
 
+def _validate_operation(
+    method: object, method_lower: str, operation: object, path_item: _PathItem, api_path: str, source_path: str,
+) -> None:
+    """Admit only an operation the evidence reader can locate by its exact key."""
+    if method != method_lower:
+        pointer = f"{path_item.pointers[method]}/{json_pointer_escape(str(method))}"
+        raise InputParseError(
+            f"OpenAPI operation key {method!r} at {pointer} in {source_path!r} "
+            f"is noncanonical; use lowercase {method_lower!r}."
+        )
+    if not isinstance(operation, dict):
+        raise InputParseError(
+            f"OpenAPI operation {method_lower.upper()} {api_path} must be an object"
+        )
+
+
 def load_openapi_tools(source: ToolSourceConfig, base_dir: Path) -> LoadedToolSource:
     assert source.path is not None
     path = resolve_input_path(base_dir, source.path)
@@ -140,10 +156,7 @@ def load_openapi_tools(source: ToolSourceConfig, base_dir: Path) -> LoadedToolSo
             method_lower = str(method).lower()
             if method_lower not in HTTP_METHODS:
                 continue
-            if not isinstance(operation, dict):
-                raise InputParseError(
-                    f"OpenAPI operation {method_lower.upper()} {api_path} must be an object"
-                )
+            _validate_operation(method, method_lower, operation, path_item, api_path, source_path)
             try:
                 tool = _operation_to_tool(
                     document=document,

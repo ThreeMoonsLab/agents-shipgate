@@ -434,7 +434,9 @@ def _sanitize_for_output(
         ),
         operation_base=operation_base,
     )
-    source_recovery_evidence = _sanitize_source_recovery_evidence(inputs.loaded_sources, privacy_stats)
+    public_source_omissions, source_recovery_evidence = _sanitize_source_results(
+        inputs.loaded_sources, privacy_stats,
+    )
     privacy_audit = build_privacy_audit(
         privacy_stats,
         output_surfaces=plan.output_surfaces,
@@ -501,18 +503,27 @@ def _sanitize_for_output(
         privacy_audit=privacy_audit,
         heuristics_filter=decision.heuristics_filter,
         policy_evidence_gaps=public_policy_evidence_gaps,
-        source_omissions=[
-            sanitize_model(
-                omission,
-                SourceSurfaceOmission,
-                stats=privacy_stats,
-                path="source_omissions[]",
-            )
-            for loaded in inputs.loaded_sources
-            for omission in loaded.omissions
-        ],
+        source_omissions=public_source_omissions,
         source_recovery_evidence=source_recovery_evidence,
     )
+
+
+def _sanitize_source_results(
+    loaded_sources: list[LoadedToolSource], privacy_stats: RedactionStats,
+) -> tuple[list[SourceSurfaceOmission], list[SourceRecoveryEvidence]]:
+    """Complete both source projections before snapshotting the privacy audit."""
+    public_source_omissions = [
+        sanitize_model(
+            omission,
+            SourceSurfaceOmission,
+            stats=privacy_stats,
+            path="source_omissions[]",
+        )
+        for loaded in loaded_sources
+        for omission in loaded.omissions
+    ]
+    source_recovery_evidence = _sanitize_source_recovery_evidence(loaded_sources, privacy_stats)
+    return public_source_omissions, source_recovery_evidence
 
 
 def _sanitize_source_recovery_evidence(

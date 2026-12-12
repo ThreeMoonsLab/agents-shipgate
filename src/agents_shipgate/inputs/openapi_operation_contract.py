@@ -82,8 +82,7 @@ def operation_evidence(
     try:
         if not document_unambiguous:
             raise ValueError("ambiguous_document")
-        # The compatibility loader normalizes methods; proof must instead
-        # name a case-sensitive key that exists in the captured document.
+        # Guard the proof even if a caller bypassed loader validation.
         if method_key != "delete":
             raise ValueError("noncanonical_method_key")
         if document.get("openapi") != "3.0.3" or row.method != "DELETE":

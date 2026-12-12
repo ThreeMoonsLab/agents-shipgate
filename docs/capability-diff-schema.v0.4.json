@@ -1,0 +1,757 @@
+{
+  "$defs": {
+    "ApplicationNotice": {
+      "additionalProperties": false,
+      "properties": {
+        "command": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Command"
+        },
+        "message": {
+          "title": "Message",
+          "type": "string"
+        },
+        "mode": {
+          "const": "application",
+          "title": "Mode",
+          "type": "string"
+        }
+      },
+      "required": [
+        "mode",
+        "message",
+        "command"
+      ],
+      "title": "ApplicationNotice",
+      "type": "object"
+    },
+    "CapabilityDiffRow": {
+      "additionalProperties": false,
+      "properties": {
+        "after": {
+          "title": "After",
+          "type": "string"
+        },
+        "before": {
+          "title": "Before",
+          "type": "string"
+        },
+        "direction": {
+          "title": "Direction",
+          "type": "string"
+        },
+        "disposition": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Disposition"
+        },
+        "expands": {
+          "default": false,
+          "title": "Expands",
+          "type": "boolean"
+        },
+        "severity": {
+          "title": "Severity",
+          "type": "string"
+        },
+        "subject": {
+          "title": "Subject",
+          "type": "string"
+        },
+        "why": {
+          "title": "Why",
+          "type": "string"
+        }
+      },
+      "required": [
+        "subject",
+        "before",
+        "after",
+        "direction",
+        "why",
+        "severity",
+        "expands",
+        "disposition"
+      ],
+      "title": "CapabilityDiffRow",
+      "type": "object"
+    },
+    "HostComparisonCoverage": {
+      "additionalProperties": false,
+      "description": "The capped list of what a comparison established, source by source (#812).\n\n``None`` on :class:`HostComparison` means coverage was not recorded \u2014 a\nverifier from before schema ``0.20``, a comparison that never read an\ninventory, or a caller that publishes none (`check`). An empty ``items``\nlist with ``omitted_items == 0`` means the comparison read no source it\ncould name.\n\n``items`` is a prefix of the comparator's order, which is the order a\nreviewer can act in: a blocking limit (most actionable kind first, see\n:data:`COVERAGE_LIMIT_ORDER`), then a changed input this entry does not\nread (#821), then a change no row describes, then a source only one side\npublished, then one not proven unchanged, then a file's rows, then a\nsource proven unchanged \u2014 by source within each. So the cap drops the\nleast actionable items, and ``omitted_items`` counts exactly those.",
+      "properties": {
+        "items": {
+          "items": {
+            "$ref": "#/$defs/HostComparisonCoverageItem"
+          },
+          "maxItems": 10,
+          "title": "Items",
+          "type": "array"
+        },
+        "omitted_items": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Omitted Items",
+          "type": "integer"
+        },
+        "read_sources_only": {
+          "default": true,
+          "title": "Read Sources Only",
+          "type": "boolean"
+        },
+        "unread_candidates": {
+          "anyOf": [
+            {
+              "enum": [
+                "examined",
+                "not_examined"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Unread Candidates"
+        },
+        "unread_candidates_not_examined": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Unread Candidates Not Examined",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "items",
+        "omitted_items",
+        "read_sources_only",
+        "unread_candidates",
+        "unread_candidates_not_examined"
+      ],
+      "title": "HostComparisonCoverage",
+      "type": "object"
+    },
+    "HostComparisonCoverageItem": {
+      "additionalProperties": false,
+      "description": "What one comparison established about one source (#812).\n\nBuilt only from facts the comparator already computed: the rows, the\nartifact changes, the sources each inventory observed and the blocking\nissues each carries. It is evidence, never a verdict: an item cannot make\na comparison comparable, remove a row or authorize anything.\n\n- ``compared``: the source was read, and ``rows`` of the published rows\n  come from it, including rows of a source inside the file such as a\n  Codex profile (``<file>#profiles.<name>``). With ``0`` rows on ``both``\n  sides, the file's bytes were proven identical on both sides. With ``0``\n  rows on one side, the file declares no grant this entry compares and its\n  artifact did not change, as for a new guidance-only instruction file,\n  or it is a hook script only that side's hooks select (#702), whose\n  selection change is the declaring hook's row.\n- ``changed_without_grant_change``: the file changed, it gives no row, and\n  the published data shows no grant this entry compares moved: its\n  artifact digests the whole file, every side that has it parsed it, and\n  nothing but that digest differs, or Git shows its content differs while\n  its artifact did not, as for an edited ``env`` value or ``apiKeyHelper``,\n  whose values the digest redacts and the comparison never compares. A\n  difference a checkout conversion can explain is not shown. It does not say\n  which fields changed: reordering or repeating a rule moves the digest\n  too. Never a plugin manifest or marketplace, a retargeted link, or a\n  Claude Code project settings file while a hook's loading basis changed\n  or, in a ``partial`` comparison, at all: the hooks of a directory it\n  did not compare are not shown, so neither is whether their loading\n  basis moved (#808).\n- ``changed_without_rows``: the file changed and no row is attributed to\n  it, but the data does not show that no compared grant moved: a plugin\n  manifest or marketplace (its ``hooks`` rows are published under the hook\n  files it selects), a retargeted link, a parse or instruction-structure\n  change, project settings while a hook's loading basis changed or in\n  a ``partial`` comparison, or a selected hook script whose bytes changed\n  (#702): its row is the declaring hook's, which names it.\n- ``unchanged_not_proven``: both sides read the file, it gives no row and\n  its artifact did not change, but its bytes could be neither proven\n  identical nor shown to differ, so a change in a value the artifact\n  redacts would not show. A provided diff, a link read, a redacted path, a\n  source no artifact publishes on both sides, or working-tree bytes that\n  differ only as a checkout conversion such as ``eol=crlf`` or\n  ``core.autocrlf`` makes them, cannot be proven. Never read as no change,\n  and never as a change. A selected hook script whose working-tree bytes\n  differ from the base only in a way such a conversion can explain is\n  one of these, and its hook gives no row for it (#702).\n- ``blocking_limit``: an incomparable or partial comparison, and this\n  source carries a blocking inventory issue of kind ``limit`` on ``side``.\n  On a ``partial`` comparison it also names ``scope``, the directory\n  that comparison did not compare because of this issue (#808): the\n  plugin directory the issue is bounded by, or a withheld plugin\n  directory that holds it. For a selected hook script either side could\n  not read (#702), unless both read it alike and it is proven unchanged\n  or on neither side,\n  ``scope`` is the script's own path, equal to ``source``: only its bytes\n  were not compared, and the hook declaring it still was.\n- ``changed_not_read``: a path in the comparison's own changed-file set\n  that a documented candidate rule names, and that no reader of this entry\n  read (#821). ``candidate`` names the rule. The source is the file, or a\n  member inside it (``<manifest>#mcpServers``,\n  ``<marketplace>#plugins.<name>``) whose text differs between the sides.\n  It is named from the path and, for a member, from the member's text;\n  nothing is fetched, run or read as a grant, so it never says a host\n  loads the file, gives no row and is never a finding. It can accompany a\n  refused comparison as well as a comparable one: it is not a source\n  either inventory compared.\n- ``script_not_resolved``: a hook a host loads for this project, declared\n  in this file, runs a command whose script this entry does not resolve\n  (#702): an interpreter wrapper such as ``python3 hooks/check.py``, a\n  relative path, a conditional expansion such as ``${VAR:-.}``, a\n  compound command or a malformed group. ``detail`` names each such\n  handler, bounded, with its reason. A change to that script would show\n  nowhere, so it is named while the change could touch it: the changed\n  files could not be listed, or they hold this file or a file no reader\n  of this entry read. Never a row, a widening or a limit. A bare command\n  with no path-shaped argument and an absolute path outside the\n  workspace name no repository script and are never named.\n\n``side`` says which inventories published the source, as an artifact or\nas the file of a grant (or carry the limit): ``base`` only, ``head`` only,\nor ``both``. A file is published whenever an inventory reads it: a deleted\nfile is ``base``, a new or untracked one ``head``, and so is a hook file\nonly the head's plugin configuration selects. A plugin manifest or\nmarketplace is published only while it declares hooks, so for one of\nthose ``side`` does not say whether the file exists on the other side.\nFor ``changed_not_read``, which nothing published, ``side`` is where the\nfile or member exists: ``head`` added, ``base`` removed, ``both`` changed,\nand ``hosts`` is the host the candidate rule attributes the path to (which\ncan be ``copilot``), never a host whose reader read it.",
+      "properties": {
+        "candidate": {
+          "anyOf": [
+            {
+              "enum": [
+                "plugin_mcp_config",
+                "plugin_manifest_mcp_servers",
+                "plugin_manifest_hooks",
+                "plugin_hook_file",
+                "unparsed_plugin_manifest",
+                "cursor_project_hooks",
+                "nested_host_settings",
+                "external_plugin_source"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Candidate"
+        },
+        "detail": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Detail"
+        },
+        "hosts": {
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Hosts",
+          "type": "array"
+        },
+        "limit": {
+          "anyOf": [
+            {
+              "enum": [
+                "parse_failed",
+                "unreadable",
+                "unsupported",
+                "unresolved_precedence",
+                "dynamic_source_excluded",
+                "remote_source_excluded"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Limit"
+        },
+        "rows": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Rows",
+          "type": "integer"
+        },
+        "scope": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Scope"
+        },
+        "side": {
+          "enum": [
+            "base",
+            "head",
+            "both"
+          ],
+          "title": "Side",
+          "type": "string"
+        },
+        "source": {
+          "title": "Source",
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "compared",
+            "changed_without_grant_change",
+            "changed_without_rows",
+            "unchanged_not_proven",
+            "blocking_limit",
+            "changed_not_read",
+            "script_not_resolved"
+          ],
+          "title": "Status",
+          "type": "string"
+        }
+      },
+      "required": [
+        "source",
+        "hosts",
+        "side",
+        "status",
+        "rows",
+        "limit",
+        "detail",
+        "candidate",
+        "scope"
+      ],
+      "title": "HostComparisonCoverageItem",
+      "type": "object"
+    },
+    "HostComparisonLimit": {
+      "additionalProperties": false,
+      "description": "A surface this comparison did not read, and the change did not touch (#721).\n\nNamed rather than dropped: rows exclude it, and the comparison makes no\nclaim about it. ``unreadable`` is only a selected hook script both sides\nfailed to read alike, whose file the host would run Git proves unchanged\nthrough any in-tree link on its path, or which Git proves is on neither\nside (#702).",
+      "properties": {
+        "detail": {
+          "title": "Detail",
+          "type": "string"
+        },
+        "host": {
+          "title": "Host",
+          "type": "string"
+        },
+        "limit": {
+          "enum": [
+            "unsupported",
+            "parse_failed",
+            "experimental_coverage",
+            "unreadable"
+          ],
+          "title": "Limit",
+          "type": "string"
+        },
+        "source": {
+          "title": "Source",
+          "type": "string"
+        }
+      },
+      "required": [
+        "host",
+        "limit",
+        "source",
+        "detail"
+      ],
+      "title": "HostComparisonLimit",
+      "type": "object"
+    },
+    "HostComparisonReview": {
+      "additionalProperties": false,
+      "description": "What the text says about these rows, published as data (#795).\n\n``None`` on :class:`HostComparison` means it was not recorded: a verifier\nfrom before schema ``0.20``, an incomparable comparison, which presents no\nchange and asks no question, or a caller that publishes none (`check`,\nwhose boundary result carries rows alone). A ``partial`` comparison\npresents the rows it established outside the scopes it did not compare\n(#808).\n\nIt adds no row and decides nothing. The rows stay exactly what they were;\nthis says how they are presented, which until now only the text knew, so a\nmachine consumer could read `1 widening` from a run whose rows carry two\n``expands`` flags.",
+      "properties": {
+        "changes": {
+          "items": {
+            "$ref": "#/$defs/HostComparisonReviewChange"
+          },
+          "title": "Changes",
+          "type": "array"
+        },
+        "question": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Question"
+        },
+        "reproduce_command": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Reproduce Command"
+        },
+        "summary": {
+          "$ref": "#/$defs/HostComparisonReviewSummary"
+        }
+      },
+      "required": [
+        "changes",
+        "summary",
+        "question",
+        "reproduce_command"
+      ],
+      "title": "HostComparisonReview",
+      "type": "object"
+    },
+    "HostComparisonReviewChange": {
+      "additionalProperties": false,
+      "description": "One change exactly as the text prints it, referring to the rows it stands for (#795).\n\nPresentation, not a second opinion: every value is the one the shared\nrenderer prints, and ``row_indexes`` names the published rows it was read\nfrom \u2014 usually one, and two only where the engine itself linked them (an\nallow rule the permission lattice decided another replaced, or the same\nrule text that moved between dispositions). A joined change's two sides can\nnever read alike, so a route that redacts a rule's arguments publishes no\npair; it publishes those rows as their own changes, as its text prints them.\n\n``direction`` is the word the text uses, which for a joined change is\n``widened``, ``narrowed`` or ``moved`` \u2014 the classification the rows\nthemselves cannot carry, because each row is only an addition or a removal.\n``change`` is the field-level difference printed in place of\n``before \u2192 after`` when both sides name the same grant, and ``None``\notherwise.",
+      "properties": {
+        "after": {
+          "title": "After",
+          "type": "string"
+        },
+        "before": {
+          "title": "Before",
+          "type": "string"
+        },
+        "change": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Change"
+        },
+        "direction": {
+          "title": "Direction",
+          "type": "string"
+        },
+        "expands": {
+          "default": false,
+          "title": "Expands",
+          "type": "boolean"
+        },
+        "guidance": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PermissionReviewGuidance"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "row_indexes": {
+          "items": {
+            "type": "integer"
+          },
+          "maxItems": 2,
+          "minItems": 1,
+          "title": "Row Indexes",
+          "type": "array"
+        },
+        "severity": {
+          "title": "Severity",
+          "type": "string"
+        },
+        "subject": {
+          "title": "Subject",
+          "type": "string"
+        },
+        "why": {
+          "title": "Why",
+          "type": "string"
+        }
+      },
+      "required": [
+        "row_indexes",
+        "severity",
+        "direction",
+        "subject",
+        "before",
+        "after",
+        "change",
+        "why",
+        "expands",
+        "guidance"
+      ],
+      "title": "HostComparisonReviewChange",
+      "type": "object"
+    },
+    "HostComparisonReviewSummary": {
+      "additionalProperties": false,
+      "description": "The three numbers the text prints, so a reader never recounts them (#795).",
+      "properties": {
+        "changes": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Changes",
+          "type": "integer"
+        },
+        "rows": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Rows",
+          "type": "integer"
+        },
+        "widenings": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Widenings",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "rows",
+        "changes",
+        "widenings"
+      ],
+      "title": "HostComparisonReviewSummary",
+      "type": "object"
+    },
+    "PermissionReviewGuidance": {
+      "additionalProperties": false,
+      "description": "Advisory human choices, never control or authority (#839).\n\nRule identities come from reader facts. Null evidence means unavailable,\nnever an absent declaration; `case` distinguishes that from an addition.\nEnclosing comparison refs and coverage apply to every item.",
+      "properties": {
+        "after_disposition": {
+          "anyOf": [
+            {
+              "enum": [
+                "allow",
+                "deny"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "After Disposition"
+        },
+        "after_rule": {
+          "anyOf": [
+            {
+              "maxLength": 512,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "After Rule"
+        },
+        "before_disposition": {
+          "anyOf": [
+            {
+              "enum": [
+                "allow",
+                "deny"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Before Disposition"
+        },
+        "before_rule": {
+          "anyOf": [
+            {
+              "maxLength": 512,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Before Rule"
+        },
+        "case": {
+          "enum": [
+            "allow_widened",
+            "allow_narrowed",
+            "disposition_moved",
+            "declaration_added",
+            "declaration_removed",
+            "unavailable"
+          ],
+          "title": "Case",
+          "type": "string"
+        },
+        "choices": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 3,
+          "title": "Choices",
+          "type": "array"
+        },
+        "limitations": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 3,
+          "minItems": 1,
+          "title": "Limitations",
+          "type": "array"
+        },
+        "next_actor": {
+          "const": "declaration owner to be assigned",
+          "default": "declaration owner to be assigned",
+          "title": "Next Actor",
+          "type": "string"
+        },
+        "question": {
+          "anyOf": [
+            {
+              "maxLength": 1200,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Question"
+        },
+        "source": {
+          "anyOf": [
+            {
+              "maxLength": 512,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Source"
+        },
+        "verification": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Verification"
+        }
+      },
+      "required": [
+        "case",
+        "source",
+        "before_rule",
+        "after_rule",
+        "before_disposition",
+        "after_disposition",
+        "question",
+        "choices",
+        "limitations",
+        "next_actor",
+        "verification"
+      ],
+      "title": "PermissionReviewGuidance",
+      "type": "object"
+    }
+  },
+  "$id": "https://raw.githubusercontent.com/ThreeMoonsLab/agents-shipgate/main/docs/capability-diff-schema.v0.4.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "dependentRequired": {
+    "head_commit": [
+      "head_ref"
+    ],
+    "head_ref": [
+      "head_commit"
+    ]
+  },
+  "description": "Advisory host configuration comparison. Only a committed head has head_ref and head_commit.",
+  "if": {
+    "properties": {
+      "comparison_status": {
+        "const": "incomparable"
+      }
+    }
+  },
+  "properties": {
+    "base_commit": {
+      "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$",
+      "title": "Base Commit",
+      "type": "string"
+    },
+    "base_ref": {
+      "title": "Base Ref",
+      "type": "string"
+    },
+    "capability_diff_schema_version": {
+      "const": "0.4",
+      "title": "Capability Diff Schema Version",
+      "type": "string"
+    },
+    "comparison_status": {
+      "enum": [
+        "comparable",
+        "partial",
+        "incomparable"
+      ],
+      "title": "Comparison Status",
+      "type": "string"
+    },
+    "coverage": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/HostComparisonCoverage"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "head_commit": {
+      "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$",
+      "title": "Head Commit",
+      "type": "string"
+    },
+    "head_ref": {
+      "title": "Head Ref",
+      "type": "string"
+    },
+    "incomparable_reasons": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Incomparable Reasons",
+      "type": "array"
+    },
+    "other_surface": {
+      "$ref": "#/$defs/ApplicationNotice"
+    },
+    "review": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/HostComparisonReview"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "rows": {
+      "items": {
+        "$ref": "#/$defs/CapabilityDiffRow"
+      },
+      "title": "Rows",
+      "type": "array"
+    },
+    "static_analysis_only": {
+      "const": true,
+      "title": "Static Analysis Only",
+      "type": "boolean"
+    },
+    "unchanged_limits": {
+      "items": {
+        "$ref": "#/$defs/HostComparisonLimit"
+      },
+      "title": "Unchanged Limits",
+      "type": "array"
+    },
+    "workspace": {
+      "title": "Workspace",
+      "type": "string"
+    }
+  },
+  "required": [
+    "capability_diff_schema_version",
+    "workspace",
+    "base_ref",
+    "base_commit",
+    "comparison_status",
+    "incomparable_reasons",
+    "rows",
+    "unchanged_limits",
+    "coverage",
+    "review",
+    "static_analysis_only"
+  ],
+  "then": {
+    "properties": {
+      "incomparable_reasons": {
+        "minItems": 1
+      },
+      "review": {
+        "type": "null"
+      },
+      "rows": {
+        "maxItems": 0
+      }
+    }
+  },
+  "title": "Agents Shipgate Capability Diff v0.4",
+  "type": "object"
+}

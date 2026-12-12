@@ -32,6 +32,9 @@ from agents_shipgate.core.host_grants import (
     HostStaticParseCache,
     build_host_boundary_snapshot,
 )
+from agents_shipgate.schemas.diff_versions import (
+    CAPABILITY_DIFF_SCHEMA_VERSION as DIFF_SCHEMA_VERSION,
+)
 
 # 0.2 adds `unchanged_limits` (#721). 0.3 adds `coverage`, what the run
 # established about each source it read or could not read (#812), and `review`,
@@ -45,7 +48,7 @@ from agents_shipgate.core.host_grants import (
 # in 1.2.0, also publishes `comparison_status: partial`: the rows outside a
 # plugin directory the comparison could not compare, with that directory as
 # `coverage.items[].scope` on the limits that caused it (#808).
-DIFF_SCHEMA_VERSION = "0.4"
+
 
 
 def _validate_host_diff_ref(ref: str, option: str) -> None:
@@ -305,28 +308,9 @@ def _echo_references(
         typer.echo(line)
 
 
-def run_capability_diff(
-    *,
-    workspace: Path,
-    base: str | None,
-    json_output: bool,
-    head: str | None = None,
-) -> int:
-    require_workspace(workspace)
-    from agents_shipgate.cli.verify.changed_inputs import comparison_changed_inputs
-    from agents_shipgate.cli.verify.git import (
-        PromisedObjectsMissingError,
-        archive_fetched_tree,
-        blob_path_identities,
-        blob_path_unchanged,
-        commit_sha,
-        ensure_git_workspace,
-        tree_path_absent,
-        unread_link_prover,
-    )
-    from agents_shipgate.cli.verify.host_tree import materialize_host_tree
+def _host_refs(workspace: Path, head: str | None) -> tuple[Path, str | None, str | None]:
+    from agents_shipgate.cli.verify.git import commit_sha, ensure_git_workspace
     from agents_shipgate.core.errors import ConfigError
-    from agents_shipgate.core.host_comparison import REPRODUCE_PROGRAM, compare_host_inventories
 
     try:
         workspace = ensure_git_workspace(workspace)
@@ -338,6 +322,31 @@ def run_capability_diff(
     if head is not None and head_commit is None:
         raise typer.BadParameter(f"Head ref {head!r} is not available locally.", param_hint="--head")
     compared_head = head_commit if head is not None else None
+    return workspace, head_commit, compared_head
+
+
+def run_capability_diff(
+    *,
+    workspace: Path,
+    base: str | None,
+    json_output: bool,
+    head: str | None = None,
+) -> int:
+    require_workspace(workspace)
+    from agents_shipgate.cli.diff_notice import application_notice, notice_line
+    from agents_shipgate.cli.verify.changed_inputs import comparison_changed_inputs
+    from agents_shipgate.cli.verify.git import (
+        PromisedObjectsMissingError,
+        archive_fetched_tree,
+        blob_path_identities,
+        blob_path_unchanged,
+        tree_path_absent,
+        unread_link_prover,
+    )
+    from agents_shipgate.cli.verify.host_tree import materialize_host_tree
+    from agents_shipgate.core.host_comparison import REPRODUCE_PROGRAM, compare_host_inventories
+
+    workspace, head_commit, compared_head = _host_refs(workspace, head)
     with _perf.phase("diff.resolve_base"):
         base_ref, base_commit = _resolve_base(workspace, base, head_commit, worktree=head is None)
 
@@ -400,6 +409,9 @@ def run_capability_diff(
         "incomparable_reasons": comparison.incomparable_reasons,
     }
 
+    notice = application_notice(
+        workspace, base_commit, head_commit, worktree=compared_head is None, inputs=changed_inputs,
+    )
     if json_output:
         with _perf.phase("diff.render"):
             typer.echo(
@@ -427,6 +439,7 @@ def run_capability_diff(
                             if comparison.review is not None
                             else None
                         ),
+                        **({"other_surface": notice} if notice else {}),
                         "static_analysis_only": True,
                     },
                     indent=2,
@@ -435,6 +448,8 @@ def run_capability_diff(
             )
         return 0
 
+    if notice:
+        typer.echo(notice_line(notice))
     partial = payload.get("comparison_status") == "partial"
     if payload.get("comparison_status") != "comparable" and not partial:
         typer.echo(

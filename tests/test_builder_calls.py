@@ -7263,7 +7263,9 @@ def test_constructor_scope_cache_preserves_actual_tree_roles_without_verdicts(tm
     other = _module(path, "agent.py", ast.parse(source), source)
     second = resolver._constructor_scope(other)
     assert second is not first and second.parents[other.tree.body[1].value] is other.tree.body[1]
-    assert len(resolver._constructor_scopes) == 2
+    assert set(resolver._local_facts) == {module.tree, other.tree}
+    assert resolver._local_facts[module.tree].scope is first
+    assert resolver._local_facts[other.tree].scope is second
 
 
 @pytest.mark.parametrize("depth", [40, 80])
@@ -7285,4 +7287,4 @@ def test_constructor_reference_work_does_not_resolve_each_attribute_prefix(tmp_p
     monkeypatch.setattr(ImportResolver, "_constructor_reference", count)
     assert _external_constructor_use(resolver, module, "agents", {path}, allow_owner_routes=False) is None
     assert len(visits) <= depth + 5
-    assert resolver._constructor_scope(module) is resolver._constructor_scopes[module.tree]
+    assert resolver._constructor_scope(module) is resolver._local_facts[module.tree].scope

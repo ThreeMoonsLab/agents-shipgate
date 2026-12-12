@@ -442,3 +442,17 @@ def test_a_file_version_patch_map_is_computed_once_for_every_reader(tmp_path, mo
     assert len(computed) == 2
     assert changed.attribute_patches == original(ast.parse(text + "pkg.other = None\n"))
     assert "pkg.other" in changed.attribute_patches
+
+
+def test_conditional_syntax_is_bounded_to_the_actual_tree(tmp_path):
+    """Copies with identical paths must not inherit another read's exclusions."""
+    here = ImportResolver(tmp_path)
+    there = ImportResolver(tmp_path)
+    guarded = ast.parse("try:\n import tools\nexcept ImportError:\n pass\nif debug: pass\n")
+    plain = ast.parse("import tools\n")
+    assert here._conditional_nodes(guarded) is here._conditional_nodes(guarded)
+    assert here._guarded_imports(guarded) is here._guarded_imports(guarded)
+    assert id(guarded.body[0].body[0]) in here._guarded_imports(guarded)
+    assert not here._guarded_imports(plain) and not here._conditional_nodes(plain)
+    assert there._guarded_imports(guarded) == here._guarded_imports(guarded)
+    assert there._guarded_imports(guarded) is not here._guarded_imports(guarded)
