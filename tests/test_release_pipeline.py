@@ -1785,7 +1785,7 @@ def test_the_publication_lock_carries_the_signer() -> None:
         "python scripts/update_locks.py constraints/release-publish.txt "
         "constraints/build-backend.txt"
     ) in header
-    assert "UV_EXCLUDE_NEWER=2026-11-06T00:00:00Z" in header
+    assert "UV_EXCLUDE_NEWER=2026-12-12T00:00:00Z" in header
     # The pairs chain: build-backend.txt is also installed beside dev.txt, and
     # by the Action beside action-runtime.txt (#1032), so a refresh that leaves
     # out any lock of the chain moves `packaging` past it. Followed literally, a
