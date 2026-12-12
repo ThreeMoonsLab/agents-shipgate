@@ -488,6 +488,10 @@ def _index(texts):
         ("from agents import Runner\nRunner.run_sync(starting_agent=agent, input='x')\n", None),
         ("from agents import handoff\nboss = Agent(name='b', handoffs=[handoff(agent)])\n", None),
         ("boss = Agent[int](name='b', handoffs=[agent])\n", None),
+        # A built-in that asks about what it is handed first keeps nothing of it; one that is handed it later may.
+        ("print(getattr(agent, 'name', None), hasattr(agent, 'tools'))\n", None),
+        ("class Holder:\n    pass\n\n\nsetattr(Holder, 'agent', agent)\n", 7),
+        ("held = getattr(Holder, 'agent', agent)\n", 3),
     ],
 )
 def test_an_agent_handed_to_anything_but_a_consumer_is_not_followed(code, line):
