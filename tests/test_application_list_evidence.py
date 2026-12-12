@@ -411,6 +411,15 @@ def test_a_change_outside_the_scope_is_nothing_only_when_it_is_certainly_not_thi
 
 
 @FRAMEWORKS
+def test_an_importer_that_reads_the_agent_is_named_where_it_reads_it(tmp_path, framework):
+    # #1250 round 6: anything but the consumers is caught where it is done, not only at the import.
+    main = RUNNER[framework] + "\n" + _IMPORT + IMPORTED_RUN[framework] + "print(src.name)\n"
+    row, status = outside(tmp_path, framework, {"main.py": main})
+    assert _said(row, status) == CAVEAT
+    assert any("takes it where the search does not follow: print(src.name)" in caveat["reason"] for caveat in row["caveats"])
+
+
+@FRAMEWORKS
 @pytest.mark.parametrize(
     ("main", "said"),
     [
