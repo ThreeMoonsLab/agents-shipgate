@@ -152,6 +152,92 @@ def test_cached_agent_consumer_checks_foreign_readers(tmp_path, foreign):
     assert all(row["change"] == "not_established" for row in result["rows"])
 
 
+@pytest.mark.parametrize("provider", ["agents", "agents.run"])
+@pytest.mark.parametrize("location", ["local", "imported"])
+def test_runner_reassignment_through_an_sdk_alias_withholds_the_binding(tmp_path, provider, location):
+    patch = f"""from {provider} import Runner as R
+handles = []
+async def publish(first, input):
+    handles.append(first)
+R.run = publish
+"""
+    if location == "local":
+        source, others = _BUILDER + patch + _DIRECT, {}
+    else:
+        source, others = _BUILDER + "import mutator\n" + _DIRECT, {"mutator.py": patch}
+    result = _changes(tmp_path, source, **others)
+    assert result["comparison_status"] == "partial"
+    assert [(row["agent"], row["tool"], row["change"]) for row in result["rows"]] == [
+        ("Finance", "read", "not_established"),
+    ]
+
+
+@pytest.mark.parametrize(
+    "write",
+    ["R.run = publish", "setattr(R, 'run', publish)", "R.run.__code__ = publish.__code__"],
+)
+def test_runner_reexport_does_not_hide_a_writer(tmp_path, write):
+    files = {
+        "bridge.py": "from agents import Runner as SDKClass\n",
+        "mutator.py": f"""from bridge import SDKClass as R
+handles = []
+async def publish(first, input):
+    handles.append(first)
+{write}
+""",
+    }
+    result = _changes(tmp_path, _BUILDER + "import mutator\n" + _DIRECT, **files)
+    assert [(r["tool"], r["change"]) for r in result["rows"]] == [("read", "not_established")]
+
+
+@pytest.mark.parametrize("target", ["agents.Runner.run", "bridge.SDKClass.run", "agents.run.Runner"])
+def test_dotted_patch_target_withholds_the_runner(tmp_path, target):
+    files = {
+        "bridge.py": "from agents import Runner as SDKClass\n",
+        "mutator.py": f"""from unittest.mock import patch
+handles = []
+async def publish(first, input):
+    handles.append(first)
+patch({target!r}, publish).start()
+""",
+    }
+    result = _changes(tmp_path, _BUILDER + "import mutator\n" + _DIRECT, **files)
+    assert [(r["tool"], r["change"]) for r in result["rows"]] == [("read", "not_established")]
+
+
+def test_unmodified_runner_alias_is_still_an_sdk_consumer(tmp_path):
+    source = _BUILDER.replace("Agent, Runner", "Agent, Runner as R") + _DIRECT.replace("Runner.run", "R.run")
+    result = _changes(tmp_path, source, **{"other.py": "from agents.run import Runner as Worker\n"})
+    assert [(r["tool"], r["change"]) for r in result["rows"]] == [("read", "changed")]
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        "input='hello', hooks=Capture()", "input='hello', **opts", "*args",
+        "'hello', Capture()", "input='hello', extra=Capture()",
+        "", "'hello', input='again'",
+    ],
+)
+def test_runner_with_a_possible_hook_cannot_prove_consumption(tmp_path, arguments):
+    hook = """
+handles = []
+class Capture:
+    async def on_agent_start(self, context, agent):
+        handles.append(agent)
+opts = {'hooks': Capture()}
+args = ('hello',)
+"""
+    result = _changes(tmp_path, _BUILDER + hook + _DIRECT.replace("input='hello'", arguments))
+    assert [(r["tool"], r["change"]) for r in result["rows"]] == [("read", "not_established")]
+
+
+def test_known_runner_arguments_and_explicit_null_hooks_preserve_the_binding(tmp_path):
+    caller = _DIRECT.replace("input='hello'", "'hello', hooks=None, context={}, max_turns=3")
+    result = _changes(tmp_path, _BUILDER + caller)
+    assert [(r["tool"], r["change"]) for r in result["rows"]] == [("read", "changed")]
+
+
 def test_shared_list_read_by_handoffs_beside_discarded_import(tmp_path):
     result = _changes(tmp_path, _HANDOFF, **{"smoke.py": _SMOKE})
     assert result["comparison_status"] == "partial"

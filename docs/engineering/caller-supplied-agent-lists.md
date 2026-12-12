@@ -509,7 +509,14 @@ custom receivers, metadata and unfinished ownership still retain named limits.
 `diff --application` can follow a builder's returned agent to the first
 positional argument of `Runner.run` or `Runner.run_sync`. These paths require
 an unambiguous `from agents import Runner`, including a local import, and
-no other use of the agent handle. The reader recognizes a single assignment,
+no other use of the agent handle. The reader checks for writes through SDK
+submodules and re-exported aliases. It withholds the row if that search
+exceeds the alias or module limit. The runner must receive one input,
+positionally or by name. Only `context`, `max_turns` and literal `hooks=None`
+are supported alongside it. A hook can retain the agent, and unpacked or
+unknown arguments leave that possibility open.
+
+The reader recognizes a single assignment,
 one slot of a returned tuple unpacked at every caller, and a private cache
 initialized to `None` and populated under an `is None` guard. Every accessor
 call must go directly to the runner. The result may be discarded or read for

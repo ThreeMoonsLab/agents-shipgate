@@ -11,6 +11,7 @@ from __future__ import annotations
 import ast
 
 from agents_shipgate.inputs.builder_calls import (
+    MAX_ALIAS_ROUNDS,
     MAX_CONTEXTS,
     BuilderCalls,
     CallLimit,
@@ -46,24 +47,52 @@ def _sdk_import(calls: BuilderCalls, module: PythonModule, value: ast.expr, symb
         and statement.module == "agents"
         and isinstance(binding, ast.alias) and binding.name == symbol
         and not calls.resolver.repository_holds(statement.module, [symbol])
-        and all(
-            _only_sdk_calls(calls.scopes(calls._module(path)).parents, symbol)
-            for path in calls._candidates({symbol, value.id}, module.path)
-        )
+        and _sdk_uses(calls, module, symbol, value.id)
     )
 
 
-def _only_sdk_calls(parents: dict[ast.AST, ast.AST], symbol: str) -> bool:
+def _sdk_uses(calls: BuilderCalls, module: PythonModule, symbol: str, local: str) -> bool:
+    """Follow possible aliases for writes, never to establish an SDK import."""
+    aliases = {symbol, local}
+    for _ in range(MAX_ALIAS_ROUNDS):
+        readers = [
+            calls.scopes(calls._module(path)).parents
+            for path in calls._candidates(aliases, module.path)
+        ]
+        # The SDK submodule and a local re-export can expose the same class.
+        # A rename can introduce a reader in a previously unseen file.
+        more = {
+            node.asname for parents in readers for node, parent in parents.items()
+            if isinstance(node, ast.alias) and isinstance(parent, ast.ImportFrom)
+            and node.name in aliases and node.asname
+        }
+        if more <= aliases:
+            return all(_only_sdk_calls(parents, symbol, aliases) for parents in readers)
+        aliases.update(more)
+    return False
+
+
+def _sdk_reference(node: ast.AST, aliases: set[str]) -> bool:
+    """Check both attribute access and literal patch targets such as 'agents.Runner.run'."""
+    if isinstance(node, ast.Attribute):
+        return node.attr in aliases
+    if not isinstance(node, ast.Constant) or not isinstance(node.value, str):
+        return False
+    owner, _, name = node.value.rpartition(".")
+    return name in aliases or (name in {"run", "run_sync"} and owner.rpartition(".")[2] in aliases)
+
+
+def _only_sdk_calls(parents: dict[ast.AST, ast.AST], symbol: str, aliases: set[str]) -> bool:
     """Include alternate bindings of the same class in the SDK consumer check."""
     names = {
         node.asname or node.name for node, parent in parents.items()
-        if isinstance(node, ast.alias) and node.name == symbol
-        and isinstance(parent, ast.ImportFrom) and parent.module == "agents"
+        if isinstance(node, ast.alias) and isinstance(parent, ast.ImportFrom)
+        and node.name in aliases
     }
+    if any(isinstance(node, ast.alias) and node.name == "*" for node in parents):
+        names.update(aliases)
     for node, parent in parents.items():
-        if isinstance(node, ast.Attribute) and node.attr == symbol:
-            return False
-        if isinstance(node, ast.Constant) and node.value == symbol:
+        if _sdk_reference(node, aliases):
             return False
         if not isinstance(node, ast.Name) or node.id not in names:
             continue
@@ -89,6 +118,19 @@ def _data_read(parents: dict[ast.AST, ast.AST], name: ast.Name) -> bool:
     )
 
 
+def _runner_arguments(call: ast.Call) -> bool:
+    """Exclude hooks and opaque arguments that could pass the handle to user code."""
+    if len(call.args) > 2 or any(isinstance(arg, ast.Starred) for arg in call.args):
+        return False
+    if len(call.args) + sum(kw.arg == "input" for kw in call.keywords) != 2:
+        return False
+    return all(
+        kw.arg in {"input", "context", "max_turns"}
+        or (kw.arg == "hooks" and isinstance(kw.value, ast.Constant) and kw.value.value is None)
+        for kw in call.keywords
+    )
+
+
 def _runner(calls: BuilderCalls, module: PythonModule, value: ast.expr) -> bool:
     """Runner.run(agent, ...) consumes a handle without handing its list on."""
     parents = calls.scopes(module).parents
@@ -96,6 +138,7 @@ def _runner(calls: BuilderCalls, module: PythonModule, value: ast.expr) -> bool:
     if not (
         isinstance(call, ast.Call) and bool(call.args) and call.args[0] is value
         and isinstance(call.func, ast.Attribute) and call.func.attr in {"run", "run_sync"}
+        and _runner_arguments(call)
         and _sdk_import(calls, module, call.func.value, "Runner")
         and reflective_access(module.tree) is None
     ):
