@@ -179,10 +179,11 @@ class Observations:
     #: every reason was answered, which only #1147 does.
     answered: list[dict[str, Any]] = field(default_factory=list)
     raised: set[str] = field(default_factory=set)
-    #: The reasons the search for a builder's other callers added (#1148). Not
+    #: The reasons the search for a builder's other callers added, each with
+    #: the first place it found, from the repository's root, or None (#1148). Not
     #: published: no reader left one and the evidence search answered none, so
     #: a row with no other reason is still ``main``'s to state, with its caveat.
-    outside_calls: set[str] = field(default_factory=set)
+    outside_calls: dict[str, str | None] = field(default_factory=dict)
 
     def gap(
         self,
@@ -218,12 +219,17 @@ class Observations:
     ) -> list[str]:
         return sorted({gap["reason"] for gap in self.coverage_gaps if _bears_on_absence(gap, key, moves)})
 
-    def tool_gaps(self, key: tuple[str, str, str]) -> list[str]:
-        """Gaps naming this one binding, which even a present binding carries."""
+    def tool_gaps(self, key: tuple[str, str, str], moves: dict[str, str] | None = None) -> list[str]:
+        """Gaps naming this one binding, which even a present binding carries.
 
-        return sorted(self.tool_gap_doubts(key))
+        ``moves``: this side's files that moved exactly, to the path ``key`` spells.
+        """
 
-    def tool_gap_doubts(self, key: tuple[str, str, str]) -> dict[str, frozenset[str]]:
+        return sorted(self.tool_gap_doubts(key, moves))
+
+    def tool_gap_doubts(
+        self, key: tuple[str, str, str], moves: dict[str, str] | None = None
+    ) -> dict[str, frozenset[str]]:
         """Each of :meth:`tool_gaps`'s reasons, with what it doubts (#1146).
 
         A reason recorded anywhere without a kind has none: unclassified.
@@ -231,7 +237,7 @@ class Observations:
 
         found: dict[str, frozenset[str]] = {}
         for gap in self.coverage_gaps:
-            if not _names_binding(gap, key):
+            if not _names_binding(gap, key, moves):
                 continue
             reason = gap["reason"]
             kinds = self.doubts.get((gap["source"], gap["agent"], gap["tool"], reason), frozenset())
@@ -268,7 +274,7 @@ class Observations:
         """
 
         return any(reason not in self.raised and reason not in self.outside_calls for reason in reasons) or any(
-            _bears_on_absence(gap, key, moves) if absent else _names_binding(gap, key) for gap in self.answered
+            _bears_on_absence(gap, key, moves) if absent else _names_binding(gap, key, moves) for gap in self.answered
         )
 
     def list_changed(self, key: tuple[str, str, str], binding: dict[str, Any], *, broadly: bool) -> list[str]:
@@ -337,14 +343,19 @@ def _bears_on_absence(gap: dict[str, Any], key: tuple[str, str, str], moves: dic
     )
 
 
-def _names_binding(gap: dict[str, Any], key: tuple[str, str, str]) -> bool:
-    """Whether a gap is about this one binding, which even a present binding carries."""
+def _names_binding(gap: dict[str, Any], key: tuple[str, str, str], moves: dict[str, str] | None = None) -> bool:
+    """Whether a gap is about this one binding, which even a present binding carries.
 
+    ``moves`` maps a file that moved exactly to where ``key`` spells it: a
+    gap recorded at its old path is still about the binding (#1148 review).
+    """
+
+    source = gap["source"]
     return (
         gap["affects"] == "binding_presence"
         and gap["tool"] == key[2]
         and gap["agent"] in (None, key[1])
-        and gap["source"] in (None, key[0])
+        and (source is None or (moves or {}).get(source, source) == key[0])
     )
 
 
@@ -1809,7 +1820,8 @@ def _caveats(
     agent first and the cause last (``agent 'x' at app.py:24: … used opaquely
     in app.py:32``), except that a retained value is placed at the import
     that retains it (``an import at main.py:3 retains the constructed value
-    from app.py:24``). A reason that names none (a census bound) is placed where
+    from app.py:24``), and a call no reader reads where it was found first
+    (#1148). A reason that names none (a census bound) is placed where
     that side binds the tool, or, on the side that does not bind it, at that
     side's construction of the agent; else at the other side's binding. Paths
     are scope-relative, as the bindings' are, until they are published.
@@ -1821,7 +1833,8 @@ def _caveats(
         construction = (observed.agents.get(key[:2]) or {}).get("location")
         fallback = (binding or {}).get("binding_location") or construction or (other or {}).get("binding_location")
         for reason in uncertainty.get(side, []):
-            places = _IMPORT_PLACE.findall(reason) or _REASON_PLACE.findall(reason)[-1:]
+            places = [observed.outside_calls[reason]] if observed.outside_calls.get(reason) else []
+            places = places or _IMPORT_PLACE.findall(reason) or _REASON_PLACE.findall(reason)[-1:]
             item = {"side": side, "reason": reason, "at": places[0] if places else fallback}
             if item not in caveats:
                 caveats.append(item)
@@ -1993,7 +2006,7 @@ def compare(
             reasons = head.absence_gaps(key)
             if reasons:
                 uncertainty.setdefault("head", []).extend(reasons)
-            present = base.tool_gaps(key)
+            present = base.tool_gaps(key, target_moves)
             if present:
                 uncertainty["base"] = present
         else:
@@ -2025,8 +2038,8 @@ def compare(
                     if reason:
                         uncertainty.setdefault(side, []).append(reason)
             kinds: list[frozenset[str]] = []
-            for side, observed in (("base", base), ("head", head)):
-                doubted = observed.tool_gap_doubts(key)
+            for side, observed, side_moves in (("base", base, target_moves), ("head", head, None)):
+                doubted = observed.tool_gap_doubts(key, side_moves)
                 if doubted:
                     uncertainty.setdefault(side, []).extend(sorted(doubted))
                     kinds.extend(doubted.values())
@@ -2321,8 +2334,9 @@ _OUTSIDE_ASSUMPTION = (
     "files, scripts without an extension and the scope's hidden, vendored, test and "
     "virtual-environment directories included), notebooks and TOML, CFG, INI and YAML files were "
     "searched on both sides, test code aside. Not seen: a call from outside the repository, a "
-    "submodule or another kind of file (JSON, a shell script, a Dockerfile); by a name built at run "
-    "time from pieces that spell neither the builder's module nor, after a separator, its end "
+    "submodule or another kind of file (JSON, a shell script, a Dockerfile); by a config file that "
+    "names a module and no builder; by a name built at run time from pieces that spell neither the "
+    "builder's module nor, after a separator, its end "
     "('.'.join(['svc', 'builders'])); or through a package of the repository imported under another "
     "prefix, then re-exported, star-imported or handed to other code."
 )
@@ -2385,6 +2399,13 @@ def _regular_blobs(entries: list[tuple[bytes, bytes, str, int]]) -> list[tuple[b
     return [(name, oid, size) for mode, name, oid, size in entries if mode in {b"100644", b"100755"}]
 
 
+def _links(entries: list[tuple[bytes, bytes, str, int]]) -> list[tuple[str, str, int]]:
+    """``(path, object, size)`` of every tracked link, test code aside (#1148)."""
+
+    found = [(name.decode("utf-8", errors="replace"), oid, size) for mode, name, oid, size in entries if mode == b"120000"]
+    return [item for item in found if not _is_test_path(item[0])]
+
+
 def _virtualenvs(entries: list[tuple[bytes, bytes, str, int]]) -> frozenset[str]:
     """Every directory that holds an entry named ``pyvenv.cfg``, whatever its kind: a file, a link or a directory.
 
@@ -2442,6 +2463,7 @@ def _evidence(workspace: Path, commit: str, cache: dict[str, EvidenceIndex]) -> 
             # Read only when a caller search asks for them (#1148).
             cache[commit].text_files = _text_blobs(files)
             cache[commit].read_texts = lambda pending: _batch_blobs(workspace, pending)
+            cache[commit].links = _links(entries)
     return cache[commit]
 
 
@@ -3116,10 +3138,13 @@ def _outside_callers(side: Observations, scope: str, index: Callable[[], Evidenc
         return False
     evidence = index()
     sources = {item["path"]: item["type"] for item in side.sources}
+    supplying = {
+        key: [(str(_location(scope, path)), name) for path, _line, name in builders]
+        for key, (builders, _calls) in side.supplied.items()
+    }
+    every = [builder for builders in supplying.values() for builder in builders]
     for (source, agent), (builders, _calls) in sorted(side.supplied.items()):
-        found, incomplete = evidence.outside_callers(
-            [(str(_location(scope, path)), name) for path, _line, name in builders], scope
-        )
+        found, incomplete = evidence.outside_callers(supplying[source, agent], scope, among=every)
         if not found and incomplete is None:
             continue
         spelled = " and ".join(f"`{name}` ({path}:{line})" for path, line, name in builders)
@@ -3140,7 +3165,7 @@ def _outside_callers(side: Observations, scope: str, index: Callable[[], Evidenc
             f"{lead}: its constructor caller census is not established: a call of its "
             f"builder{'s' if len(builders) > 1 else ''} {spelled} {OUTSIDE_CALL_MARKER} {agent!r}: {'; '.join(detail)}."
         )
-        side.outside_calls.add(message)
+        side.outside_calls[message] = found[0].place if found else None
         bindings = [key[2] for key in side.bindings if key[:2] == (source, agent)]
         for tool in [None, *bindings]:
             side.gap(message, source=source, agent=agent, tool=tool, doubts=(DOUBT_CONSTRUCTION,))

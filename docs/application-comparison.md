@@ -447,7 +447,13 @@ of those (`importlib.import_module("svc.builders")`, `sys.modules[…]`,
 `pkgutil.resolve_name`, `runpy.run_path`, a loader under another name or held
 as a value), or by one it computes, unless what it loads is discarded or only
 read for attributes that are no builder's name and no module's on the way to
-one (`pydoc.locate` too); spells, in any string but a docstring, a module that
+one (`pydoc.locate` too), or the name starts with a package of the
+repository's own, written out with its dot, that holds no builder's module and
+none on the way to one (`import_module(f"plug.{name}")`, `"plug." + name`,
+with a top-level `plug/` package; a first name that is no top-level name of the
+repository may be a prefix it is installed under, so `f"mypkg.{name}"` is
+still a caller); spells, in any string but a docstring or the name of
+a standard-library logger (`logging.getLogger("svc.default_agent")`), a module that
 binds a builder or one on the way to it, whatever reads the string
 (`"svc.builders"`, `"svc.builders:build"`, `"builders.build"`,
 `"svc/builders.py"`, `"mypkg.svc.builders"`); builds such a name at run time
@@ -483,8 +489,12 @@ provably names something else is set aside: `"svc.builders.read_record"` and
 a lone word (`"chippi"`, a sentence ending `the agent.`) or a message
 (`f"backend.{key} is required"`) is no module's name. The same search reads
 every TOML, CFG, INI and YAML file for a dotted or colon
-spelling (an entry point, `records = "svc.builders:build"`; a path in a
-workflow's filter runs nothing), and every notebook's code cells, in format 4
+spelling of a builder after its module (an entry point,
+`records = "svc.builders:build"`), or of the module alone where the file also
+spells a builder's name other than as a key (`build: .`). Alone, a module is
+only run or configured (`python -m svc.default_agent`, mypy's `module =`, a
+logger's key), and calls what it calls itself; a path in a workflow's filter
+runs nothing. It reads every notebook's code cells, in format 4
 (`cells[].source`) or 3 (`worksheets[].cells[].input`), as IPython runs them:
 magics and shell lines (and their `\` continuations) are no Python statement,
 a cell under a cell magic other than `%%time`, `%%timeit`, `%%capture` or
@@ -495,7 +505,12 @@ does not parse are each a caller when their text, read as Python reads names
 (NFKC), spells a builder's name or a module on the way to one (in a shell or
 magic line, a word joined to a hyphen is a package or an option, not a module:
 `!pip install openai-agents`); so is a notebook the search cannot read
-(invalid JSON, another format). These files, `.pyw` files and scripts
+(invalid JSON, another format). A notebook that imports a builder by name, or
+a module that binds one or one on the way to it (`import svc.builders as b`,
+`from svc import builders`), is a caller whether or not it uses it: another
+that runs it (`%run ./setup.ipynb`) or shares its kernel may. A package above
+a builder's module is not (`import svc`): what follows it is read where it is
+used. These files, `.pyw` files and scripts
 without an extension are searched wherever they are, inside the scope and at
 the repository's root too, since no reader reads them; so one that cannot be
 read leaves every search open.
@@ -503,7 +518,7 @@ read leaves every search open.
 One found is a caller census the comparison did not establish: every row of
 the agent states its change with it as a caveat, which names the first such
 line of each file (those that call a builder first, up to three files, then
-how many more) and is placed, as every caveat is, at the last place it names;
+how many more) and is placed at the first of them;
 the answer is `partial`. For the issue's four files, where `main.py` at the root
 still calls `build([read_record, delete_record])`:
 
@@ -520,8 +535,21 @@ A search that does
 not finish — over the bounds above, a file that does not parse or read,
 config and notebook files past their own bounds (20,000 files, 128 MB), one
 of them over 16 MB or unreadable wherever it is, re-exports through more than 16 rounds, a builder's module the search
-did not read — is the same caveat, naming why. With no such call the row is
-established as before.
+did not read, a tracked link outside test code that leads to a module that
+binds a builder, to one on the way to it or to a directory above one (read from
+the link's own blob, and never followed on disk; through at most 40 links, as
+the system follows them), one whose target is over 4,096 bytes or not read,
+more than 20,000 links, or links that together walk more than 200,000 path
+parts — is the same caveat, naming why. With no such call the row is
+established as before. A reason recorded for a file that moved exactly stays
+on the row at its new path.
+
+An answer's agents are searched for together first, on each side: every file
+is read once for all their builders, and each agent's own search reads only
+the files where that one found a place. Every rule above asks what may reach
+a builder, so a search for more builders finds every place one for fewer
+finds; the answer is the one each agent's search alone would give. When the
+search for all of them does not finish, each agent's is run in full.
 
 Whenever the search runs, the answer's `assumptions` states what was not
 seen, in two entries (`Assumed: …`):
@@ -534,9 +562,9 @@ seen, in two entries (`Assumed: …`):
   another package prefix (`from mypkg.svc.builders import build`) is not seen.
 - **Everywhere else**, the search does not see a call from code outside the
   repository or a submodule, from another kind of file (JSON, a shell script,
-  a Dockerfile), by a name built at run time from pieces none of which spells
-  the builder's module or, after a separator, the end of it
-  (`'.'.join(['svc', 'builders'])`), or through a package of the repository
+  a Dockerfile), by a config file that names a module and no builder, by a
+  name built at run time from pieces none of which spells the builder's module
+  or, after a separator, the end of it (`'.'.join(['svc', 'builders'])`), or through a package of the repository
   imported under another prefix and then re-exported, star-imported or handed
   to other code (`from mypkg.svc import *`, `inspect.getmembers(svc)`).
 

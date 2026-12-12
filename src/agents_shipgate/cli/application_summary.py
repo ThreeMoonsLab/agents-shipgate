@@ -51,6 +51,8 @@ FUNCTION_LIBRARIES = frozenset({"builtins", "subprocess", "os", "shutil", "async
 
 _QUOTED = re.compile(r"""(?<!\w)'[^']*'(?!\w)|(?<!\w)"[^"]*"(?!\w)|`[^`]*`""")
 _LOCATION = re.compile(r"[\w.\-/]+\.py(?::\d+)?")
+#: The first place a call of a builder that no reader reads was found at.
+_OUTSIDE_CALL = re.compile(re.escape(OUTSIDE_CALL_MARKER) + r" .*?: the repository's (.+?:\d+) ")
 #: A reader's agent-level statement of a doubt it also attached to the
 #: agent's bindings: "OpenAI Agents SDK agent 'a' at app.py:3: its constructor
 #: identity is not established: …" is the bindings' "the constructor identity
@@ -574,6 +576,11 @@ def _first_named(reasons: list[str]) -> str:
 
 
 def _place(text: str) -> str | None:
+    """The place a reason names: the first, or, of a call no reader reads, where that is (#1148)."""
+
+    call = _OUTSIDE_CALL.search(text)
+    if call is not None:
+        return call.group(1)
     found = _LOCATION.search(text)
     return found.group(0) if found else None
 

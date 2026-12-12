@@ -44,6 +44,9 @@ from agents_shipgate.cli.application_summary import _caveat_lines
 from agents_shipgate.cli.main import app
 from agents_shipgate.core.domain import DOUBT_CONSTRUCTION
 from agents_shipgate.inputs.agent_list_changes import HANDED_ON
+from agents_shipgate.inputs.google_adk import load_google_adk_artifacts
+from agents_shipgate.inputs.object_tools import reading_object_bindings
+from agents_shipgate.schemas.manifest import ToolSourceConfig
 
 SDK_BUILDERS = '''from agents import Agent, function_tool
 
@@ -220,6 +223,46 @@ def test_a_test_that_calls_the_builder_is_not_a_caller(repo):
     assert _removed(result)["before"]["call_sites"] == ["svc/default_agent.py:3"]
 
 
+#: Nothing in the list its caller in the scope hands over.
+EMPTY = "from svc.builders import build\n\ndefault_agent = build([])\n"
+
+
+@pytest.mark.parametrize("framework", ["sdk", "adk"])
+@pytest.mark.parametrize("side", ["base", "head", "both"])
+def test_an_agent_whose_caller_hands_it_nothing_has_other_callers(repo, framework, side):
+    """The ADK reader observed no binding of it, so its builder's other callers were not searched for."""
+
+    notebook = {"demo.ipynb": _notebook("from svc.builders import build, read_record\nbuild([read_record])")}
+    before = EMPTY if side in {"base", "both"} else AFTER
+    after = EMPTY if side in {"head", "both"} else AFTER
+    base = commit(repo, _base(framework, **{"svc/default_agent.py": before}, **(notebook if side == "base" else {})))
+    head = commit(
+        repo, {"svc/default_agent.py": after + "\n# changed\n", "demo.ipynb": None if side == "base" else notebook["demo.ipynb"]}
+    )
+    result = run(repo, base, head)
+    assert result["comparison_status"] == "partial"
+    if side != "both":
+        (row,) = result["rows"]
+        assert (row["tool"], row["change"]) == ("read_record", "added" if side == "base" else "removed")
+        assert [(caveat["side"], caveat["at"]) for caveat in row["caveats"]] == [(side, "demo.ipynb:1")]
+
+
+def test_only_the_comparison_is_told_of_an_adk_agent_that_binds_nothing(tmp_path):
+    files = {"svc/__init__.py": "", "svc/builders.py": ADK_BUILDERS, "svc/default_agent.py": EMPTY}
+    for name, source in files.items():
+        (tmp_path / name).parent.mkdir(exist_ok=True)
+        (tmp_path / name).write_text(source)
+    sources = [ToolSourceConfig(id="adk", type="google_adk", path="svc/builders.py")]
+
+    def read() -> list[tuple[str, list[str]]]:
+        loaded, _artifacts = load_google_adk_artifacts(None, tmp_path, sources=sources)
+        return [(observed.agent, observed.tool_names) for item in loaded for observed in item.binding_observations]
+
+    assert read() == []  # What `scan` reads.
+    with reading_object_bindings(lambda path: False):
+        assert read() == [("records", [])]
+
+
 # -- beside what the readers doubt, and what may change the agent's lists ------
 
 
@@ -309,7 +352,7 @@ def test_an_unread_call_is_no_doubt_a_reader_left(change, stated_by_main, only_1
     for tool in (None, "t"):
         # As `_outside_callers` records it: after the evidence is weighed.
         sides[called].gap(_CALLED, source="app.py", agent="a", tool=tool, doubts=(DOUBT_CONSTRUCTION,))
-    sides[called].outside_calls.add(_CALLED)
+    sides[called].outside_calls[_CALLED] = "main.py:3"
     if change == "unread":
         sides[called].unread = ["zz.py"]
     elif change is not None:
@@ -582,6 +625,105 @@ def test_a_config_file_that_names_no_builder_is_not_a_caller(repo):
     assert run(repo, base, head)["comparison_status"] == "compared"
 
 
+#: A config file, and the line that may name a builder for code to call.
+CONFIGS = {
+    # A module that is only run or configured.
+    "a_module_compose_runs": ("docker-compose.yml", "services:\n  app:\n    build: .\n    command: python -m svc.default_agent\n", None),
+    "a_module_a_workflow_runs": (".github/workflows/ci.yml", "jobs:\n  build:\n    steps:\n      - run: python -m svc.default_agent\n", None),
+    "a_module_mypy_is_told_of": ("pyproject.toml", '[[tool.mypy.overrides]]\nmodule = "svc.builders"\nignore_errors = true\n', None),
+    "a_logger": ("logging.yaml", "loggers:\n  svc.default_agent:\n    level: DEBUG\n", None),
+    "a_contract": ("contracts.ini", "[importlinter:contract:1]\nsource_modules =\n  svc.default_agent\n", None),
+    "another_name_of_it": ("app.yaml", "serve: svc.default_agent:app\nrun: svc.builders.read_record\n", None),
+    "a_key_of_the_builder_s_name": ("app.toml", "run = 'svc.builders'\nbuild = 'make'\n\"build\" = 1\n", None),
+    # A builder, or a module and a builder's name beside it.
+    "an_entry_point": ("app.toml", "x = 1\nrecords = 'svc.builders:build'\n", 2),
+    "a_re_exporter_s": ("app.yaml", "run: svc.default_agent.build\n", 1),
+    "a_builder_below_a_module": ("app.yaml", "run: python -m svc.default_agent\nmake: svc.builders:build\n", 2),
+    "a_module_and_a_name": ("app.yaml", "module: svc.builders\nfactory: build\n", 1),
+    "a_module_and_a_list_of_names": ("app.yaml", "module: svc.builders\nnames:\n  - build\n", 1),
+    "a_module_and_a_name_in_quotes": ("app.toml", "name = 'build'\nmodule = 'svc.builders'\n", 2),
+    "a_name_that_keys_its_module": ("app.yaml", "factories:\n  build: svc.builders\n", 2),
+}
+
+
+@pytest.mark.parametrize("scope", ["svc", "."])
+@pytest.mark.parametrize("case", sorted(CONFIGS))
+def test_a_config_file_is_a_caller_where_it_names_a_builder(repo, case, scope):
+    name, config, line = CONFIGS[case]
+    base = commit(repo, _base("sdk", **{name: config}))
+    head = commit(repo, {"svc/default_agent.py": AFTER})
+    result = run(repo, base, head, "--scope", scope)
+    assert result["comparison_status"] == ("compared" if line is None else "partial")
+    assert _caveat_places(_removed(result)) == (set() if line is None else {f"{name}:{line}"})
+
+
+#: A file that names a logger after a module, and whether that is all it does.
+LOGGERS = {
+    "of_logging": ("import logging\n\nlogging.getLogger('svc.default_agent').setLevel(10)\n", True),
+    "under_another_name": ("import logging as log\n\nlog.getLogger('svc.default_agent')\n", True),
+    "with_its_handlers": ("import logging.handlers\n\nlogging.getLogger('svc.default_agent')\n", True),
+    "by_its_function": ("from logging import getLogger as get\n\nget('svc.default_agent')\n", True),
+    # Another function, another module, or a name something else binds.
+    "another_function": ("import logging\n\nlogging.load('svc.default_agent')\n", False),
+    "another_module": ("import logs\n\nlogs.getLogger('svc.default_agent')\n", False),
+    "its_own_module": ("from . import logging\n\nlogging.getLogger('svc.default_agent')\n", False),
+    "bound_again": ("import logging\nlogging = find()\n\nlogging.getLogger('svc.default_agent')\n", False),
+    "a_parameter": ("import logging\n\ndef f(logging):\n    return logging.getLogger('svc.default_agent')\n", False),
+    "a_star_import": ("import logging\nfrom lib import *\n\nlogging.getLogger('svc.default_agent')\n", False),
+    "not_imported": ("logging.getLogger('svc.default_agent')\n", False),
+    "a_name_it_computes": ("import logging\n\nlogging.getLogger('svc.' + name)\n", False),
+    "another_argument": ("import logging\n\nlogging.getLogger('svc.default_agent', x)\n", False),
+    "what_is_handed_a_logger": ("import logging\n\nload(logging.getLogger('x'), 'svc.default_agent')\n", False),
+}
+
+
+@pytest.mark.parametrize("case", sorted(LOGGERS))
+def test_the_name_of_a_standard_library_logger_is_no_module(case):
+    source, logger = LOGGERS[case]
+    files = {"svc/default_agent.py": BEFORE, "main.py": source}
+    for more, named in (({}, not logger), ({"lib/logging.py": "x = 1\n"}, True)):
+        found, incomplete = _searchable({**files, **more}).outside_callers([("svc/builders.py", "build")], "svc")
+        assert ([item.path for item in found], incomplete) == (["main.py"] if named else [], None)
+
+
+#: #1148 review round 7: a module loaded by a name computed at run time and
+#: handed on, ``(import, call, may reach a builder)``: whether its literal
+#: start leaves a builder's module in reach.
+COMPUTED_LOADS = {
+    # A package of the repository's own that holds no builder's module.
+    "an_f_string": ("import importlib", "importlib.import_module(f'plug.{n}')", False),
+    "a_sum": ("import importlib", "importlib.import_module('plug.' + n + '.x')", False),
+    "a_template": ("import importlib", "importlib.import_module('plug.{}'.format(n))", False),
+    "a_percent": ("import importlib", "importlib.import_module('plug.%s' % n)", False),
+    "below_it": ("from importlib import import_module", "import_module(f'plug.sub.{n}')", False),
+    "by_import": ("import os", "__import__(f'plug.{n}')", False),
+    "by_locate": ("import pydoc", "pydoc.locate(f'plug.{n}')", False),
+    # The builder's package, or one on the way to it.
+    "the_builder_s_package": ("import importlib", "importlib.import_module(f'svc.{n}')", True),
+    "a_re_exporter_s_package": ("import importlib", "importlib.import_module(f'lib.{n}')", True),
+    # A start that may be a prefix the repository is installed under, or is computed.
+    "another_prefix": ("import importlib", "importlib.import_module(f'mypkg.{n}')", True),
+    "a_computed_start": ("import importlib", "importlib.import_module(f'{root}.{n}')", True),
+    "a_name_it_continues": ("import importlib", "importlib.import_module(f'plug{n}.x')", True),
+    "no_separator": ("import importlib", "importlib.import_module('plug' + n)", True),
+    # Another loader: under another name, or one handed a path.
+    "a_loader_renamed": ("from importlib import import_module as fetch", "fetch(f'plug.{n}')", True),
+    "a_path": ("import runpy", "runpy.run_path(f'plug/{n}.py')", True),
+}
+
+
+@pytest.mark.parametrize("case", sorted(COMPUTED_LOADS))
+def test_a_computed_load_whose_start_holds_no_builder_is_no_caller(case):
+    imports, call, named = COMPUTED_LOADS[case]
+    files = {
+        "plug/__init__.py": "", "plug/a.py": "x = 1\n", "plug/sub/__init__.py": "",
+        "lib/__init__.py": "", "lib/api.py": "from svc.builders import build\n",
+        "main.py": f"{imports}\n\ndef load(n):\n    return {call}\n",
+    }
+    found, incomplete = _searchable(files).outside_callers([("svc/builders.py", "build")], "svc")
+    assert ([item.place for item in found], incomplete) == (["main.py:4"] if named else [], None)
+
+
 def _notebook(*cells: str) -> str:
     return json.dumps(
         {
@@ -607,6 +749,55 @@ def test_a_notebook_cell_that_calls_the_builder_is_a_caller(repo):
     row = _removed(result)
     assert _caveat_places(row) == {"demo.ipynb:1"}
     assert "the repository's demo.ipynb:1 calls build (code cell 2, line 6)" in row["caveats"][0]["reason"]
+
+
+#: #1148 review round 7: what one notebook imports, and how another that runs it calls the builder.
+SHARED_KERNEL = {
+    "the_builder": ("from svc.builders import build, read_record", "agent = build([])"),
+    "the_builder_renamed": ("from svc.builders import build as make", "agent = make([])"),
+    "every_name": ("from svc.builders import *", "agent = build([])"),
+    "its_module": ("import svc.builders as b", "agent = b.build([])"),
+    "its_module_by_name": ("from svc import builders", "agent = builders.build([])"),
+    "its_module_dotted": ("import svc.builders", "b = svc.builders\nagent = b.build([])"),
+}
+
+
+@pytest.mark.parametrize("framework", ["sdk", "adk"])
+@pytest.mark.parametrize("case", sorted(SHARED_KERNEL))
+def test_a_notebook_that_imports_the_builder_for_another_is_a_caller(repo, framework, case):
+    imports, call = SHARED_KERNEL[case]
+    notebooks = {"setup.ipynb": _notebook(imports), "demo.ipynb": _notebook("%run ./setup.ipynb", call)}
+    base = commit(repo, _base(framework, **notebooks))
+    head = commit(repo, {"svc/default_agent.py": AFTER})
+    result = run(repo, base, head)
+    assert result["comparison_status"] == "partial"
+    assert _caveat_places(_removed(result)) == {"setup.ipynb:1"}
+
+
+@pytest.mark.parametrize(
+    ("cells", "said"),
+    [
+        # Its own call says more than the import; another name of the module, nothing.
+        (["from svc.builders import build", "build([])"], "calls build (code cell 2, line 1)"),
+        (["import os", "from svc.builders import build"], "imports build from svc.builders (code cell 2, line 1)"),
+        (["from svc.builders import read_record"], None),
+        # A module that binds the builder, or one on the way to it, under any name.
+        (["import svc.builders as b"], "imports svc.builders (code cell 1, line 1)"),
+        (["import svc.builders"], "imports svc.builders (code cell 1, line 1)"),
+        (["from svc import builders as b"], "imports builders from svc (code cell 1, line 1)"),
+        (["from lib import api"], "imports api from lib (code cell 1, line 1)"),
+        # A package above it is not: what follows it is read where it is used.
+        (["import svc"], None),
+        (["from svc import other"], None),
+        (["import svc as s", "s.builders.build([])"], "uses builders.build (code cell 2, line 1)"),
+    ],
+)
+def test_what_a_notebook_s_imports_say(cells, said):
+    index = _searchable({"lib/__init__.py": "", "lib/api.py": "from svc.builders import build\n"})
+    index.text_files = [("demo.ipynb", "demo.ipynb", 1)]
+    index.read_texts = lambda pending: {"demo.ipynb": _notebook(*cells)}
+    found, incomplete = index.outside_callers([("svc/builders.py", "build")], "svc")
+    assert [item.text for item in found] == ([] if said is None else [said]) and incomplete is None
 
 
 def test_a_notebook_whose_code_does_not_parse_leaves_the_census_open(repo):
@@ -1088,6 +1279,8 @@ GROWING = {
     "a_long_dotted_string": lambda n: ({"main.py": "svc = '" + "a." * n + "b'\n"}, {}),
     "a_long_dotted_string_of_the_builder_s_name": lambda n: ({"main.py": "x = '" + "a.build." * n + "b'\n"}, {}),
     "a_long_dotted_word_in_a_config_file": lambda n: ({}, {"c.yaml": "a." * n + "b\n"}),
+    "many_keys_in_a_config_file": lambda n: ({}, {"c.yaml": "run: svc.builders\n" + "build: x\n" * n}),
+    "a_long_key_in_a_config_file": lambda n: ({}, {"c.yaml": "run: svc.builders\n" + " " * n + "build: " + "x " * n + "\n"}),
     "a_long_dotted_import": lambda n: ({"main.py": "import " + "a." * n + "svc\n"}, {}),
     "a_long_attribute_chain": lambda n: ({"main.py": "import mypkg.svc as s\n\nx = s" + ".svc" * n + "\n"}, {}),
     "an_f_string_of_many_parts": lambda n: ({"main.py": "svc = 1\nx = f'" + "a{svc}" * n + "'\n"}, {}),
@@ -1246,6 +1439,55 @@ def test_the_files_that_call_a_builder_come_first(repo):
     )
 
 
+@pytest.mark.parametrize(
+    ("callers", "place"),
+    [
+        ({"main.py": MAIN}, "main.py:3"),
+        # The first of them: the one that calls it.
+        ({"main.py": MAIN, "a.py": "x = 'svc.builders:build'\n", "z.yaml": "x: svc.builders:build\n"}, "main.py:3"),
+        ({"app/(group)/x.py": MAIN}, "app/(group)/x.py:3"),
+        ({"notebooks/My Demo.ipynb": "notebook"}, "notebooks/My Demo.ipynb:1"),
+        ({"bin/a b": "#!/usr/bin/env python\n" + MAIN}, "bin/a b:4"),
+    ],
+)
+def test_a_caveat_is_placed_where_the_call_was_found(repo, callers, place):
+    notebook = _notebook("from svc.builders import build", "build([])")
+    callers = {path: notebook if source == "notebook" else source for path, source in callers.items()}
+    base = commit(repo, _base("sdk", **callers))
+    head = commit(repo, {"svc/default_agent.py": AFTER})
+    result = run(repo, base, head)
+    assert _caveat_places(_removed(result)) == {place}
+    summary = result["summary"]
+    assert [caveat["at"] for caveat in summary["caveats"]] == [place]
+    # The headline too: what was not read is that file, not the builder's.
+    (finding,) = summary["findings"]
+    assert (finding["first_unresolved"]["at"], finding["read_same"]["at"]) == (place, place)
+    assert f"records [partial]: -delete_record (not read beyond {place}; 1 caveat below)" in _text(repo, base, head)
+
+
+@pytest.mark.parametrize("framework", ["sdk", "adk"])
+def test_a_caveat_follows_the_builder_s_file_where_it_moved(repo, framework):
+    """The base's only other call, in a notebook the change deletes, while the builder's file is renamed exactly:
+    the reason recorded at its old path is still about the row, which states its removal with it."""
+
+    notebook = _notebook("from svc.builders import build", "build([])")
+    base = commit(repo, _base(framework, **{"demo.ipynb": notebook}))
+    moved = {
+        "svc/builders.py": None,
+        "svc/agent_builders.py": BUILDERS[framework],
+        "svc/default_agent.py": AFTER.replace("svc.builders", "svc.agent_builders"),
+        "demo.ipynb": None,
+    }
+    head = commit(repo, moved)
+    result = run(repo, base, head)
+    assert [(move["base_source"], move["head_source"]) for move in result["source_correspondence"]] == [
+        ("builders.py", "agent_builders.py")
+    ]
+    row = _removed(result)
+    assert (result["comparison_status"], row["change"], row["agent_source"]) == ("partial", "removed", "agent_builders.py")
+    assert [(caveat["side"], caveat["at"]) for caveat in row["caveats"]] == [("base", "demo.ipynb:1")]
+
+
 #: #1148 review round 6: a package above the builder that may hand it on
 #: without binding it: ``svc/__init__.py``, ``main.py``, ``main.py``'s place.
 _STUB = "import lazy_loader as lazy\n\n__getattr__, __dir__, __all__ = lazy.attach_stub(__name__, __file__)\n"
@@ -1293,6 +1535,239 @@ def test_a_package_further_above_the_builder_may_hand_it_on(files, places):
     index = _searchable({"app/svc/__init__.py": "", "app/svc/builders.py": SDK_BUILDERS, **files})
     found, incomplete = index.outside_callers([("app/svc/builders.py", "build")], "app/svc")
     assert [item.place for item in found] == places and incomplete is None
+
+
+#: #1148's second review: links outside the scope, ``path -> target``, and the one that leads to a builder.
+LINKS = {
+    "to_its_package": ({"services/a/svc": "../../svc"}, "services/a/svc is a link to svc"),
+    "to_its_module": ({"app/agent_lib.py": "../svc/builders.py"}, "app/agent_lib.py is a link to svc/builders.py"),
+    "to_a_module_that_re_exports_it": ({"app/x.py": "../lib/api.py"}, "app/x.py is a link to lib/api.py"),
+    "to_a_directory_above_it": ({"app/all": ".."}, "app/all is a link to the root"),
+    "to_another_link": ({"app/one": "two", "app/two": "../svc"}, "app/one is a link to svc"),
+    "through_another_link": ({"shared": ".", "app/svc": "../shared/svc"}, "app/svc is a link to svc"),
+    "back_out_of_a_link": ({"jump": "deep/er", "app/s": "../jump/../../svc"}, "app/s is a link to svc"),
+    # Read without following it, the second would lead to ``svc``.
+    "back_out_of_a_link_elsewhere": ({"jump": "other/far", "app/s": "../jump/../svc"}, None),
+    "to_a_document": ({"CLAUDE.md": "AGENTS.md"}, None),
+    "to_other_code": ({"app/lib": "../other"}, None),
+    "to_another_module_of_its_package": ({"app/x.py": "../svc/other.py"}, None),
+    "out_of_the_repository": ({"ext": "../elsewhere/svc", "abs": "/opt/svc"}, None),
+    "in_a_circle": ({"a": "b", "b": "a", "c": "c/d"}, None),
+}
+
+
+@pytest.mark.parametrize("case", sorted(LINKS))
+def test_a_link_that_leads_to_a_builder_leaves_the_search_open(case):
+    links, named = LINKS[case]
+    index = _searchable({"lib/api.py": "from svc.builders import build\n"})
+    index.links = [(path, path, len(target)) for path, target in links.items()]
+    index.read_texts = lambda pending: {path: links[path] for path, _, _ in pending}
+    expected = None if named is None else f"{named}, which is not followed"
+    assert index.outside_callers([("svc/builders.py", "build")], "svc") == ([], expected)
+
+
+@pytest.mark.parametrize("size", [3, 5000])
+def test_a_link_that_is_not_read_leaves_the_search_open(size):
+    index = _searchable({})
+    index.links = [("app/svc", "app/svc", size)]
+    index.read_texts = lambda pending: {} if size == 3 else {path: "../svc" for path, _, _ in pending}
+    assert index.outside_callers([("svc/builders.py", "build")], "svc") == ([], "where the link app/svc leads is not known")
+
+
+def test_more_links_than_are_read_leave_the_search_open(monkeypatch):
+    monkeypatch.setattr(application_evidence, "MAX_LINKS", 2)
+    index = _searchable({})
+    links = {"a": "b.md", "c": "d.md", "e": "f.md"}
+    index.links = [(path, path, len(target)) for path, target in links.items()]
+    index.read_texts = lambda pending: {path: links[path] for path, _, _ in pending}
+    assert index.outside_callers([("svc/builders.py", "build")], "svc") == ([], "the repository holds more than 2 links")
+    del links["e"]
+    index.links.pop()
+    index._callers.clear()
+    assert index.outside_callers([("svc/builders.py", "build")], "svc") == ([], None)
+
+
+@pytest.mark.parametrize(
+    ("steps", "said"),
+    [(12, None), (11, "where the link jump leads is not known"), (8, "where the link app/s leads is not known")],
+)
+def test_links_are_followed_only_so_far(monkeypatch, steps, said):
+    """Every link together walks at most ``MAX_LINK_STEPS`` parts; one not followed within them leaves the search open."""
+
+    monkeypatch.setattr(application_evidence, "MAX_LINK_STEPS", steps)
+    index = _searchable({})
+    # ``app/s`` walks app, s, .., jump, deep, er, .., .., other: nine parts;
+    # then ``jump`` walks jump, deep, er: three.
+    links = {"app/s": "../jump/../../other", "jump": "deep/er"}
+    index.links = [(path, path, len(target)) for path, target in links.items()]
+    index.read_texts = lambda pending: {path: links[path] for path, _, _ in pending}
+    assert index.outside_callers([("svc/builders.py", "build")], "svc") == ([], said)
+
+
+#: Links that cost the most to follow: ``shape -> (links, why the search stays open)``.
+COSTLY_LINKS = {
+    # Each through the next: the last 40 lead to the package within the
+    # system's bound, the rest through more links than it follows.
+    "a_chain": (
+        {**{f"l{n}": f"l{n + 1}" for n in range(3_000)}, "l3000": "svc"},
+        "l2961 is a link to svc, which is not followed",
+    ),
+    # Deep targets, each walked in full (2,002 parts), within the bound...
+    "deep_targets": ({f"l{n:03}": "a/" * 2_000 + "svc" for n in range(99)}, None),
+    # ...and so many that the hundredth is past it: where it leads is not known.
+    "many_deep_targets": (
+        {f"l{n:03}": "a/" * 2_000 + "svc" for n in range(500)},
+        "where the link l099 leads is not known",
+    ),
+}
+
+
+@pytest.mark.parametrize("shape", sorted(COSTLY_LINKS))
+def test_many_links_cost_what_they_read(shape):
+    links, said = COSTLY_LINKS[shape]
+    index = _searchable({})
+    index.links = [(path, path, len(target)) for path, target in links.items()]
+    index.read_texts = lambda pending: {path: links[path] for path, _, _ in pending}
+    started = time.process_time()
+    assert index.outside_callers([("svc/builders.py", "build")], "svc") == ([], said)
+    assert time.process_time() - started < 5
+
+
+def test_a_link_leads_only_where_the_system_would_follow_it():
+    led_to = application_evidence._led_to
+    assert led_to("app/l", {"app/l": "a/" * 100 + "svc"}, [10**6]) == "app/" + "a/" * 100 + "svc"
+    # Longer than any path the system resolves, out of the repository, or a loop.
+    assert led_to("l", {"l": "a/" * 2_100 + "svc"}, [10**6]) is None
+    assert led_to("l", {"l": "../svc"}, [10**6]) is None
+    assert led_to("l", {"l": "/svc"}, [10**6]) is None
+    assert led_to("l", {"l": "l/x"}, [10**6]) is None
+    # Through 40 links, as the system follows them, and not 41.
+    chain = {f"l{n}": f"l{n + 1}" for n in range(40)}
+    assert led_to("l0", {**chain, "l40": "svc"}, [10**6]) is None
+    assert led_to("l1", {**chain, "l40": "svc"}, [10**6]) == "svc"
+    # Past its budget, not known; the budget is shared by every link.
+    budget = [4]  # a, b (a link), .., c
+    assert led_to("a/b", {"a/b": "../c"}, budget) == "c" and budget == [0]
+    assert led_to("a/b", {"a/b": "../c"}, budget) is application_evidence._UNFOLLOWED
+
+
+@pytest.mark.parametrize("framework", ["sdk", "adk"])
+@pytest.mark.parametrize("linked", [True, False])
+def test_a_builder_called_through_a_link_is_not_compared(repo, framework, linked):
+    """The link's own blob is read: what it leads to is never opened, so one that leads nowhere on disk is no less read."""
+
+    code = "from .svc.builders import build, delete_record\n\nagent = build([delete_record])\n"
+    (repo / "services/a").mkdir(parents=True)
+    (repo / "services/a/svc").symlink_to("../../svc" if linked else "../../docs")
+    (repo / "CLAUDE.md").symlink_to("AGENTS.md")
+    (repo / "tests").mkdir()
+    (repo / "tests/svc").symlink_to("../svc")
+    base = commit(repo, _base(framework, **{"AGENTS.md": "x\n", "services/a/__init__.py": "", "services/a/main.py": code}))
+    head = commit(repo, {"svc/default_agent.py": AFTER})
+    result = run(repo, base, head, "--scope", "svc")
+    row = _removed(result)
+    assert (result["comparison_status"], row["change"]) == ("partial" if linked else "compared", "removed")
+    assert any("services/a/svc is a link to svc, which is not followed" in caveat["reason"] for caveat in row["caveats"]) is linked
+    # Placed at the builder: nothing was found to place it at.
+    assert _caveat_places(row) == ({f"svc/builders.py:{13 if framework == 'sdk' else 11}"} if linked else set())
+
+
+def test_a_relative_import_names_one_package():
+    """``from . import build`` in ``svc`` is no other ``svc``'s ``build``, which an absolute import may be."""
+
+    files = {
+        "app/svc/__init__.py": _STUB, "app/svc/builders.py": SDK_BUILDERS,
+        "svc/__init__.py": _STUB, "svc/run.py": "from . import build\n\nbuild([])\n",
+    }
+    for source, places in ((files["svc/run.py"], []), ("from svc import build\n", ["svc/run.py:1"])):
+        index = _searchable({**files, "svc/run.py": source})
+        found, incomplete = index.outside_callers([("app/svc/builders.py", "build")], "app")
+        assert [item.place for item in found] == places and incomplete is None
+
+
+#: What each of several builders is called by, and by what may call any of them.
+MANY = {
+    **{f"app/b{n}.py": f"def build_{n}(tools):\n    return tools\n" for n in range(8)},
+    **{f"lib/m{n}.py": "import sys\n\nprint(sys.argv)\n" for n in range(60)},
+    "app/__init__.py": "from .b0 import build_0\n",
+    "lib/api.py": "from app.b1 import build_1 as make\nfrom app import b2, b3\n",
+    "run/one.py": "from app.b0 import build_0\n\nbuild_0([])\n",
+    "run/two.py": "from lib.api import make, b2\n\nmake([])\nb2.build_2([])\n",
+    "run/each.py": "try:\n    from app import b3 as b\nexcept ImportError:\n    from app import b4 as b\n\nb.build_3([])\nb.build_4([])\n",
+    "run/any.py": "import importlib, sys\n\nx = importlib.import_module(sys.argv[1])\nx(x)\n",
+    "run/text.py": "x = 'app.b5:build_5'\ny = 'app.b6:other'\n",
+}
+
+
+def _asked(among: bool) -> tuple[list, int]:
+    """What each builder's search finds, and how many times a file is parsed for them."""
+
+    index = _searchable(MANY)
+    sets = [[(f"app/b{n}.py", f"build_{n}")] for n in range(8)] + [[("app/b5.py", "build_5"), ("app/b6.py", "build_6")]]
+    every = [builder for builders in sets for builder in builders] if among else []
+    parsed: list[str] = []
+    parse = application_evidence.parse_python
+    with pytest.MonkeyPatch.context() as patched:
+        patched.setattr(application_evidence, "parse_python", lambda *args, **rest: parsed.append("") or parse(*args, **rest))
+        found = [index.outside_callers(builders, "app", among=every) for builders in sets]
+    return found, len(parsed)
+
+
+def test_many_builders_are_searched_for_together_and_found_apart():
+    alone, together = _asked(among=False), _asked(among=True)
+    assert [[(item.place, item.text) for item in found] for found, _ in together[0]] == [
+        [(item.place, item.text) for item in found] for found, _ in alone[0]
+    ]
+    places = [sorted(item.place for item in found) for found, _ in together[0]]
+    assert places == [
+        ["run/any.py:3", "run/one.py:3"],
+        ["run/any.py:3", "run/two.py:3"],
+        ["run/any.py:3", "run/two.py:4"],
+        # A name two imports bind is either module.
+        ["run/any.py:3", "run/each.py:6"],
+        ["run/any.py:3", "run/each.py:7"],
+        ["run/any.py:3", "run/text.py:1"],
+        ["run/any.py:3"],
+        ["run/any.py:3"],
+        ["run/any.py:3", "run/text.py:1"],
+    ]
+    # Nine searches of every file, against one and the few files it named.
+    assert alone[1] > 9 * 60 and together[1] < 2 * alone[1] / 9
+
+
+def test_many_builders_searched_for_together_in_vain_are_searched_for_apart(monkeypatch):
+    """Together their re-exports pass through more rounds than are followed: each alone is still searched."""
+
+    monkeypatch.setattr(application_evidence, "MAX_CARRIER_ROUNDS", 2)
+    files = {"svc/b.py": "def build_2(tools):\n    return tools\n", "run.py": "from svc.b import build_2\n\nbuild_2([])\n"}
+    # Read in order, each from the next: a round for each.
+    files |= {f"lib/z{n}.py": f"from lib.z{n + 1} import make\n" for n in range(4)}
+    files["lib/z4.py"] = "from svc.builders import build as make\n"
+    index = _searchable(files)
+    builders = [("svc/builders.py", "build"), ("svc/b.py", "build_2")]
+    found, incomplete = index.outside_callers([builders[1]], "svc", among=builders)
+    assert [item.place for item in found] == ["run.py:3"] and incomplete is None
+    assert index.outside_callers([builders[0]], "svc", among=builders) == (
+        [], "re-exports of the builder pass through more than 2 rounds"
+    )
+
+
+def test_the_agents_of_a_comparison_are_searched_for_together(repo, monkeypatch):
+    asked = []
+    searched = application_evidence.EvidenceIndex.outside_callers
+
+    def outside_callers(self, builders, scope, *, among=()):
+        asked.append((sorted(builders), sorted(set(among))))
+        return searched(self, builders, scope, among=among)
+
+    monkeypatch.setattr(application_evidence.EvidenceIndex, "outside_callers", outside_callers)
+    other = SDK_BUILDERS.replace("def build(", "def make(").replace('"records"', '"others"')
+    use = "from svc.others import make, read_record\n\nothers = make([read_record])\n"
+    base = commit(repo, _base("sdk", **{"svc/others.py": other, "svc/use.py": use, "main.py": MAIN}))
+    head = commit(repo, {"svc/default_agent.py": AFTER})
+    assert _caveat_places(_removed(run(repo, base, head))) == {"main.py:3"}
+    every = [("svc/builders.py", "build"), ("svc/others.py", "make")]
+    assert sorted(asked) == sorted(([builder], every) for builder in every for _side in "ab")
 
 
 def test_the_search_keeps_no_syntax_tree(monkeypatch):
@@ -1467,6 +1942,7 @@ def test_the_answer_states_what_the_outside_search_cannot_see(repo):
         "'.'.join",
         "a shell script",
         "a Dockerfile",
+        "a config file that names a module and no builder",
         "imported under another prefix, then re-exported, star-imported or handed to other code",
     ):
         assert unseen in elsewhere

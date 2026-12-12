@@ -1970,8 +1970,13 @@ class _PythonAdkExtractor:
         catalog holds one observation per tool definition, so a per-tool
         agent name could only ever name one of N binding agents. Handoffs
         stay with the ``sub_agents`` artifact records that already own them.
+
+        An agent that binds nothing has none, so ``scan`` sees no agent here it
+        did not. ``diff --application`` is told of one whose caller supplied
+        that empty list all the same: another call of its builder may not (#1148).
         """
 
+        compared = object_bindings_rule() is not None
         return [
             AgentBindingObservation(
                 agent=binding.agent,
@@ -2004,6 +2009,7 @@ class _PythonAdkExtractor:
             )
             for binding in self.agent_bindings.values()
             if binding.tool_names or binding.issues or binding.handoff_sites or binding.objects
+            or (compared and binding.supplying_builders)
         ]
 
     def _agent_calls(self) -> list[tuple[str | None, ast.Call]]:
