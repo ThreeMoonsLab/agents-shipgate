@@ -427,6 +427,13 @@ MAX_BYTES = 128 * 1024 * 1024
 MAX_FILE_BYTES = 2_000_000
 #: The most places one doubt names before it counts the rest.
 MAX_PLACES = 3
+#: The longest link read; the most links one may lead through, as the system
+#: follows them; the most links read; and the parts all of them together may
+#: walk (#1148's caller search, shared).
+MAX_LINK_BYTES = 4096
+MAX_LINKS_FOLLOWED = 40
+MAX_LINKS = 20_000
+MAX_LINK_STEPS = 200_000
 
 
 @dataclass(frozen=True)
@@ -499,6 +506,45 @@ class EvidenceIndex:
     sizes: dict[str, int] = field(default_factory=dict, repr=False)
     #: ``(importer, module) -> uses`` ``application_uses`` found, kept once read.
     uses: dict[tuple[str, str], Any] = field(default_factory=dict, repr=False)
+    #: ``module path -> name -> modules`` every import in it binds the name to
+    #: (``import a.b`` binds ``a``), and ``(bound, module, name)`` of each
+    #: ``from module import name`` of repository code: what the uses search
+    #: follows a module object through (``application_uses``).
+    import_binds: dict[str, dict[str, set[str]]] = field(default_factory=dict, repr=False)
+    name_imports: dict[str, list[tuple[str, str, str]]] = field(default_factory=dict, repr=False)
+    #: What ``application_uses`` worked out once per search, by key.
+    memo: dict[Any, Any] = field(default_factory=dict, repr=False)
+    #: ``(path, object, size)`` of every tracked link, test code aside, and a
+    #: reader of their blobs (#1250 review; the design of #1148's caller search).
+    links: list[tuple[str, str, int]] = field(default_factory=list, repr=False)
+    read_links: Callable[[list[tuple[str, str, int]]], dict[str, str]] | None = field(default=None, repr=False)
+    _linked: dict[str, str | None] | None = field(default=None, repr=False)
+
+    def linked(self) -> dict[str, str | None]:
+        """``link -> the repository path it leads to`` (``""`` for the root), for each tracked link that
+        leads into the repository; None for a link that was not read, or not followed within ``MAX_LINK_STEPS``.
+
+        From the links' own blobs: nothing on disk is opened, followed or
+        asked. Ends, in memory and time bounded by the links' bytes and
+        ``MAX_LINK_STEPS`` (:func:`_led_to`); a caller asks only when there are
+        at most ``MAX_LINKS``.
+        """
+
+        if self._linked is None:
+            readable = [item for item in self.links if item[2] <= MAX_LINK_BYTES]
+            texts = self.read_links(readable) if readable and self.read_links is not None else {}
+            budget = [MAX_LINK_STEPS]
+            self._linked = {}
+            for path, _, _ in sorted(self.links):
+                # Unread, or not followed within the bound: None, which leaves
+                # the search open. Out of the repository, or in a loop the
+                # system would refuse too: no path of it, so not kept.
+                led = _led_to(path, texts, budget) if path in texts else _UNFOLLOWED
+                if led is _UNFOLLOWED:
+                    self._linked[path] = None
+                elif isinstance(led, str):
+                    self._linked[path] = led
+        return self._linked
 
     def rebinding(self, family: str, roots: set[str], *, path_changed: bool = False) -> list[Interference]:
         """Evidence that what a framework name resolves to is not the framework's.
@@ -617,6 +663,51 @@ def build_index(
     return index
 
 
+#: What :func:`_led_to` answers for a link it did not follow within its bound.
+_UNFOLLOWED = object()
+
+
+def _led_to(path: str, links: dict[str, str], budget: list[int]) -> str | object | None:
+    """The repository path the link at ``path`` leads to, once each link on the way is followed.
+
+    ``links`` holds each link's own text, by its path. None when it leaves the
+    repository, or passes through more than ``MAX_LINKS_FOLLOWED`` links,
+    where the system refuses it too (a loop). ``_UNFOLLOWED`` once ``budget``,
+    the parts every link together may walk, is spent: what it leads to is then
+    not known.
+    """
+
+    #: The path so far, each prefix of it spelled once.
+    at: list[str] = []
+    pending = path.split("/")[::-1]
+    followed = 0
+    # Ends: each step pops a part, and parts are added only by following a
+    # link, at most ``MAX_LINKS_FOLLOWED + 1`` times, each by at most
+    # ``MAX_LINK_BYTES`` of them; the budget bounds all links together.
+    while pending:
+        budget[0] -= 1
+        if budget[0] < 0:
+            return _UNFOLLOWED
+        part = pending.pop()
+        if part == "..":
+            if not at:
+                return None
+            at.pop()
+        elif part not in {"", "."}:
+            spelled = f"{at[-1]}/{part}" if at else part
+            if len(spelled) > MAX_LINK_BYTES:
+                return None  # Longer than any path the system resolves.
+            target = links.get(spelled)
+            if target is None:
+                at.append(spelled)
+                continue
+            followed += 1
+            if target.startswith("/") or followed > MAX_LINKS_FOLLOWED:
+                return None
+            pending.extend(target.split("/")[::-1])
+    return at[-1] if at else ""
+
+
 def _parsed(path: str, texts: dict[str, str]) -> ast.Module | None:
     try:
         return parse_python(texts[path], filename=path)
@@ -679,11 +770,10 @@ def _link_modules(index: EvidenceIndex, scans: dict[str, _ModuleScan], modules: 
         for other in {other for module in scan.import_names for other in modules(module)} - {path}:
             index.imported_paths.add(other)
             index.imported_by.setdefault(other, set()).add(path)
-    defining: dict[str, list[_ModuleScan]] = {}
-    for path, scan in scans.items():
-        defining.setdefault(_module_tail(path), []).append(scan)
     stand_ins = _stand_ins(scans)
+    defining = _defining(scans)
     index.items = [item for item in index.items if not _plain_class(item.built_from, defining, stand_ins)]
+    _record_bindings(index, scans)
     for scan in scans.values():
         for module, name in scan.module_writes:
             for written in ["*"] if module is None else modules(module):
@@ -699,6 +789,25 @@ def _link_modules(index: EvidenceIndex, scans: dict[str, _ModuleScan], modules: 
     index.path_writes.sort()
 
 
+def _defining(scans: dict[str, _ModuleScan]) -> dict[str, list[_ModuleScan]]:
+    """The scans of the modules a class may be imported from, by module tail, and by ``/path`` for the module itself."""
+
+    defining: dict[str, list[_ModuleScan]] = {}
+    for path, scan in scans.items():
+        defining.setdefault(_module_tail(path), []).append(scan)
+        defining[f"/{path}"] = [scan]  # A class of this very module.
+    return defining
+
+
+def _record_bindings(index: EvidenceIndex, scans: dict[str, _ModuleScan]) -> None:
+    """What each module binds to a module, for the uses search (``application_uses``)."""
+
+    for path, scan in scans.items():
+        bound = {name: {target for target in targets if target} for name, targets in scan.import_targets.items()}
+        index.import_binds[path] = {name: targets for name, targets in bound.items() if targets}
+        index.name_imports[path] = list(scan.local_imports)
+
+
 def _plain_class(
     built_from: tuple[str, str] | None, defining: dict[str, list[_ModuleScan]], stand_ins: frozenset[str]
 ) -> bool:
@@ -706,7 +815,8 @@ def _plain_class(
 
     Not one that may stand in for another object (``stand_ins``): its call
     may give back the agent itself, or its instance answer with the agent's
-    attributes (#1250 review).
+    attributes (#1250 review). ``("/path", class)`` is a class of that very
+    module.
     """
 
     tail, name = built_from or ("", "")
@@ -1337,13 +1447,19 @@ class _ModuleScan:
 
         copied = {item.line for item in self.items if item.copy}
         found: dict[Interference, None] = {}
-        for change in list_changes(self.tree, text):
+        # A class of this module from a base defined elsewhere is decided once
+        # every module is read (``_plain_class``): its base may stand in for
+        # another object (#1250 review).
+        for change in list_changes(self.tree, text, defer_bases=True):
             if change.kind == REPLACED or (change.kind == COPIED and change.line in copied):
                 continue
             tie = {} if change.receiver is None else self._tie(change.receiver)
+            built_from = change.built_from
+            if built_from is not None and not built_from[0]:
+                built_from = (f"/{self.path}", built_from[1])  # This very module.
             item = Interference(
                 "capability", self.path, change.line, _said(change), copy=change.kind == COPIED,
-                capabilities=change.capabilities, built_from=change.built_from, **tie,  # type: ignore[arg-type]
+                capabilities=change.capabilities, built_from=built_from, **tie,  # type: ignore[arg-type]
             )
             found[item] = None
         self.items.extend(found)

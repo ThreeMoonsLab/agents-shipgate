@@ -99,14 +99,24 @@ class ListChange:
 
 
 def list_changes(
-    tree: ast.Module, text: str, builders: frozenset[str] | None = None, stand_ins: frozenset[str] = frozenset()
+    tree: ast.Module,
+    text: str,
+    builders: frozenset[str] | None = None,
+    stand_ins: frozenset[str] = frozenset(),
+    *,
+    defer_bases: bool = False,
 ) -> list[ListChange]:
     """Every place a module may change an object's capability lists, in source order.
 
     ``builders``: what the program builds its agents through
     (``agent_builders``); the module's own, unless given. ``stand_ins``: the
     program's classes that stand in for another object (``stand_in_classes``),
-    by name; the module's own are found here.
+    by name; the module's own are found here. ``defer_bases``: for a reader
+    that sees the program only after the module (the evidence search), an
+    instance of a class the module defines from a base it does not define is
+    not taken for another object here; its change is kept, ``built_from``
+    ``("", class)``, for that reader to decide once it knows every base (#1250
+    review).
     """
 
     if builders is None:
@@ -115,7 +125,7 @@ def list_changes(
     nodes = [node for node in ast.walk(tree) if _may_change(node, builds=builds)]
     if not nodes:
         return []
-    module = _Module(tree, builders, stand_ins)
+    module = _Module(tree, builders, stand_ins, defer_bases=defer_bases)
     for node in nodes:
         if isinstance(node, ast.Attribute):
             module.attribute(node)
@@ -199,11 +209,14 @@ _Place = tuple[str | None, int | None]
 
 
 class _Module:
-    def __init__(self, tree: ast.Module, builders: frozenset[str], stand_ins: frozenset[str] = frozenset()) -> None:
+    def __init__(
+        self, tree: ast.Module, builders: frozenset[str], stand_ins: frozenset[str] = frozenset(), *, defer_bases: bool = False
+    ) -> None:
         self.tree = tree
         self.builders = builders
         #: Classes of other modules that stand in, by name: one derived from them does too.
         self.other_stand_ins = stand_ins
+        self.defer_bases = defer_bases
         self.scopes = ScopeIndex(tree)
         self.parents = self.scopes.parents
         self.bindings = _module_bindings(tree)[0]
@@ -233,6 +246,28 @@ class _Module:
 
         classes = [node for node in ast.walk(self.tree) if isinstance(node, ast.ClassDef)]
         return stand_in_classes(classes, self.other_stand_ins)
+
+    @cached_property
+    def foreign_based(self) -> frozenset[str]:
+        """The module's classes that derive, here or through another of its classes, from a base it does not define."""
+
+        classes = [node for node in ast.walk(self.tree) if isinstance(node, ast.ClassDef)]
+        defined = {node.name for node in classes}
+        direct, derived = set(), defaultdict(set)
+        for node in classes:
+            for base in node.bases:
+                name = last_name(base.value if isinstance(base, ast.Subscript) else base)
+                if name in defined:
+                    derived[name].add(node.name)
+                elif name != "object":
+                    direct.add(node.name)
+        return _reached(direct, derived)
+
+    def _deferred(self, call: ast.Call | None) -> tuple[str, str] | None:
+        """``("", class)`` for a call of a class of this module that ``foreign_based`` holds, when deferring."""
+
+        name = dotted_name(call.func) if call is not None else None
+        return ("", name) if self.defer_bases and name in self.foreign_based else None
 
     @cached_property
     def rebound(self) -> frozenset[str]:
@@ -492,8 +527,10 @@ class _Module:
                 change,
                 names=self._agent_names(value, receiver),
                 own_list=self._builds_agent(value) and _own_list(value, capabilities),
-                built_from=self._import_of(value),
+                built_from=self._import_of(value) or self._deferred(value),
             )
+        elif isinstance(receiver, ast.Call) and self._deferred(receiver) is not None:
+            change = replace(change, built_from=self._deferred(receiver))
         self.found.append(change)
 
     def _value(self, name: ast.Name) -> ast.Call | None:
@@ -513,7 +550,7 @@ class _Module:
             return value is not None and self._another_object(value)
         if not isinstance(receiver, ast.Call):
             return False
-        if dotted_name(receiver.func) in self.stand_ins:
+        if dotted_name(receiver.func) in self.stand_ins or self._deferred(receiver) is not None:
             return False
         return dotted_name(receiver.func) == "super" or self.values.is_agent(receiver, receiver) is False
 

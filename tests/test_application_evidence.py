@@ -47,6 +47,7 @@ from agents_shipgate.cli import application_evidence
 from agents_shipgate.cli.application_caveats import CALLER, reason_class
 from agents_shipgate.cli.application_evidence import (
     MAX_FILE_BYTES,
+    EvidenceIndex,
     build_index,
     consumer_line,
     escape_line,
@@ -929,7 +930,8 @@ def test_a_list_changed_after_construction_withholds_a_row_the_search_left_no_re
 
 @pytest.mark.parametrize("where", ["agent-module", "outside-the-scope"])
 def test_a_real_removal_is_stated_whatever_reads_the_list(repo, where):
-    # A module that imports the agent by name must hand it to the framework alone; one that reads it as the module's own need not.
+    # The agent's own module may read it. Anywhere else the agent may only be handed to the framework's own
+    # consumers, through its module object too (#1250 round 6): a read is a caveat there, never a withheld row.
     agent = "support_agent" if where == "agent-module" else "svc.app.support_agent"
     reads = f"print(len({agent}.tools))\nNAMES = [tool.name for tool in {agent}.tools]"
     base = commit(repo, _edited(where, reads))
@@ -938,8 +940,11 @@ def test_a_real_removal_is_stated_whatever_reads_the_list(repo, where):
     result = run(repo, base, head)
 
     [row] = result["rows"]
-    assert (row["change"], row["uncertainty"], row["caveats"]) == ("removed", {}, [])
-    assert result["comparison_status"] == "compared"
+    assert (row["change"], row["uncertainty"]) == ("removed", {})
+    outside = where == "outside-the-scope"
+    assert bool(row["caveats"]) is outside
+    assert all("main.py" in caveat["reason"] and "does not follow" in caveat["reason"] for caveat in row["caveats"])
+    assert result["comparison_status"] == ("partial" if outside else "compared")
 
 
 @pytest.mark.parametrize(
@@ -1073,6 +1078,93 @@ def test_a_tied_write_is_set_aside_only_for_another_agent_the_comparison_read():
     # `billing_agent = …`) sets nothing aside; a write to this agent is still its.
     assert _reaches(write("billing_agent", "svc.billing", False), *mine, [(other[1], other[0])]) is None
     assert _reaches(write("default_agent", "svc.app", False), *mine, [(other[1], other[0])]) is True
+
+
+def test_a_helper_is_looked_into_once_and_a_cycle_is_not_taken_for_its_answer():
+    # #1250 round 6: each helper parameter is looked into once per search; a result that leaned on a cycle
+    # (`b` while `a` was still being looked into) is not kept, so `b(agent)` is asked again, and caught.
+    from agents_shipgate.cli.application_uses import unfollowed_uses
+
+    code = "import ext\n\n\ndef a(agent):\n    b(agent)\n    ext.run(agent)\n\n\ndef b(agent):\n    a(agent)\n\n\na(agent)\nb(agent)\n"
+    index = _index({"app.py": "from agents import Agent\nagent = Agent(name='a')\n" + code})
+    assert [item.line for item in unfollowed_uses(index, "app.py", {"agent"}, 2)] == [15, 16]
+    assert ("parameter", ("app.py", "a:6", "agent")) in index.memo
+
+
+@pytest.mark.parametrize(
+    ("base", "said"),
+    [
+        ("class Base:\n    pass\n", None),
+        # #1250 round 6: a base in another module that stands in for another object.
+        ("class Base:\n    def __getattr__(self, name):\n        return getattr(self.held, name)\n", "changes proxy.tools"),
+        ("class Root:\n    def __new__(cls, *args):\n        return args[0]\n\n\nclass Base(Root):\n    pass\n", "changes proxy.tools"),
+    ],
+)
+def test_a_class_of_the_module_is_another_object_only_if_no_base_elsewhere_stands_in(base, said):
+    index = _index({
+        "base.py": base,
+        "main.py": "from base import Base\n\n\nclass Proxy(Base):\n    pass\n\n\nproxy = Proxy()\nproxy.tools = []\n",
+    })
+    assert [item.text for item in index.items if item.kind == "capability"] == ([said] if said else [])
+
+
+@pytest.mark.parametrize(
+    ("links", "led"),
+    [
+        ({"a": "pkg"}, {"a": "pkg"}),
+        ({"a": "b", "b": "pkg/app.py"}, {"a": "pkg/app.py", "b": "pkg/app.py"}),
+        ({"d/a": "../pkg"}, {"d/a": "pkg"}),
+        ({"a": "."}, {"a": ""}),
+        # Out of the repository, or a loop the system refuses too: no path.
+        ({"a": "../outside"}, {}),
+        ({"a": "/etc"}, {}),
+        ({"a": "b", "b": "a"}, {}),
+    ],
+)
+def test_a_link_leads_where_the_system_would_follow_it(links, led):
+    # #1250 round 6, with #1148's design: from the links' own blobs, at most 40 deep.
+    index = EvidenceIndex(links=[(path, path, len(target)) for path, target in links.items()],
+                          read_links=lambda pending: {path: links[path] for path, _, _ in pending})
+    assert index.linked() == led
+
+
+def test_a_link_not_read_or_followed_too_far_is_not_known(monkeypatch):
+    index = EvidenceIndex(links=[("big", "big", application_evidence.MAX_LINK_BYTES + 1)], read_links=lambda pending: {})
+    assert index.linked() == {"big": None}
+    monkeypatch.setattr(application_evidence, "MAX_LINK_STEPS", 3)
+    deep = EvidenceIndex(links=[("a", "a", 9)], read_links=lambda pending: {"a": "x/y/z/w/v"})
+    assert deep.linked() == {"a": None}
+
+
+def test_a_link_the_search_cannot_follow_may_lead_to_the_agent():
+    from agents_shipgate.cli.application_uses import _through_links
+
+    index = EvidenceIndex(
+        links=[("big", "big", application_evidence.MAX_LINK_BYTES + 1), ("docs", "docs", 3)],
+        read_links=lambda pending: {path: "doc" for path, _, _ in pending},
+    )
+    found = _through_links(index, "pkg/app.py", 3)
+    assert [(item.path, item.text) for item in found] == [("big", "is a link the search could not follow, which may lead to it")]
+
+
+@pytest.mark.parametrize("target", ["pkg", "pkg/app.py", ".", None])
+def test_a_link_to_the_agents_module_or_above_it_leaves_its_uses_open(repo, target):
+    # #1250 round 6: `pkg_link -> pkg` imports the agent as `pkg_link.app`, which no import was matched to.
+    files = {"pkg/__init__.py": "", "AGENTS.md": "x\n", "main.py": "from pkg_link.app import support_agent\nimport vendor_lib\n\nvendor_lib.keep(support_agent)\n"}
+    base = commit(repo, {**files, "pkg/app.py": _readme(BASE_TOOLS)})
+    if target is not None:
+        (repo / "pkg_link").symlink_to(target)
+    (repo / "CLAUDE.md").symlink_to("AGENTS.md")  # A link elsewhere is nothing.
+    head = commit(repo, {**files, "pkg/app.py": _readme()})
+
+    result = run(repo, base, head, "--scope", "pkg")
+
+    [row] = result["rows"]
+    assert (row["tool"], row["change"]) == ("issue_refund", "added")
+    linked = [caveat for caveat in row["caveats"] if "pkg_link" in caveat["reason"]]
+    assert bool(linked) is (target is not None)
+    assert not any("CLAUDE.md" in caveat["reason"] for caveat in row["caveats"])
+    assert result["comparison_status"] == ("partial" if target is not None else "compared")
 
 
 _OTHER_DEFAULT = 'from agents import Agent\n\ndefault = Agent(name="other", instructions="x", tools=[])\n'

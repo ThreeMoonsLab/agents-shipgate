@@ -352,7 +352,8 @@ stated, so a tool the other side adds or removes stays withheld:
   another's attributes: it defines `__new__`, `__getattr__` or
   `__getattribute__`, has a metaclass or a decorator other than `dataclass`,
   `total_ordering`, `final`, `unique` or `runtime_checkable`, or derives, by
-  name, from a class that does. Any other change, whatever module it is in
+  name, from a class that does, in whatever module of the repository that
+  class is. Any other change, whatever module it is in
   (`prune(agent.tools)` in a helper a module outside the scope hands the agent
   to), is a caveat that names the line, on the rows read from a list of that
   kind; so is a copy with other capabilities (`x.clone(tools=…)`,
@@ -361,8 +362,10 @@ stated, so a tool the other side adds or removes stays withheld:
   does one through a module-scope alias of it (`default_agent = support_agent`,
   annotated, inside a module-level `if`, in a tuple, or a function's `global`
   name). A Google ADK agent, whose reader gives no line, is placed by the one
-  call in its file given its `name=`, and known by the names that call is
-  assigned to. A relative import names its file; any other names every file it
+  call of an agent class (`Agent`, `LlmAgent`, `…Agent`) in its file given its
+  `name=` (or, where its `name=` is not literal, the one assigned to its
+  variable), and known by the names that call is assigned to; a tool or any
+  other call given the same `name=` is not it. A relative import names its file; any other names every file it
   may find.
 - **Uses of the agent.** A reader names only the first use of an agent it
   cannot follow, so answering that one must not answer those behind it: adding
@@ -375,19 +378,34 @@ stated, so a tool the other side adds or removes stays withheld:
   - a module that imports it by name must hand it to the consumers alone, and
     nothing may import that module, as above, so that a `Runner.run` beside
     the construction asks no less of it than a reader that refused the import;
-  - in a module that reaches the agent's module, or a package holding it (an
-    import, `importlib.import_module("app")`, `sys.modules["app"]`, an alias
-    of one of these), the module may not be used as a value (`m = app`,
-    `getattr(app, "support_agent")`, `register(app)`), and `app.support_agent`
-    is held to the same rule. A package's own `__getattr__` giving back its
-    submodule is not such a use: importing the submodule binds that name
-    anyway, and whoever reads it reaches the package and is asked as such.
+  - a module object that holds it is held to the same rule: the agent's
+    module, a package on its path, and any module that binds one of these,
+    through any chain of imports (`import pkg.app` binds `pkg`, so
+    `main.pkg.app.support_agent` after `import main` reaches it; so does
+    `app` after `from main import app`), however the module is reached (an
+    import, `importlib.import_module("app")`, `sys.modules["app"]`, an alias).
+    Its attribute that is the agent must be handed to a consumer
+    (`Runner.run(app.support_agent)`); the object itself used as a value
+    (`m = app`, `getattr(app, "support_agent")`, `register(app)`), read for a
+    namespace dunder (`app.__dict__["support_agent"]`,
+    `app.__getattribute__(…)`), or star-imported is a use that may take any of
+    its names. A package's own module-level `__getattr__` giving back its
+    submodule under `if name == "<that submodule>":` is not: importing the
+    submodule binds that name anyway, and whoever reads it reaches the package
+    and is asked as such. Under any other name, or none, it is;
+  - a tracked link (outside test code) that leads to the agent's module, to a
+    package on its path or to a directory above them (`pkg_link -> pkg`) is
+    another way to import it that no import is matched to; so is a link the
+    search could not read or follow. Links are read from their own blobs and
+    resolved as the system would, at most 40 deep, within a bound on their
+    count and the steps they take (#1148's design, shared).
 
   Any other use (a store, a `return`, `setattr(holder, "agent", agent)`, a
   package's method such as `client.register(agent)`) is a caveat that names
   the line: it may take the agent to code the repository does not hold. So is
-  an agent whose construction cannot be placed (two calls given one `name=`,
-  or none), since its uses cannot be told apart.
+  an agent whose construction cannot be placed (two agent calls given one
+  `name=`, or none), since its uses cannot be told apart; the caveat is placed
+  at the module's first agent construction.
 
 When no recorded reason is left on that side, what the binding graph derived
 from one ("A possibly reachable tool has an incomplete binding path") goes

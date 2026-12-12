@@ -368,6 +368,24 @@ OUTSIDE = {
     "the module looked up": ({"main.py": "import sys\n\nimport ext\n\next.run(sys.modules['pkg.app'].src)\n"}, CAVEAT),
     "the module handed on": ({"main.py": "import ext\nfrom pkg import app\n\next.run(app)\n"}, CAVEAT),
     "the package handed on": ({"main.py": "import ext\nimport pkg.app\n\next.run(pkg)\n"}, CAVEAT),
+    # #1250 round 6: a module object that holds it, however reached, may only be read for the agent to hand to a consumer.
+    "through another module's import": ({"main.py": "import pkg.app\n", "x.py": "import main\nimport vendor_lib\nvendor_lib.keep(main.pkg.app.src)\n"}, CAVEAT),
+    "through another module's from-import": ({"main.py": "from pkg import app\n", "x.py": "import main\nimport vendor_lib\nvendor_lib.keep(main.app.src)\n"}, CAVEAT),
+    "from another module's from-import": ({"main.py": "from pkg import app\n", "x.py": "from main import app\nimport vendor_lib\nvendor_lib.keep(app.src)\n"}, CAVEAT),
+    "the module's namespace": ({"main.py": "import pkg.app\nimport vendor_lib\nvendor_lib.keep(pkg.app.__dict__['src'])\n"}, CAVEAT),
+    "the module's __getattribute__": ({"main.py": "import pkg.app\nimport vendor_lib\nvendor_lib.keep(pkg.app.__getattribute__('src'))\n"}, CAVEAT),
+    "a computed attribute of it": ({"main.py": "import os\n\nimport pkg.app\nimport vendor_lib\nvendor_lib.keep(getattr(pkg.app.src, os.environ['F']))\n"}, CAVEAT),
+    "read through its module": ({"main.py": "import pkg.app\n\nprint(pkg.app.src.name)\n"}, CAVEAT),
+    "run through another module": ({"main.py": "import pkg.app\n", "x.py": "RUNNER\nimport main\nRUNMAIN"}, STATED_FREE),
+    "a package's every name": ({"main.py": "from pkg import *\n"}, CAVEAT),
+    # A module that binds itself holds nothing of the agent's (`tqdm = tqdm.tqdm`).
+    "a module that imports itself": ({"tqdm.py": "import tqdm\n\ntqdm = tqdm.tqdm\n", "main.py": "import pkg.app\nimport tqdm\n\ntqdm = tqdm.tqdm\n"}, STATED_FREE),
+    "its module's name read": ({"main.py": "import pkg.app\n\nprint(pkg.app.__name__, pkg.__file__)\n"}, STATED_FREE),
+    "a package's submodule under another name": ({"pkg/__init__.py": "def __getattr__(name):\n    if name == 'agent_module':\n        from . import app\n        return app\n    raise AttributeError(name)\n"}, CAVEAT),
+    "a package's every attribute its submodule": ({"pkg/__init__.py": "def __getattr__(name):\n    from . import app\n    return app\n"}, CAVEAT),
+    # A class from a base of another module that may stand in for another object.
+    "a local class from a stand-in base elsewhere": ({"base.py": "class Base:\n    def __getattr__(self, name):\n        return getattr(self.held, name)\n", "main.py": "from base import Base\n\n\nclass Proxy(Base):\n    pass\n\n\nProxy().tools.pop(0)\n"}, CAVEAT),
+    "a local class from a plain base elsewhere": ({"base.py": "class Base:\n    pass\n", "main.py": "from base import Base\n\n\nclass Proxy(Base):\n    pass\n\n\nproxy = Proxy()\nproxy.tools.pop(0)\n"}, STATED_FREE),
     # A package's own `__getattr__` giving back its submodule (an import of it binds that anyway); any other function's `return` hands it on.
     "a package's lazy submodule": ({"pkg/__init__.py": "def __getattr__(name):\n    if name == 'app':\n        from . import app\n        return app\n    raise AttributeError(name)\n"}, STATED_FREE),
     "a package's submodule handed on": ({"pkg/__init__.py": "def load():\n    from . import app\n    return app\n"}, CAVEAT),
@@ -384,7 +402,11 @@ IMPORTED_RUN = {"adk": "\nrunner = Runner(agent=src, app_name='a', session_servi
 @pytest.mark.parametrize("shape", sorted(OUTSIDE))
 def test_a_change_outside_the_scope_is_nothing_only_when_it_is_certainly_not_this_agents(tmp_path, framework, shape):
     others, said = OUTSIDE[shape]
-    others = {name: text.replace("RUNNER", RUNNER[framework]).replace("RUNS", IMPORTED_RUN[framework]) for name, text in others.items()}
+    others = {
+        name: text.replace("RUNNER", RUNNER[framework]).replace("RUNMAIN", IMPORTED_RUN[framework].replace("src", "main.pkg.app.src"))
+        .replace("RUNS", IMPORTED_RUN[framework])
+        for name, text in others.items()
+    }
     assert _said(*outside(tmp_path, framework, others)) == said
 
 
@@ -417,15 +439,43 @@ def test_a_name_only_spelled_like_the_agent_is_not_the_agent(tmp_path, framework
     assert _said(*outside(tmp_path, framework, {}, agent=agent)) == said
 
 
-@pytest.mark.parametrize(("name", "said"), [('"src"', STATED_FREE), ("NAME", CAVEAT)])
-def test_an_agent_whose_construction_is_not_placed_keeps_a_caveat(tmp_path, name, said):
-    # Google ADK's reader gives no line: the agent is placed by its literal `name=`, or its uses cannot be told apart.
+@pytest.mark.parametrize(
+    ("name", "other", "said"),
+    [
+        ('"src"', "", STATED_FREE),
+        # #1250 round 6: another call given the same `name=` is no agent's construction.
+        ('"src"', 'TOOL = dict(name="src")\n', STATED_FREE),
+        # Where its `name=` is not literal, the reader names it by its variable, and so is it placed.
+        ("NAME", "", STATED_FREE),
+        ("NAME", 'TOOL = dict(name="src")\n', STATED_FREE),
+        # Two agents' calls given one name: neither is placed.
+        ('"src"', 'twin = Agent(name="src", model="m", tools=[])\n', CAVEAT),
+    ],
+)
+def test_an_agent_whose_construction_is_not_placed_keeps_a_caveat(tmp_path, name, other, said):
+    # Google ADK's reader gives no line: the agent is placed by an agent class's call given its `name=`, or by its
+    # variable, or its uses cannot be told apart.
     def agent(text):
-        return text.replace('src = Agent(name="src"', f'NAME = "s" + "rc"\nsrc = Agent(name={name}')
+        return text.replace('src = Agent(name="src"', f'NAME = "s" + "rc"\n{other}src = Agent(name={name}')
 
     row, status = outside(tmp_path, "adk", {"main.py": "x = 1\n"}, agent=agent)
     assert _said(row, status) == said
     assert any("does not place its construction" in caveat["reason"] for caveat in row["caveats"]) is (said == CAVEAT)
+    # Placed at the module's first construction, never at its line 1 (#1250 round 6).
+    assert all(not caveat["at"].endswith(":1") for caveat in row["caveats"])
+
+
+def test_an_agent_placed_at_a_call_that_is_not_its_construction_is_not_followed_there(tmp_path):
+    # #1250 round 6: `_built_as` placed the agent at any call given its name; another call's variable was
+    # then taken for it, and the agent's own uses were not looked at.
+    def agent(text):
+        return text.replace('src = Agent(name="src"', 'NAME = "s" + "rc"\nother = make(name="src")\nsrc = Agent(name=NAME') + (
+            "\nimport vendor_lib\nvendor_lib.keep(src)\n"
+        )
+
+    row, status = outside(tmp_path, "adk", {}, agent=agent)
+    assert _said(row, status) == CAVEAT
+    assert any("vendor_lib.keep(src)" in caveat["reason"] for caveat in row["caveats"])
 
 
 #: What the agent's own module does with it beside a run, which the search answers.
