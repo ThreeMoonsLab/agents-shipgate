@@ -2,51 +2,60 @@
 
 A reader that cannot follow an agent names the first use it refused; the others
 sit behind it. Answering that one (a ``Runner.run`` beside the construction)
-must not answer them, so once a doubt about an agent is answered, every use of
-the agent is looked at (#1250 review):
+must not answer them, so once a doubt about an agent is answered, every
+appearance of the agent, and of every object that holds it, is looked at, and
+each must be a form the search fully understands (#1250 review). Any other is a
+caveat that names the line: it may take the agent to code the repository does
+not hold, which may change its lists.
 
-- in its own module, each use of its names must be the framework's own
-  consumer, a read, or a call of a repository function every use of that
-  parameter in which is one of these; and its construction must be kept by
-  names alone, given back by its builder, or handed to a consumer;
-- anywhere else, the agent may only be handed to the framework's own consumers
-  (``application_evidence.escape_line``'s rule, the one a reader that refused
-  the import itself asks, so a ``Runner.run`` beside the construction asks no
-  less):
-  - a module that imports it by name must hand it to those alone, and no
-    repository module may import that module;
-  - a module object that holds it -- the agent's module, a package on its path,
-    or any module that binds one of these, through any chain of imports
-    (``import pkg.app`` binds ``pkg``; ``from main import app``) -- may only be
-    read for an attribute: ``main.pkg.app.src`` must be handed to a consumer,
-    and the object itself used as a value (``m = app``, ``getattr(app, …)``,
-    ``register(app)``) or read for a namespace dunder (``app.__dict__``) may take
-    any of its names anywhere. A package's own ``__getattr__`` giving back its
-    submodule under the submodule's own name is no such use;
-- a tracked link that leads to the agent's module, to a package on its path or
-  to a directory above them is another way to import it, which no import above
-  is matched to.
+- In its own module the agent is followed from its construction: kept by plain
+  names (in the module, or in a function, or a function's ``global`` name),
+  given back by a function (every call of which then gives the agent, followed
+  the same way; a function used any other way, decorated, a method or a module
+  ``__getattr__`` is not followed), or dropped. Each use of a name that holds it
+  must be the framework's own consumer, a read, an ``isinstance``-like question,
+  a call that leaves its arguments alone, or an argument of a repository
+  function every use of that parameter in which is one of these (looked into
+  once per search, through every function it is handed on to).
+- Anywhere else the agent may only be handed to the framework's own consumers
+  (``application_evidence.escape_line``'s rule), whether it is imported by name
+  or reached through a module object: the agent's module, a package on its
+  path, or any module that binds one of these through any chain of imports.
+  A function that gives the agent back is held to the same rule (``Runner.run(
+  make())``). A module object used as a value, a star import of one, a
+  namespace dunder of anything reached from one (``app.__dict__``,
+  ``app.helper.__globals__``), a namespace call (``globals()``, ``vars()``) in
+  a module that holds one, and a look into one (``getattr(app.helper, name)``)
+  may each take any name; so may a package's own ``__getattr__`` giving back
+  its submodule, under any name (a consumer call beside the construction would
+  otherwise answer the reader's stop there and state what it withheld).
+- A module loaded by a name built at run time (``__import__``,
+  ``import_module(name)``, ``runpy``, ``sys.modules`` read other than by one
+  literal key) may be any module that holds it, unless the name's literal
+  start rules each of them out; ``exec`` and ``eval`` are the write search's.
+- A tracked link whose name could be imported, and which leads to a module that
+  holds the agent, to a directory above one, out of the repository, or
+  anywhere the search cannot follow, is another way to import it.
 
-Any other use may take the agent to code the repository does not hold, which
-may change its lists: a caveat that names the line. An agent whose construction
-the comparison does not place keeps a caveat of its own, since its uses cannot
-be told apart. Nothing here imports or runs repository code.
+An agent whose construction the comparison does not place keeps a caveat of its
+own, since its uses cannot be told apart. Nothing here imports or runs
+repository code.
 
 What is read is bounded: at most ``_HELD_MODULES`` parsed modules, of at most
 ``_HELD_BYTES`` of source, are held at once, read in batches of that size and
 let go oldest first; what a module does with another's names is kept, and read
-once per search. A helper function is looked into once per parameter per
-search (``index.memo``), so the walk ends and does not repeat.
+once per search. A repository function's parameters are summarised once per
+search, when its module is first read for one, and a question about one looks
+at most ``_HELPER_LOOKS`` of them: past that, it is not followed.
 """
 
 from __future__ import annotations
 
 import ast
 from collections.abc import Iterable
-from dataclasses import dataclass, field
 from functools import cached_property
 from pathlib import PurePosixPath
-from typing import Any
+from typing import Any, NamedTuple
 
 from agents_shipgate.cli.application_evidence import (
     MAX_LINKS,
@@ -74,9 +83,13 @@ _ASKING_CALLS = frozenset({
 })
 #: Reading calls that give back what they are handed.
 _GIVE_BACK = frozenset({"min", "max", "copy.copy", "sorted", "list", "tuple", "set", "frozenset", "iter", "next", "reversed", "enumerate", "zip"})
-#: A module object's dunders that only name it; any other (``__dict__``,
-#: ``__getattribute__``, ``__spec__``) reaches its names.
-_NAMING_DUNDERS = frozenset({"__name__", "__file__", "__doc__", "__package__", "__version__", "__all__"})
+#: Dunders that only name an object; any other (``__dict__``, ``__globals__``,
+#: ``__getattribute__``, ``__spec__``) reaches a namespace, so any of its names.
+_NAMING_DUNDERS = frozenset({"__name__", "__qualname__", "__doc__", "__annotations__", "__module__", "__file__", "__package__"})
+#: Calls that look into the object they are handed first, by a name it is asked for.
+_LOOKING_CALLS = frozenset({"getattr", "vars", "setattr", "delattr", "dir"})
+#: Calls that give back the namespace of the module they are in (or a function's).
+_NAMESPACE_CALLS = frozenset({"globals", "vars", "locals"})
 #: The most parsed modules held at once (``_hold``), and the most source bytes
 #: of them: a syntax tree, with its scopes, is tens to hundreds of times its
 #: source.
@@ -85,21 +98,24 @@ _HELD_BYTES = 2 * 1024 * 1024
 #: A module object, of the agent's module or a package on its path, by a
 #: spelling of it; or of another module that binds one, by ``file:<path>``.
 _FILE = "file:"
+#: The most repository-function parameters one question looks at (``_Helpers``).
+_HELPER_LOOKS = 10_000
+#: Suffixes a module file may have; a link whose name has none and is no package name is not imported.
+_MODULE_SUFFIXES = (".py", ".pyw", ".pyc", ".pyd", ".so")
 
 
-#: The most helper parameters one walk looks into (``_Walk``): past it, a use is not followed.
-_WALK_STEPS = 10_000
+class _Edge(NamedTuple):
+    """An argument handed to a repository function: its module, its name, its line (None: by its
+    module-scope name), and the argument's position or keyword."""
+
+    path: str
+    function: str
+    line: int | None
+    position: int | str
 
 
-@dataclass
-class _Walk:
-    """One walk through repository helpers: the parameters being looked into, how many results leaned on
-    one of them (a cycle), and the looks left. Ends: a parameter being looked into is not entered again, and
-    each look spends one of ``_WALK_STEPS``."""
-
-    seen: set[tuple[str, str, str]] = field(default_factory=set)
-    assumed: int = 0
-    steps: int = _WALK_STEPS
+def _dunder(name: str) -> bool:
+    return name.startswith("__") and name.endswith("__") and name not in _NAMING_DUNDERS
 
 
 class _Module:
@@ -122,27 +138,18 @@ class _Module:
     def lookup(self) -> BindingsAt:
         return bindings_at(self.scopes, self.bindings)
 
-    # -- the agent's own module ----------------------------------------------
+    @cached_property
+    def loads(self) -> dict[str, list[ast.Name]]:
+        """Every load of each name, wherever it is."""
 
-    def unfollowed(self, names: set[str], line: int) -> list[ast.AST]:
-        """Each use of the agent built at ``line`` and called ``names`` that the search does not follow."""
+        found: dict[str, list[ast.Name]] = {}
+        for node in ast.walk(self.tree):
+            if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
+                found.setdefault(node.id, []).append(node)
+        return found
 
-        uses: list[ast.AST] = [
-            node for node in ast.walk(self.tree)
-            if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load) and node.id in names and self._is_built(node, names, line)
-        ]
-        built = [
-            node for node in ast.walk(self.tree)
-            if isinstance(node, ast.Call) and node.lineno == line and self._constructs(node.func)
-        ]
-        walk = _Walk()
-        return [
-            *(node for node in built if not self._named(node, walk)),
-            *(node for node in uses if not self._followed(node, names, line, walk)),
-        ]
-
-    def _constructs(self, func: ast.expr) -> bool:
-        """A call of the framework's agent constructor, or of a class named like one (a subclass)."""
+    def constructs(self, func: ast.expr) -> bool:
+        """A call of the framework's agent constructor, or of a class named like one: what the reader placed."""
 
         func = func.value if isinstance(func, ast.Subscript) else func
         return self.scan._is_constructor(func) or (dotted_name(func) or "").rsplit(".", 1)[-1].endswith("Agent")
@@ -150,51 +157,38 @@ class _Module:
     def first_construction(self) -> int:
         """The first line that may build an agent, where the comparison placed none: what to point at."""
 
-        lines = [node.lineno for node in ast.walk(self.tree) if isinstance(node, ast.Call) and self._constructs(node.func)]
+        lines = [node.lineno for node in ast.walk(self.tree) if isinstance(node, ast.Call) and self.constructs(node.func)]
         return min(lines, default=1)
 
-    def _is_built(self, node: ast.Name, names: set[str], line: int) -> bool:
-        """Whether the name, where it is used, is the agent: the module's, or that of the function that builds it."""
+    def function_of(self, node: ast.AST) -> ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda | None:
+        """The function ``node`` is in, or None at module scope (a class body or a comprehension is in its function)."""
 
-        found = self.scopes.enclosing_bindings(node, node.id)
-        if not found:
-            return self.holds(node.id, names, line)
-        return any(_spans(self.scopes.statement_of(site), line) for site in found if isinstance(site, ast.Name))
+        current = self.parents.get(node)
+        # Ends: each step climbs to the node's one parent.
+        while current is not None and not isinstance(current, ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda):
+            current = self.parents.get(current)
+        return current
 
-    def holds(self, name: str, names: set[str], line: int) -> bool:
-        """Whether a name of the module's may be the agent: one it is built under, or an alias; not one only spelled like its ``name=``."""
+    def declared(self, function: ast.AST) -> tuple[set[str], set[str]]:
+        """The names a function declares ``global``, and ``nonlocal``."""
 
-        return any(
-            _spans(binding.statement, line)
-            or isinstance(getattr(binding.statement, "value", None), ast.Name) and binding.statement.value.id in names
-            for binding in self.bindings.get(name, [])
-        )
+        _, declared_global, declared_nonlocal = self.scopes._scope(function)
+        return declared_global, declared_nonlocal
 
-    def _named(self, call: ast.Call, walk: _Walk) -> bool:
-        """Whether a construction is kept by names alone, given back by its builder, or handed to a consumer."""
+    def module_loads(self, name: str) -> list[ast.Name]:
+        """Every load of ``name`` that reads the module's own (no function binds it there)."""
 
-        parent = self.parents.get(call)
-        if isinstance(parent, ast.Assign | ast.AnnAssign):
-            targets = parent.targets if isinstance(parent, ast.Assign) else [parent.target]
-            # A class's name for it is an attribute, for whoever holds the class.
-            return all(isinstance(target, ast.Name) for target in targets) and not isinstance(self.parents.get(parent), ast.ClassDef)
-        return isinstance(parent, ast.Return | ast.Expr) or self._handed(call, walk)
+        return [load for load in self.loads.get(name, []) if not self.scopes.enclosing_bindings(load, name)]
 
-    def _followed(self, node: ast.expr, names: set[str], line: int | None, walk: _Walk) -> bool:
-        parent = self.parents.get(node)
-        if isinstance(parent, _READS):
-            return True
-        if isinstance(parent, ast.Assign | ast.AnnAssign) and getattr(parent, "value", None) is node:
-            # A module's alias of it is one of its names.
-            targets = parent.targets if isinstance(parent, ast.Assign) else [parent.target]
-            return all(isinstance(target, ast.Name) and target.id in names for target in targets)
-        if isinstance(parent, ast.Return):
-            # Its builder's: who calls that is the caller census's question.
-            return line is not None and isinstance(node, ast.Name) and bool(self.scopes.enclosing_bindings(node, node.id))
-        return self._handed(node, walk)
+    def local_loads(self, binding: ast.AST, name: str) -> list[ast.Name]:
+        """Every load of ``name`` that may read ``binding``."""
 
-    def _handed(self, node: ast.expr, walk: _Walk) -> bool:
-        """Whether a value is an argument of a call that is followed."""
+        return [load for load in self.loads.get(name, []) if binding in self.scopes.enclosing_bindings(load, name)]
+
+    # -- what a value is handed to -------------------------------------------
+
+    def handed(self, node: ast.expr) -> tuple[bool, list[_Edge]]:
+        """Whether a value is an argument of a call that is followed; the repository functions that decide it."""
 
         value: ast.AST = node
         # Ends: each step climbs to the node's one parent.
@@ -202,82 +196,92 @@ class _Module:
             value = self.parents[value]
         call = self.parents.get(value)
         if not isinstance(call, ast.Call) or call.func is value:
-            return False
+            return False, []
         if _is_consumer(self.scan, call.func):
-            return True
+            return True, []
         if isinstance(value, ast.Starred) or not (value is node or isinstance(value, ast.keyword) and value.value is node):
-            return False  # In a container: only the framework's own takes it apart.
+            return False, []  # In a container: only the framework's own takes it apart.
         name = dotted_name(call.func)
         if name in _ASKING_CALLS and not self.lookup(name, call) and call.args[:1] == [value]:
-            return True
+            return True, []
         if leaves_arguments_alone(call, self.lookup) and name not in _GIVE_BACK:
-            return True
-        return self._repository_call(call, value, walk)
+            return True, []
+        edge = self._edge(call, value)
+        return (True, [edge]) if edge is not None else (False, [])
 
-    def _repository_call(self, call: ast.Call, value: ast.AST, walk: _Walk) -> bool:
-        """Whether a call is of one repository function, in which the parameter is only used as it is here.
+    def _edge(self, call: ast.Call, value: ast.AST) -> _Edge | None:
+        """The repository function a call is of, and where the value is among its arguments; None if not one."""
 
-        Each parameter of each function is looked into once per search
-        (``index.memo``): a result that leaned on one still being looked into
-        (a cycle, taken as followed) is kept only for this walk, and a result
-        that it is not followed is kept for good.
-        """
-
-        found = self._function(call.func.id, call) if isinstance(call.func, ast.Name) else None
-        if found is None:
-            return False
-        module, function = found
-        parameters = [arg.arg for arg in (*function.args.posonlyargs, *function.args.args)]
+        if not isinstance(call.func, ast.Name):
+            return None
+        name = call.func.id
+        position: int | str
         if isinstance(value, ast.keyword):
-            keywords = {arg.arg for arg in (*function.args.args, *function.args.kwonlyargs)}
-            parameter = value.arg if value.arg in keywords else None
+            if value.arg is None:
+                return None
+            position = value.arg
         else:
             before = call.args[: call.args.index(value)]  # type: ignore[arg-type]
-            spread = any(isinstance(arg, ast.Starred) for arg in before)
-            parameter = None if spread or len(before) >= len(parameters) else parameters[len(before)]
-        if parameter is None or function.decorator_list:
-            return False
-        key = module.path, f"{function.name}:{function.lineno}", parameter
-        memo = self.index.memo
-        if ("parameter", key) in memo:
-            return memo["parameter", key]
-        if key in walk.seen:
-            walk.assumed += 1
-            return True  # Ends: a parameter still being looked into is taken as followed, for now.
-        walk.steps -= 1
-        if walk.steps < 0:
-            return False  # Past the bound: not followed (fail closed).
-        walk.seen.add(key)
-        assumed = walk.assumed
-        try:
-            followed = all(
-                module._followed(node, set(), None, walk)
-                for node in ast.walk(function)
-                if isinstance(node, ast.Name) and node.id == parameter
-            )
-        finally:
-            walk.seen.discard(key)
-        if not followed or walk.assumed == assumed:
-            memo["parameter", key] = followed
-        return followed
-
-    def _function(self, name: str, site: ast.AST) -> tuple[_Module, ast.FunctionDef | ast.AsyncFunctionDef] | None:
-        """The one function ``name`` is at ``site``, in this module or the one it is imported from."""
-
-        found = self.lookup(name, site)
+            if any(isinstance(arg, ast.Starred) for arg in before):
+                return None
+            position = len(before)
+        found = self.lookup(name, call)
         if len(found) != 1:
             return None
         node, statement = found[0]
         if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
-            return self, node
+            return _Edge(self.path, node.name, node.lineno, position)
         if isinstance(node, ast.alias) and isinstance(statement, ast.ImportFrom) and name in self.scan.imported:
             module, original, _ = self.scan.imported[name]
             paths = self.index.modules(module) if self.index.modules is not None else []
-            other = _module(self.index, paths[0]) if original and len(paths) == 1 else None
-            defined = other.bindings.get(original, []) if other is not None else []
-            if other is not None and len(defined) == 1 and isinstance(defined[0].node, ast.FunctionDef | ast.AsyncFunctionDef):
-                return other, defined[0].node
+            if original and len(paths) == 1:
+                return _Edge(paths[0], original, None, position)
         return None
+
+    @cached_property
+    def summaries(self) -> dict[tuple[str, int, str], tuple[bool, list[_Edge]]]:
+        """For each parameter of each function: whether every use of it here is followed, and the functions it
+        is handed on to. A parameter only read, asked about or handed to calls that are followed is."""
+
+        found: dict[tuple[str, int, str], tuple[bool, list[_Edge]]] = {}
+        for function in ast.walk(self.tree):
+            if not isinstance(function, ast.FunctionDef | ast.AsyncFunctionDef):
+                continue
+            arguments = function.args
+            for argument in (*arguments.posonlyargs, *arguments.args, *arguments.kwonlyargs):
+                followed, edges = True, []
+                for load in self.local_loads(argument, argument.arg):
+                    parent = self.parents.get(load)
+                    if isinstance(parent, _READS):
+                        continue
+                    here, more = self.handed(load)
+                    edges.extend(more)
+                    if not here:
+                        followed = False
+                        break
+                found[(function.name, function.lineno, argument.arg)] = (followed, edges)
+        return found
+
+    @cached_property
+    def functions(self) -> dict[tuple[str, int | None], tuple[str, int, list[str], set[str]] | None]:
+        """Each function by its name and line, and by its name alone where that is its one module-scope
+        binding: its name, line, positional parameters and keyword ones; None for one decorated."""
+
+        found: dict[tuple[str, int | None], tuple[str, int, list[str], set[str]] | None] = {}
+        for node in ast.walk(self.tree):
+            if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+                arguments = node.args
+                found[(node.name, node.lineno)] = None if node.decorator_list else (
+                    node.name,
+                    node.lineno,
+                    [argument.arg for argument in (*arguments.posonlyargs, *arguments.args)],
+                    {argument.arg for argument in (*arguments.args, *arguments.kwonlyargs)},
+                )
+        for name, defined in self.bindings.items():
+            node = defined[0].node if len(defined) == 1 else None
+            if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+                found[(name, None)] = found.get((node.name, node.lineno))
+        return found
 
     # -- another module ------------------------------------------------------
 
@@ -295,6 +299,26 @@ class _Module:
             return True
         return _is_consumer(self.scan, call.func)
 
+    def looks_into(self, node: ast.AST) -> bool:
+        """``getattr(node, …)``, ``vars(node)``, ``dir(node)``, … with the built-in."""
+
+        call = self.parents.get(node)
+        return (
+            isinstance(call, ast.Call) and call.args[:1] == [node] and isinstance(call.func, ast.Name)
+            and call.func.id in _LOOKING_CALLS and not self.lookup(call.func.id, call)
+        )
+
+    def dunder_after(self, node: ast.AST) -> ast.AST | None:
+        """The first attribute of ``node``'s chain that reaches a namespace, if any."""
+
+        current = node
+        # Ends: each step climbs to the node's one parent.
+        while isinstance(parent := self.parents.get(current), ast.Attribute) and parent.value is current:
+            if _dunder(parent.attr):
+                return parent
+            current = parent
+        return None
+
     def imported_uses(self, bound: str, alias: ast.alias) -> list[ast.Name]:
         """Every use of the name ``alias`` binds, a rebinding of it included: at module scope, or in the function that imports it."""
 
@@ -304,12 +328,21 @@ class _Module:
             and (not (found := self.scopes.enclosing_bindings(node, node.id)) or alias in found)
         ]
 
-    def module_uses(self, objects: _Objects) -> Iterable[tuple[str | None, ast.AST]]:
-        """Each use here of a module object that holds the agent (``_Objects``) that may take one of its names elsewhere.
+    def namespace_calls(self) -> list[ast.Call]:
+        """``globals()``, and ``vars()`` or ``locals()`` with no argument: the namespace they are in, as a value."""
 
-        By the name of the agent's module it reaches, or None for a use that
-        may take any of them: the object itself used as a value, or read for
-        a namespace dunder.
+        return [
+            node for node in ast.walk(self.tree)
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in _NAMESPACE_CALLS
+            and not node.args and not node.keywords and not self.lookup(node.func.id, node)
+        ]
+
+    def module_uses(self, objects: _Objects) -> Iterable[tuple[str | None, str, ast.AST]]:
+        """Each use here of a module object that holds the agent (``_Objects``) that the search does not follow.
+
+        By the name of the agent's module it reaches and how (``value``, or
+        ``called`` for a call whose result goes to a consumer), or None for
+        a use that may take any of its names.
         """
 
         bound = objects.holders.get(self.path, {})
@@ -321,6 +354,13 @@ class _Module:
             elif isinstance(node, ast.Call | ast.Subscript) and self.scan._dynamic_module(node):
                 looked_up = self.scan._looked_up(node)
                 held = objects.of(looked_up) if looked_up else set()
+                if isinstance(node, ast.Call) and isinstance(node.func, ast.Name | ast.Attribute) and (
+                    node.func.id if isinstance(node.func, ast.Name) else node.func.attr
+                ) == "__import__":
+                    literal = node.args[0] if node.args else None
+                    if isinstance(literal, ast.Constant) and isinstance(literal.value, str) and objects.related(literal.value):
+                        yield None, "value", node  # What it gives back is a package of it; not followed.
+                    continue
             else:
                 continue
             if not held:
@@ -334,7 +374,7 @@ class _Module:
 
     def _object_use(
         self, node: ast.AST, held: set[str], chain: list[str], objects: _Objects
-    ) -> Iterable[tuple[str | None, ast.AST]]:
+    ) -> Iterable[tuple[str | None, str, ast.AST]]:
         """Follow ``node``'s attribute ``chain`` through the module objects it may hold.
 
         Ends: each step takes one attribute of the finite chain, and each
@@ -347,64 +387,238 @@ class _Module:
             member, depth = pending.pop()
             at = _climb(self.parents, node, depth)
             if depth == len(chain):
-                if id(at) not in reported and not self._lazy_submodule(at, member, objects):
+                if id(at) not in reported:
                     reported.add(id(at))
-                    yield None, at  # The object itself, as a value.
+                    yield None, "value", at  # The object itself, as a value.
                 continue
             attribute = chain[depth]
             step = _climb(self.parents, node, depth + 1)
-            if attribute.startswith("__") and attribute.endswith("__"):
-                if attribute not in _NAMING_DUNDERS and id(step) not in reported:
+            if _dunder(attribute):
+                if id(step) not in reported:
                     reported.add(id(step))
-                    yield None, step  # Its namespace: any of its names.
+                    yield None, "value", step  # Its namespace: any of its names.
                 continue
-            if member == objects.agent_module and not member.startswith(_FILE):
-                if not self.consumed(step):
-                    yield attribute, step
-                continue
-            pending.extend((following, depth + 1) for following in objects.step(member, attribute))
+            if attribute in _NAMING_DUNDERS:
+                continue  # A name only (``__name__``).
+            following = objects.step(member, attribute) if member != objects.agent_module else set()
+            if following:
+                pending.extend((other, depth + 1) for other in following)
+            else:
+                yield from self._named_attribute(step, attribute, member == objects.agent_module, reported)
 
-    def _lazy_submodule(self, node: ast.AST, member: str, objects: _Objects) -> bool:
-        """``return app`` in a package's own module ``__getattr__``, under ``if name == "app":``, of its submodule ``app``.
+    def _named_attribute(
+        self, step: ast.AST, attribute: str, of_agent_module: bool, reported: set[int]
+    ) -> Iterable[tuple[str | None, str, ast.AST]]:
+        """Another name of a module that holds it: a function, a class or a value of that module, whose namespace a
+        dunder or a look into it reaches; of the agent's module, by that name, unless it goes to a consumer."""
 
-        It gives back ``package.app``, which an import of the submodule binds
-        anyway; whoever reads it reaches the package, and is asked about it as
-        such. Under any other name (or none) it hands the module on.
-        """
+        looked = self.dunder_after(step) or (step if self.looks_into(step) else None)
+        if looked is not None:
+            if id(looked) not in reported:
+                reported.add(id(looked))
+                yield None, "value", looked
+        elif of_agent_module and not self.consumed(step):
+            parent = self.parents.get(step)
+            called = isinstance(parent, ast.Call) and parent.func is step and self.consumed(parent)
+            yield attribute, "called" if called else "value", step
 
-        if not isinstance(self.parents.get(node), ast.Return) or PurePosixPath(self.path).name != "__init__.py":
-            return False
-        submodule = objects.submodule_of(self.path, member)
-        if submodule is None:
-            return False
-        tests: list[ast.expr] = []
-        current: ast.AST | None = self.parents.get(node)
-        # Ends: each step climbs to the node's one parent.
-        while current is not None and not isinstance(current, ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda | ast.ClassDef):
-            parent = self.parents.get(current)
-            if isinstance(parent, ast.If) and current in parent.body:
-                tests.append(parent.test)
-            current = parent
-        if not (
-            isinstance(current, ast.FunctionDef | ast.AsyncFunctionDef)
-            and current.name == "__getattr__"
-            and self.parents.get(current) is self.tree
-            and (current.args.posonlyargs or current.args.args)
+class _Flow:
+    """Where the agent built at ``line`` goes in its own module (#1250 review).
+
+    From its construction: a value kept by plain names (each of whose loads is
+    then followed), given back by a function (each call of which is then the
+    agent), or dropped; any other use is checked by ``_Module.handed``. Ends: a
+    value, a binding and a function are each taken once, out of the module's
+    finite nodes.
+    """
+
+    def __init__(self, module: _Module, names: set[str], line: int) -> None:
+        self.module = module
+        #: Uses the search does not follow.
+        self.bad: list[ast.AST] = []
+        #: Uses followed only if the repository functions they are handed to are.
+        self.helper_uses: list[tuple[ast.AST, list[_Edge]]] = []
+        #: The module's names that hold the agent, and those of its functions that give it back.
+        self.module_names: set[str] = set()
+        self.builders: set[str] = set()
+        self._seen: set[int] = set()
+        self._pending: list[ast.AST] = [
+            node for node in ast.walk(module.tree)
+            if isinstance(node, ast.Call) and node.lineno == line and module.constructs(node.func)
+        ]
+        if not self._pending:
+            # The reader's line names no construction the search knows: what is assigned there.
+            self._pending = [
+                node.value for node in ast.walk(module.tree)
+                if isinstance(node, ast.Assign | ast.AnnAssign) and node.value is not None
+                and node.value.lineno <= line <= (node.value.end_lineno or node.value.lineno)
+            ]
+        #: Whether its construction was found at all.
+        self.placed = bool(self._pending)
+        # Ends: see the class docstring.
+        while self._pending:
+            node = self._pending.pop()
+            if id(node) not in self._seen:
+                self._seen.add(id(node))
+                self._value(node)
+
+    def _value(self, value: ast.AST) -> None:
+        module = self.module
+        parent = module.parents.get(value)
+        if isinstance(parent, ast.Await | ast.BoolOp) or isinstance(parent, ast.IfExp) and value is not parent.test:
+            self._pending.append(parent)
+        elif isinstance(parent, ast.NamedExpr) and parent.value is value:
+            self._bind(parent.target)
+            self._pending.append(parent)
+        elif isinstance(parent, ast.Assign | ast.AnnAssign) and parent.value is value:
+            self._assigned(value, parent)
+        elif isinstance(parent, ast.Return):
+            self._builder(value)
+        elif not isinstance(parent, _READS):  # Not built and dropped (an expression statement), nor read.
+            followed, edges = module.handed(value)  # type: ignore[arg-type]
+            if not followed:
+                self.bad.append(value)
+            elif edges:
+                self.helper_uses.append((value, edges))
+
+    def _assigned(self, value: ast.AST, statement: ast.Assign | ast.AnnAssign) -> None:
+        """The agent assigned: to plain names, each followed; to anything else, for whoever holds that."""
+
+        targets = statement.targets if isinstance(statement, ast.Assign) else [statement.target]
+        if isinstance(self.module.parents.get(statement), ast.ClassDef) or not all(isinstance(target, ast.Name) for target in targets):
+            self.bad.append(value)  # A class's attribute, or unpacked or stored.
+            return
+        for target in targets:
+            self._bind(target)
+
+    def _bind(self, target: ast.expr) -> None:
+        """A name the agent is bound to: each load of it is the agent."""
+
+        module = self.module
+        if not isinstance(target, ast.Name):
+            self.bad.append(target)
+            return
+        function = module.function_of(target)
+        if function is None or target.id in module.declared(function)[0]:
+            self._module_name(target.id)
+        elif target.id in module.declared(function)[1]:
+            self.bad.append(target)  # Another function's name.
+        else:
+            self._pending.extend(module.local_loads(target, target.id))
+
+    def _module_name(self, name: str) -> None:
+        if name not in self.module_names:
+            self.module_names.add(name)
+            self._pending.extend(self.module.module_loads(name))
+
+    def _builder(self, value: ast.AST) -> None:
+        """A function that gives the agent back: each call of it is the agent; any other use of it is not followed."""
+
+        module = self.module
+        function = module.function_of(value)
+        if (
+            not isinstance(function, ast.FunctionDef | ast.AsyncFunctionDef)
+            or function.decorator_list
+            or isinstance(module.parents.get(function), ast.ClassDef)
+            or function.name in {"__getattr__", "__dir__"}
+            or any(isinstance(node, ast.Yield | ast.YieldFrom) for node in ast.walk(function))
         ):
+            self.bad.append(value)  # A lambda, a method, a decorated function, a generator or a module's own lookup.
+            return
+        if id(function) in self._seen:
+            return
+        self._seen.add(id(function))
+        outer = module.function_of(function)
+        if outer is None:
+            self.builders.add(function.name)
+            references = module.module_loads(function.name)
+        else:
+            references = module.local_loads(function, function.name)
+        if not references:
+            self.bad.append(value)  # Given back to callers the search does not see.
+        for reference in references:
+            parent = module.parents.get(reference)
+            if isinstance(parent, ast.Call) and parent.func is reference:
+                self._pending.append(parent)
+            else:
+                self.bad.append(reference)
+
+
+class _Helpers:
+    """The repository functions an agent is handed to, looked into once per search.
+
+    A parameter is followed when every use of it in its function is, and every
+    function it is handed on to is: all parameters reachable from it are fine
+    on their own (the greatest fixpoint, so a cycle of them is followed). Each
+    module is read once for every parameter of its functions; a question looks
+    at most ``_HELPER_LOOKS`` parameters, and past that it is not followed.
+    """
+
+    def __init__(self, index: EvidenceIndex) -> None:
+        self.index = index
+        #: ``module -> (its parameters' summaries, its functions)``, read once; None if it cannot be read.
+        self.tables: dict[str, tuple[dict[tuple[str, int, str], tuple[bool, list[_Edge]]], dict[Any, Any]] | None] = {}
+        self.resolved: dict[_Edge, tuple[str, str, int, str] | None] = {}
+        self.verdicts: dict[tuple[str, str, int, str], bool] = {}
+
+    def _table(self, path: str) -> tuple[dict[tuple[str, int, str], tuple[bool, list[_Edge]]], dict[Any, Any]] | None:
+        if path not in self.tables:
+            module = _module(self.index, path)
+            self.tables[path] = (module.summaries, module.functions) if module is not None else None
+        return self.tables[path]
+
+    def fine(self, edges: list[_Edge]) -> bool:
+        return all(self._fine(edge) for edge in edges)
+
+    def _fine(self, edge: _Edge) -> bool:
+        start = self._resolve(edge)
+        if start is None:
             return False
-        parameter = [*current.args.posonlyargs, *current.args.args][0].arg
-        return any(_tests_name(test, parameter, submodule) for test in tests)
+        if start in self.verdicts:
+            return self.verdicts[start]
+        seen: set[tuple[str, str, int, str]] = set()
+        frontier = [start]
+        verdict = True
+        # Ends: each parameter is entered once, and at most ``_HELPER_LOOKS`` are.
+        while frontier and verdict:
+            key = frontier.pop()
+            if key in seen or self.verdicts.get(key) is True:
+                continue
+            seen.add(key)
+            if len(seen) > _HELPER_LOOKS or self.verdicts.get(key) is False:
+                verdict = False
+                break
+            followed, edges = self._summary(key)
+            resolved = [self._resolve(other) for other in edges]
+            if not followed or None in resolved:
+                self.verdicts[key] = False
+                verdict = False
+                break
+            frontier.extend(other for other in resolved if other is not None)
+        if verdict:
+            self.verdicts.update(dict.fromkeys(seen, True))
+        else:
+            self.verdicts[start] = False
+        return verdict
 
+    def _resolve(self, edge: _Edge) -> tuple[str, str, int, str] | None:
+        if edge not in self.resolved:
+            table = self._table(edge.path)
+            found = table[1].get((edge.function, edge.line)) if table is not None else None
+            key = None
+            if found is not None:
+                name, line, positional, keywords = found
+                if isinstance(edge.position, int):
+                    parameter = positional[edge.position] if edge.position < len(positional) else None
+                else:
+                    parameter = edge.position if edge.position in keywords else None
+                key = (edge.path, name, line, parameter) if parameter is not None else None
+            self.resolved[edge] = key
+        return self.resolved[edge]
 
-def _tests_name(test: ast.expr, parameter: str, submodule: str) -> bool:
-    """``parameter == "submodule"``, either way round."""
-
-    if not (isinstance(test, ast.Compare) and len(test.ops) == 1 and isinstance(test.ops[0], ast.Eq)):
-        return False
-    sides = (test.left, *test.comparators)
-    return any(isinstance(side, ast.Name) and side.id == parameter for side in sides) and any(
-        isinstance(side, ast.Constant) and side.value == submodule for side in sides
-    )
+    def _summary(self, key: tuple[str, str, int, str]) -> tuple[bool, list[_Edge]]:
+        table = self._table(key[0])
+        return table[0].get(key[1:], (False, [])) if table is not None else (False, [])
 
 
 class _Objects:
@@ -430,6 +644,14 @@ class _Objects:
             module = pending.pop()
             if self._bind(module):
                 pending.extend(sorted(index.imported_by.get(module, ())))
+        known = set(index.paths) | set(index.import_binds)
+        packages = [
+            str(parent / "__init__.py") for parent in PurePosixPath(path).parents if str(parent) != "."
+        ]
+        #: Every module file that holds it: the agent's, the packages' on its path, and each that binds one.
+        self.files = {path, *(package for package in packages if package in known), *self.holders}
+        #: What an import may call any of them.
+        self.spellings = {spelling for file in self.files for spelling in _spellings(file) if not spelling.startswith("/")}
 
     def kind(self, dotted: str) -> str | None:
         """``agent`` for a spelling of the agent's module, ``package`` for one of a package on its path."""
@@ -459,16 +681,40 @@ class _Objects:
             found |= self.holders.get(file, {}).get(attribute, set())  # What the package's ``__init__`` binds.
         return found
 
-    def submodule_of(self, package_init: str, member: str) -> str | None:
-        """The name ``member`` has in the package ``package_init`` is the ``__init__`` of, if it is its direct
-        submodule there: the agent's module or a package on its path."""
+    def related(self, name: str, *, start: bool = False) -> bool:
+        """Whether a module named ``name`` (only its start, if ``start``) may be one of them, or a package
+        of one: by a spelling of one, by a name under one, or installed under a prefix."""
 
-        if member.startswith(_FILE):
-            return None
-        last = member.replace("/", ".").rsplit(".", 1)[-1]
-        package = PurePosixPath(package_init).parent
-        candidate = "/" + (package / last).as_posix() if str(package) != "." else "/" + last
-        return last if self.kind(candidate) else None
+        name = name.replace(":", ".")
+        for spelling in self.spellings:
+            if spelling.startswith(name) if start else (
+                name == spelling or spelling.startswith(name + ".") or name.endswith("." + spelling)
+                or f".{spelling}." in f".{name}."
+            ):
+                return True
+            if name.startswith(spelling + "."):
+                return True
+        if start:
+            first = name.split(".", 1)[0]
+            return "." not in name or first not in self.index.local_roots
+        return False
+
+    def loaders(self) -> list[Interference]:
+        """Where a module may be loaded by a name built at run time that may be one of them (#1250 review)."""
+
+        found = []
+        for module, sites in sorted(self.index.loader_sites.items()):
+            for line, how, literal, start in sites:
+                if literal is not None and how not in {"__import__", "run_module", "resolve_name", "locate"}:
+                    related = True  # Loaded by a path or a spec: which module, not known.
+                elif literal is not None:
+                    related = self.related(literal)
+                else:
+                    related = start is None or self.related(start, start=True)
+                if related:
+                    named = f"loads {literal!r}" if literal is not None else "loads a module by a name built at run time"
+                    found.append(Interference("use", module, line, f"{named} ({how}), which may be one that holds it"))
+        return found
 
     def _bind(self, module: str) -> bool:
         """Add what ``module`` binds to these objects; whether it gained one."""
@@ -524,49 +770,86 @@ def unfollowed_uses(index: EvidenceIndex, path: str, names: set[str], line: int 
                     "builds it where the comparison does not place its construction, so its uses are not followed",
                 )
             ]
-        found = [_use(path, node, module) for node in module.unfollowed(names, line)]
-        held = {name for name in names if module.holds(name, names, line)}
-        found.extend(_through_links(index, path, line))
-        objects = index.memo.get(("objects", path))
-        if objects is None:
-            objects = index.memo["objects", path] = _Objects(index, path)
-        importers = _importers(index, path, objects)
-        for batch in _batches(index, [importer for importer in importers if (importer, path) not in index.uses]):
-            _prefetch(index, batch)
-            for importer in batch:
-                index.uses[importer, path] = _imports(index, importer, path, objects)
-        for importer in importers:
-            found.extend(item for name, item in index.uses[importer, path] if name is None or name in held)
+        flow = _Flow(module, names, line)
+        if not flow.placed:
+            return [Interference("use", path, line, "builds it where the search finds no construction, so its uses are not followed")]
+        helpers = _memo(index, "helpers", lambda: _Helpers(index))
+        found = [_use(path, node, module) for node in flow.bad]
+        found.extend(_use(path, node, module) for node, edges in flow.helper_uses if not helpers.fine(edges))
+        objects = _memo(index, ("objects", path), lambda: _Objects(index, path))
+        found.extend(_through_links(index, path, line, objects.files))
+        found.extend(_memo(index, ("loaders", path), objects.loaders))
+        found.extend(_elsewhere(index, path, objects, flow))
     except RecursionError:
         return [Interference("use", path, line or 1, "is used in code nested too deeply to follow")]
     return sorted(set(found), key=lambda item: (item.path, item.line, item.text))
 
 
-def _through_links(index: EvidenceIndex, path: str, line: int) -> list[Interference]:
-    """Each tracked link that leads to ``path``, to a package on its path or to a directory above it.
+def _memo(index: EvidenceIndex, key: Any, build: Any) -> Any:
+    """What one search keeps of ``key``, built once."""
+
+    if key not in index.memo:
+        index.memo[key] = build()
+    return index.memo[key]
+
+
+def _elsewhere(index: EvidenceIndex, path: str, objects: _Objects, flow: _Flow) -> list[Interference]:
+    """What every module that holds the agent's module, or imports one, does with it that the search does not follow."""
+
+    importers = _importers(index, objects)
+    for batch in _batches(index, [importer for importer in importers if (importer, path) not in index.uses]):
+        _prefetch(index, batch)
+        for importer in batch:
+            index.uses[importer, path] = _imports(index, importer, path, objects)
+    return [
+        item
+        for importer in importers
+        for name, how, item in index.uses[importer, path]
+        if name is None or name in flow.module_names or name in flow.builders and how == "value"
+    ]
+
+
+def _through_links(index: EvidenceIndex, path: str, line: int, files: set[str]) -> list[Interference]:
+    """Each tracked link, by a name an import may use, that leads to a module that holds the agent, to a
+    directory above one, or where the search cannot follow it.
 
     Another way to import the module, which no import is matched to: whatever
-    imports it that way is not looked at. A link not read, or not followed
-    within its bound, may be one (#1250 review; #1148's design).
+    imports it that way is not looked at. A link not read, not followed within
+    its bound, out of the repository (it may come back in) or in a loop may be
+    one (#1250 review; #1148's design).
     """
 
     if len(index.links) > MAX_LINKS:
         return [Interference("use", path, line, f"may be imported through a link, and the repository holds more than {MAX_LINKS}")]
     found = []
     for link, target in sorted(index.linked().items()):
+        if not _importable(link):
+            continue
         if target is None:
-            found.append(Interference("use", link, 1, "is a link the search could not follow, which may lead to it"))
-        elif target in {"", path} or path.startswith(target + "/"):
+            found.append(Interference("use", link, 1, "is a link the search could not follow inside the repository, which may lead to it"))
+        elif target == "" or target in files or any(file.startswith(target + "/") for file in files):
             found.append(Interference("use", link, 1, f"is a link to {target or 'the root'}, through which it may be imported"))
     return found
 
 
-def _importers(index: EvidenceIndex, path: str, objects: _Objects) -> list[str]:
-    """Every module that may reach ``path``: by an import of it, or of a package that holds it, or through a module object."""
+def _importable(link: str) -> bool:
+    """Whether an import may name the link: a package name, or a module name with a module's suffix."""
 
-    packages = [str(parent / "__init__.py") for parent in PurePosixPath(path).parents if str(parent) != "."]
-    found = set(index.imported_by.get(path, ())).union(*(index.imported_by.get(package, ()) for package in packages))
-    return sorted((found | objects.holders.keys()) - {path})
+    name = PurePosixPath(link).name
+    for suffix in _MODULE_SUFFIXES:
+        if name.endswith(suffix):
+            name = name[: -len(suffix)].split(".", 1)[0]
+            break
+    return name.isidentifier()
+
+
+def _importers(index: EvidenceIndex, objects: _Objects) -> list[str]:
+    """Every module that holds the agent's module, and every module that imports one of those: each is looked at."""
+
+    found = set(objects.files)
+    for file in objects.files:
+        found |= index.imported_by.get(file, set())
+    return sorted(found)
 
 
 def _batches(index: EvidenceIndex, paths: list[str]) -> Iterable[list[str]]:
@@ -621,52 +904,85 @@ def _use(path: str, node: ast.AST, module: _Module) -> Interference:
     return Interference("use", path, getattr(node, "lineno", 1), f"takes it where the search does not follow: {_short(shown)}")
 
 
-def _imports(index: EvidenceIndex, importer: str, path: str, objects: _Objects) -> list[tuple[str | None, Interference]]:
-    """Each use another module makes of a name of module ``path`` that the search does not follow.
+def _imports(index: EvidenceIndex, importer: str, path: str, objects: _Objects) -> list[tuple[str | None, str, Interference]]:
+    """Each use another module makes of a name of module ``path``, or of a module that holds it, that the search does not follow.
 
-    By that name, or None for a use that may take any of them: what each agent
-    of the module is asked about is read once, whichever agent asks first.
+    By that name and how (``value``; ``called`` for a call of it whose result
+    goes to a consumer), or None for a use that may take any of them: what
+    each agent of the module is asked about is read once, whichever agent
+    asks first.
     """
 
     return list(_imported(index, importer, path, objects))
 
 
-def _imported(index: EvidenceIndex, importer: str, path: str, objects: _Objects) -> Iterable[tuple[str | None, Interference]]:
+def _imported(index: EvidenceIndex, importer: str, path: str, objects: _Objects) -> Iterable[tuple[str | None, str, Interference]]:
     module = _module(index, importer)
     if module is None:
-        yield None, Interference("use", importer, 1, "may use it, and the search could not read it again")
+        yield None, "value", Interference("use", importer, 1, "may use it, and the search could not read it again")
         return
     if index.modules is None:
         return
     for node in ast.walk(module.tree):
         if isinstance(node, ast.ImportFrom):
             yield from _from_import(index, importer, path, objects, module, node)
-    yield from ((name, _use(importer, use, module)) for name, use in module.module_uses(objects))
+    yield from ((name, how, _use(importer, use, module)) for name, how, use in module.module_uses(objects))
+    # Its own namespace, which holds what it imports, as a value.
+    yield from ((None, "value", _use(importer, call, module)) for call in module.namespace_calls())
 
 
 def _from_import(
     index: EvidenceIndex, importer: str, path: str, objects: _Objects, module: _Module, node: ast.ImportFrom
-) -> Iterable[tuple[str | None, Interference]]:
-    """What one ``from … import …`` does with the agent's module: a name of it imported, or every name of an object that holds it."""
+) -> Iterable[tuple[str | None, str, Interference]]:
+    """What one ``from … import …`` does with a module that holds the agent: a name of it imported, or every name."""
 
     assert index.modules is not None
     source = module.scan._relative(node) if node.level else node.module or ""
-    if path not in index.modules(source):
-        if any(alias.name == "*" for alias in node.names) and objects.of(source):
-            # Every name of a module object that holds it: a module it binds among them.
-            yield None, Interference("use", importer, node.lineno, f"imports every name of {source.lstrip('/')}, and may hand it on")
+    if path in index.modules(source):
+        yield from _from_agent_module(index, importer, module, node)
+        return
+    if not objects.of(source):
         return
     for alias in node.names:
-        if alias.name == "*":
-            yield None, Interference("use", importer, node.lineno, "imports every name of its module, and may hand it on")
+        if alias.name == "*" or _dunder(alias.name):
+            # Every name of a module object that holds it, or its namespace.
+            yield None, "value", Interference("use", importer, node.lineno, f"imports {alias.name} of {source.lstrip('/')}, which may hand it on")
+        elif not any(objects.step(member, alias.name) for member in objects.of(source)):
+            yield from _looked_into(importer, module, alias)
+
+
+def _from_agent_module(
+    index: EvidenceIndex, importer: str, module: _Module, node: ast.ImportFrom
+) -> Iterable[tuple[str | None, str, Interference]]:
+    """What one ``from <the agent's module> import …`` does with each name it imports."""
+
+    for alias in node.names:
+        if alias.name == "*" or _dunder(alias.name):
+            yield None, "value", Interference("use", importer, node.lineno, f"imports {alias.name} of its module, and may hand it on")
             continue
+        yield from _looked_into(importer, module, alias)
         if importer not in index.imported_paths and escape_line(module.tree, node.lineno, alias.name):
             continue  # It hands it to the framework's own consumers alone.
         # Anything else: the consumers' alone is not all it does, or another module imports this one.
-        uses = [use for use in module.imported_uses(alias.asname or alias.name, alias) if not module.consumed(use)]
-        yield from ((alias.name, _use(importer, use, module)) for use in uses)
-        if not uses:
-            yield alias.name, Interference("use", importer, node.lineno, f"imports {alias.name}, and may hand it on")
+        yielded = False
+        for use in module.imported_uses(alias.asname or alias.name, alias):
+            if module.consumed(use):
+                continue
+            parent = module.parents.get(use)
+            called = isinstance(parent, ast.Call) and parent.func is use and module.consumed(parent)
+            yield alias.name, "called" if called else "value", _use(importer, use, module)
+            yielded = True
+        if not yielded:
+            yield alias.name, "value", Interference("use", importer, node.lineno, f"imports {alias.name}, and may hand it on")
+
+
+def _looked_into(importer: str, module: _Module, alias: ast.alias) -> Iterable[tuple[str | None, str, Interference]]:
+    """A name of a module that holds the agent, imported: a dunder of it or a look into it reaches that module's names."""
+
+    for use in module.imported_uses(alias.asname or alias.name, alias):
+        looked = module.dunder_after(use) or (use if module.looks_into(use) else None)
+        if looked is not None:
+            yield None, "value", _use(importer, looked, module)
 
 
 __all__ = ["unfollowed_uses"]

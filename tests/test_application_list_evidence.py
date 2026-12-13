@@ -383,12 +383,38 @@ OUTSIDE = {
     "its module's name read": ({"main.py": "import pkg.app\n\nprint(pkg.app.__name__, pkg.__file__)\n"}, STATED_FREE),
     "a package's submodule under another name": ({"pkg/__init__.py": "def __getattr__(name):\n    if name == 'agent_module':\n        from . import app\n        return app\n    raise AttributeError(name)\n"}, CAVEAT),
     "a package's function giving back its submodule": ({"pkg/__init__.py": "def load(name):\n    if name == 'app':\n        from . import app\n        return app\n    raise AttributeError(name)\n"}, CAVEAT),
+    # #1250 round 7: every appearance of an object that holds it must be a form the search understands.
+    "__import__ of its package": ({"x.py": "import vendor_lib\nvendor_lib.keep(__import__('pkg.app').app.src)\n"}, CAVEAT),
+    "importlib.__import__ with a fromlist": ({"x.py": "import importlib\nimport vendor_lib\nm = importlib.__import__('pkg.app', fromlist=['src'])\nvendor_lib.keep(m.src)\n"}, CAVEAT),
+    "builtins.__import__": ({"x.py": "import builtins\nimport vendor_lib\nvendor_lib.keep(builtins.__import__('pkg.app', fromlist=['src']).src)\n"}, CAVEAT),
+    "a computed import": ({"x.py": "import importlib\nimport vendor_lib\nNAME = 'app'\nvendor_lib.keep(importlib.import_module('pkg.' + NAME).src)\n"}, CAVEAT),
+    "a computed import of a package that holds nothing": ({"plug/__init__.py": "", "plug/p.py": "", "x.py": "import importlib\nNAME = 'p'\nimportlib.import_module('plug.' + NAME)\n"}, STATED_FREE),
+    "a computed sys.modules key": ({"x.py": "import sys\nimport pkg.app\nimport vendor_lib\nNAME = 'app'\nvendor_lib.keep(sys.modules['pkg.' + NAME].src)\n"}, CAVEAT),
+    "every module in sys.modules": ({"x.py": "import sys\nfor m in list(sys.modules.values()):\n    print(m)\n"}, CAVEAT),
+    "a star import of a module that holds it": ({"main.py": "import pkg.app\n", "x.py": "from main import *\nimport vendor_lib\nvendor_lib.keep(pkg.app.src)\n"}, CAVEAT),
+    "a star import of one, two levels": ({"main.py": "import pkg.app\n", "mid.py": "from main import *\n", "x.py": "from mid import *\nimport vendor_lib\nvendor_lib.keep(pkg.app.src)\n"}, CAVEAT),
+    "a star import of its module": ({"x.py": "from pkg.app import *\nimport vendor_lib\nvendor_lib.keep(src)\n"}, CAVEAT),
+    "a function's globals": ({"x.py": "from pkg.app import read_record as f\nimport vendor_lib\nvendor_lib.keep(f.__globals__['src'])\n"}, CAVEAT),
+    "a function's globals through its module": ({"x.py": "import pkg.app\nimport vendor_lib\nvendor_lib.keep(pkg.app.read_record.__globals__['src'])\n"}, CAVEAT),
+    "a look into a function": ({"x.py": "import os\nimport pkg.app\nimport vendor_lib\nvendor_lib.keep(getattr(pkg.app.read_record, os.environ['A']))\n"}, CAVEAT),
+    "a function of a module that holds it": ({"main.py": "import pkg.app\n\n\ndef helper():\n    return 1\n", "x.py": "from main import helper\nimport vendor_lib\nvendor_lib.keep(helper.__globals__['pkg'])\n"}, CAVEAT),
+    "its function called": ({"x.py": "from pkg.app import read_record\nimport pkg.app\n\nprint(read_record('x'), pkg.app.read_record('y'))\n"}, STATED_FREE),
+    "the namespace of a module that holds it": ({"x.py": "import pkg.app\nimport vendor_lib\nvendor_lib.keep(globals())\n"}, CAVEAT),
+    "a package's module bound under another name": ({"pkg/__init__.py": "import holder_mod as hm\n", "holder_mod.py": "from pkg import app\n", "x.py": "import pkg\nimport vendor_lib\nvendor_lib.keep(pkg.hm.app.src)\n"}, CAVEAT),
+    "a package's __getattr__ whose name is rebound": ({"pkg/__init__.py": "def __getattr__(name):\n    name = 'app'\n    if name == 'app':\n        from . import app\n        return app\n    raise AttributeError(name)\n"}, CAVEAT),
+    "a package's __getattr__ that keeps its name": ({"pkg/__init__.py": "SEEN = []\n\n\ndef __getattr__(name):\n    SEEN.append(name)\n    if name == 'app':\n        from . import app\n        return app\n    raise AttributeError(name)\n"}, CAVEAT),
+    "a package's __getattr__ called by name": ({"pkg/__init__.py": "def __getattr__(name):\n    if name == 'app':\n        from . import app\n        return app\n    raise AttributeError(name)\n\n\nheld = __getattr__('app')\n"}, CAVEAT),
+    "a package's __getattr__ imported by name": ({"pkg/__init__.py": "def __getattr__(name):\n    if name == 'app':\n        from . import app\n        return app\n    raise AttributeError(name)\n", "x.py": "from pkg import __getattr__ as g\nimport vendor_lib\nvendor_lib.keep(g('app').src)\n"}, CAVEAT),
+    "a package's __getattr__ under another test": ({"pkg/__init__.py": "def __getattr__(name):\n    if name != 'app':\n        from . import app\n        return app\n    raise AttributeError(name)\n"}, CAVEAT),
+    "a class's __getattr__ in a package": ({"pkg/__init__.py": "class Lazy:\n    @staticmethod\n    def __getattr__(name):\n        if name == 'app':\n            from . import app\n            return app\n        raise AttributeError(name)\n"}, CAVEAT),
+
     "a package's every attribute its submodule": ({"pkg/__init__.py": "def __getattr__(name):\n    from . import app\n    return app\n"}, CAVEAT),
     # A class from a base of another module that may stand in for another object.
     "a local class from a stand-in base elsewhere": ({"base.py": "class Base:\n    def __getattr__(self, name):\n        return getattr(self.held, name)\n", "main.py": "from base import Base\n\n\nclass Proxy(Base):\n    pass\n\n\nProxy().tools.pop(0)\n"}, CAVEAT),
     "a local class from a plain base elsewhere": ({"base.py": "class Base:\n    pass\n", "main.py": "from base import Base\n\n\nclass Proxy(Base):\n    pass\n\n\nproxy = Proxy()\nproxy.tools.pop(0)\n"}, STATED_FREE),
-    # A package's own `__getattr__` giving back its submodule (an import of it binds that anyway); any other function's `return` hands it on.
-    "a package's lazy submodule": ({"pkg/__init__.py": "def __getattr__(name):\n    if name == 'app':\n        from . import app\n        return app\n    raise AttributeError(name)\n"}, STATED_FREE),
+    # A package's own `__getattr__` giving back its submodule hands the module on too (#1250 round 7: a
+    # consumer call beside the construction would otherwise state what the reader's stop there withheld).
+    "a package's lazy submodule": ({"pkg/__init__.py": "def __getattr__(name):\n    if name == 'app':\n        from . import app\n        return app\n    raise AttributeError(name)\n"}, CAVEAT),
     "a package's submodule handed on": ({"pkg/__init__.py": "def load():\n    from . import app\n    return app\n"}, CAVEAT),
     "the module's other names": ({"main.py": "import ext\nimport pkg.app\n\next.run(pkg.app.read_record, pkg.__name__)\n"}, STATED_FREE),
     # A copy with lists of its own runs in its place: a caveat, as a copy, not a change of its list.
@@ -452,6 +478,8 @@ def test_a_name_only_spelled_like_the_agent_is_not_the_agent(tmp_path, framework
 @pytest.mark.parametrize(
     ("name", "other", "said"),
     [
+        # #1250 round 7: a class only named like an agent is no agent class, nor is it placed.
+        ('"src"', 'class FakeAgent:\n    def __init__(self, name):\n        self.name = name\n\n\nua = FakeAgent(name="src")\n', STATED_FREE),
         ('"src"', "", STATED_FREE),
         # #1250 round 6: another call given the same `name=` is no agent's construction.
         ('"src"', 'TOOL = dict(name="src")\n', STATED_FREE),
@@ -475,17 +503,109 @@ def test_an_agent_whose_construction_is_not_placed_keeps_a_caveat(tmp_path, name
     assert all(not caveat["at"].endswith(":1") for caveat in row["caveats"])
 
 
-def test_an_agent_placed_at_a_call_that_is_not_its_construction_is_not_followed_there(tmp_path):
+@pytest.mark.parametrize(
+    "other",
+    [
+        'other = make(name="src")',
+        # #1250 round 7: by its spelling only.
+        'class FakeAgent:\n    def __init__(self, name):\n        self.name = name\n\n\nother = FakeAgent(name="src")',
+    ],
+)
+def test_an_agent_placed_at_a_call_that_is_not_its_construction_is_not_followed_there(tmp_path, other):
     # #1250 round 6: `_built_as` placed the agent at any call given its name; another call's variable was
     # then taken for it, and the agent's own uses were not looked at.
     def agent(text):
-        return text.replace('src = Agent(name="src"', 'NAME = "s" + "rc"\nother = make(name="src")\nsrc = Agent(name=NAME') + (
+        return text.replace('src = Agent(name="src"', f'NAME = "s" + "rc"\n{other}\nsrc = Agent(name=NAME') + (
             "\nimport vendor_lib\nvendor_lib.keep(src)\n"
         )
 
     row, status = outside(tmp_path, "adk", {}, agent=agent)
     assert _said(row, status) == CAVEAT
     assert any("vendor_lib.keep(src)" in caveat["reason"] for caveat in row["caveats"])
+
+
+def _built(shape: str):
+    """Build the agent of `pkg/app.py` as ``shape`` says, ``CTOR`` standing for its construction (#1250 round 7)."""
+
+    def agent(text: str) -> str:
+        line = next(line for line in text.splitlines() if line.startswith("src = Agent("))
+        return text.replace(line, BUILT[shape].replace("CTOR", line.removeprefix("src = ")))
+
+    return agent
+
+
+#: How the agent's module may build it: each followed to every load of the names it is bound to.
+BUILT = {
+    "a factory": "def make():\n    return CTOR\n\n\nsrc = make()",
+    "a factory through a local": "def make():\n    built = CTOR\n    return built\n\n\nsrc = make()",
+    "a factory's factory": "def make():\n    return CTOR\n\n\ndef again():\n    return make()\n\n\nsrc = again()",
+    "a global set in a function": "src = None\n\n\ndef init():\n    global src\n    src = CTOR\n\n\ninit()",
+    "a conditional": "import os\nsrc = CTOR if os.getenv('X') else None",
+    "an alias": "_built = CTOR\nsrc = _built",
+}
+
+
+@FRAMEWORKS
+@pytest.mark.parametrize("built", sorted(BUILT))
+@pytest.mark.parametrize(("sink", "said"), [("import vendor_lib\nvendor_lib.keep(src)", CAVEAT), ("print(src.name)", STATED_FREE)])
+def test_an_agent_is_followed_however_its_module_builds_it(tmp_path, framework, built, sink, said):
+    # #1250 round 7: a factory's call, a global set in a function, an alias are each the agent.
+    assert _said(*outside(tmp_path, framework, {}, RUNS[framework] + "\n" + sink, agent=_built(built))) == said
+
+
+@FRAMEWORKS
+@pytest.mark.parametrize(
+    ("code", "said"),
+    [
+        ("import vendor_lib\nvendor_lib.keep(make())", CAVEAT),
+        ("import vendor_lib\nvendor_lib.register(make)", CAVEAT),
+        ("import functools\nmake = functools.cache(make)", CAVEAT),
+        ("print(make().name)", STATED_FREE),
+    ],
+)
+def test_a_factory_is_followed_to_every_call_of_it(tmp_path, framework, code, said):
+    assert _said(*outside(tmp_path, framework, {}, RUNS[framework] + "\n" + code, agent=_built("a factory"))) == said
+
+
+@FRAMEWORKS
+@pytest.mark.parametrize(
+    ("shape", "said"),
+    [
+        ("@staticmethod\ndef make():\n    return CTOR\n\n\nsrc = make()", CAVEAT),
+        ("class Factory:\n    def make(self):\n        return CTOR\n\n\nsrc = Factory().make()", CAVEAT),
+        ("def make():\n    yield CTOR\n\n\nsrc = next(make())", CAVEAT),
+        ("make = lambda: CTOR\nsrc = make()", CAVEAT),
+    ],
+)
+def test_a_factory_the_search_cannot_follow_leaves_a_caveat(tmp_path, framework, shape, said):
+    BUILT["case"] = shape
+    try:
+        row, status = outside(tmp_path, framework, {}, agent=_built("case"))
+    finally:
+        del BUILT["case"]
+    assert _said(row, status) != STATED_FREE
+
+
+@FRAMEWORKS
+@pytest.mark.parametrize(
+    ("main", "said"),
+    [
+        ("from pkg.app import make\nimport vendor_lib\n\nsrc = make()\nvendor_lib.keep(src)\n", CAVEAT),
+        ("RUNNER\nfrom pkg.app import make\nRUNMAKE", STATED_FREE),
+    ],
+)
+def test_a_factory_called_in_another_module_is_held_to_the_consumers_rule(tmp_path, framework, main, said):
+    main = main.replace("RUNNER", RUNNER[framework]).replace("RUNMAKE", IMPORTED_RUN[framework].replace("src", "make()"))
+    assert _said(*outside(tmp_path, framework, {"main.py": main}, agent=_built("a factory"))) == said
+
+
+@FRAMEWORKS
+def test_an_agents_own_module_object_is_followed(tmp_path, framework):
+    # #1250 round 7: the agent's module may reach itself (`import pkg.app as me`).
+    def agent(text):
+        return text + "\nimport pkg.app as me\nimport vendor_lib\nvendor_lib.keep(me.src)\n"
+
+    assert _said(*outside(tmp_path, framework, {}, agent=agent)) != STATED_FREE
 
 
 #: What the agent's own module does with it beside a run, which the search answers.

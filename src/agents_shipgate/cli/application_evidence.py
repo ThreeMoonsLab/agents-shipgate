@@ -514,6 +514,8 @@ class EvidenceIndex:
     name_imports: dict[str, list[tuple[str, str, str]]] = field(default_factory=dict, repr=False)
     #: What ``application_uses`` worked out once per search, by key.
     memo: dict[Any, Any] = field(default_factory=dict, repr=False)
+    #: ``module -> where it may load a module by a name built at run time`` (``_ModuleScan.loader_sites``).
+    loader_sites: dict[str, list[tuple[int, str, str | None, str | None]]] = field(default_factory=dict, repr=False)
     #: ``(path, object, size)`` of every tracked link, test code aside, and a
     #: reader of their blobs (#1250 review; the design of #1148's caller search).
     links: list[tuple[str, str, int]] = field(default_factory=list, repr=False)
@@ -521,8 +523,10 @@ class EvidenceIndex:
     _linked: dict[str, str | None] | None = field(default=None, repr=False)
 
     def linked(self) -> dict[str, str | None]:
-        """``link -> the repository path it leads to`` (``""`` for the root), for each tracked link that
-        leads into the repository; None for a link that was not read, or not followed within ``MAX_LINK_STEPS``.
+        """``link -> the repository path it leads to`` (``""`` for the root), for each tracked link; None
+        for one whose path in the repository is not known: not read, not followed within
+        ``MAX_LINK_STEPS``, leaving the repository (it may come back in by the checkout's own name or an
+        absolute path, ``pkg_link -> ../proj/pkg``), or in a loop.
 
         From the links' own blobs: nothing on disk is opened, followed or
         asked. Ends, in memory and time bounded by the links' bytes and
@@ -536,14 +540,11 @@ class EvidenceIndex:
             budget = [MAX_LINK_STEPS]
             self._linked = {}
             for path, _, _ in sorted(self.links):
-                # Unread, or not followed within the bound: None, which leaves
-                # the search open. Out of the repository, or in a loop the
-                # system would refuse too: no path of it, so not kept.
+                # Unread, not followed within the bound, out of the repository
+                # (which a path may come back into: #1250 review) or in a loop:
+                # None, which leaves the search open.
                 led = _led_to(path, texts, budget) if path in texts else _UNFOLLOWED
-                if led is _UNFOLLOWED:
-                    self._linked[path] = None
-                elif isinstance(led, str):
-                    self._linked[path] = led
+                self._linked[path] = led if isinstance(led, str) else None
         return self._linked
 
     def rebinding(self, family: str, roots: set[str], *, path_changed: bool = False) -> list[Interference]:
@@ -665,6 +666,43 @@ def build_index(
 
 #: What :func:`_led_to` answers for a link it did not follow within its bound.
 _UNFOLLOWED = object()
+#: Calls that load a module, or look one up, by a name or path (#1250 review; #1148's list).
+LOADERS = frozenset({
+    "import_module", "__import__", "load_module", "module_from_spec", "spec_from_file_location", "spec_from_loader",
+    "load_source", "load_compiled", "load_package", "run_path", "run_module", "getmodule", "resolve_name", "locate",
+    "SourceFileLoader", "SourcelessFileLoader", "zipimporter",
+})
+#: Modules whose attributes load modules or reach every module.
+_MACHINERY = frozenset({"importlib", "imp", "runpy", "pkgutil", "zipimport", "sys", "builtins", "pydoc"})
+_FORMAT_FIELD = re.compile(r"\{[^{}]*\}")
+_PERCENT_FIELD = re.compile(r"%(?:\([^()]*\))?[-#0 +]*(?:\*|[1-9]\d*)?(?:\.(?:\*|\d+))?[a-zA-Z]")
+
+
+def literal_start(node: ast.expr) -> str | None:
+    """The literal text a string computed at run time starts with: ``f"plug.{name}"``,
+    ``"plug." + name``, ``"plug.{}".format(name)``, ``"plug.%s" % name`` (#1148's reading)."""
+
+    # Ends: each step descends to a ``+``'s left operand.
+    while isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        node = node.left
+    if isinstance(node, ast.Constant):
+        return node.value if isinstance(node.value, str) else None
+    if isinstance(node, ast.JoinedStr):
+        first = node.values[0] if node.values else None
+        return first.value if isinstance(first, ast.Constant) and isinstance(first.value, str) else None
+    if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "format":
+        template, fields = node.func.value, _FORMAT_FIELD
+    elif isinstance(node, ast.BinOp) and isinstance(node.op, ast.Mod):
+        template, fields = node.left, _PERCENT_FIELD
+    else:
+        return None
+    if not (isinstance(template, ast.Constant) and isinstance(template.value, str)):
+        return None
+    return fields.split(template.value, 1)[0]
+#: What separates a link target's parts: a link made on Windows spells them with ``\\`` (#1252 review).
+_LINK_PARTS = re.compile(r"[/\\]")
+#: An absolute target: from the root, a drive, or a network share.
+_ABSOLUTE_TARGET = re.compile(r"[/\\]|[A-Za-z]:")
 
 
 def _led_to(path: str, links: dict[str, str], budget: list[int]) -> str | object | None:
@@ -679,7 +717,7 @@ def _led_to(path: str, links: dict[str, str], budget: list[int]) -> str | object
 
     #: The path so far, each prefix of it spelled once.
     at: list[str] = []
-    pending = path.split("/")[::-1]
+    pending = _LINK_PARTS.split(path)[::-1]
     followed = 0
     # Ends: each step pops a part, and parts are added only by following a
     # link, at most ``MAX_LINKS_FOLLOWED + 1`` times, each by at most
@@ -702,9 +740,9 @@ def _led_to(path: str, links: dict[str, str], budget: list[int]) -> str | object
                 at.append(spelled)
                 continue
             followed += 1
-            if target.startswith("/") or followed > MAX_LINKS_FOLLOWED:
+            if _ABSOLUTE_TARGET.match(target) or followed > MAX_LINKS_FOLLOWED:
                 return None
-            pending.extend(target.split("/")[::-1])
+            pending.extend(_LINK_PARTS.split(target)[::-1])
     return at[-1] if at else ""
 
 
@@ -806,6 +844,8 @@ def _record_bindings(index: EvidenceIndex, scans: dict[str, _ModuleScan]) -> Non
         bound = {name: {target for target in targets if target} for name, targets in scan.import_targets.items()}
         index.import_binds[path] = {name: targets for name, targets in bound.items() if targets}
         index.name_imports[path] = list(scan.local_imports)
+        if scan.loader_sites:
+            index.loader_sites[path] = list(scan.loader_sites)
 
 
 def _plain_class(
@@ -971,6 +1011,41 @@ def _attribute_chain(value: ast.expr) -> tuple[str | None, list[str]]:
     return (value.id if isinstance(value, ast.Name) else None), chain[::-1]
 
 
+def constructs_agent(tree: ast.Module, path: str = "") -> Callable[[ast.expr], bool]:
+    """Whether a callee is the framework's agent constructor (by what its import names: ``Agent``,
+    ``LlmAgent as Llm``, ``ga.Agent``), or a class this module defines that derives from one through
+    its own classes. A class only named like one (``FakeAgent``) is neither (#1250 review)."""
+
+    scan = _ModuleScan(path, tree, set())
+    scan._bind_imports()
+
+    def framework_class(func: ast.expr) -> bool:
+        root, chain = _attribute_chain(func)
+        if root is None or root not in scan.framework:
+            return False
+        return ".".join([scan.framework[root][1], *chain]).rsplit(".", 1)[-1].endswith("Agent")
+
+    bases = {node.name: node.bases for node in ast.walk(tree) if isinstance(node, ast.ClassDef)}
+    derived: set[str] = set()
+    grown = True
+    while grown:  # Ends: each round that continues adds one of the module's classes.
+        grown = False
+        for name, listed in bases.items():
+            if name not in derived and any(
+                framework_class(base.value if isinstance(base, ast.Subscript) else base)
+                or isinstance(base, ast.Name) and base.id in derived
+                for base in listed
+            ):
+                derived.add(name)
+                grown = True
+
+    def constructs(func: ast.expr) -> bool:
+        func = func.value if isinstance(func, ast.Subscript) else func
+        return framework_class(func) or isinstance(func, ast.Name) and func.id in derived and func.id not in scan.imported
+
+    return constructs
+
+
 def _last_name(node: ast.expr) -> str:
     """``C`` of ``a.b.C``; empty for an expression that ends in no name."""
 
@@ -1008,9 +1083,13 @@ class _ModuleScan:
         self.framework: dict[str, tuple[str, str]] = {}
         #: name -> (module, original name) for names imported from elsewhere.
         self.imported: dict[str, tuple[str, str, bool]] = {}
+        self._parents: dict[int, ast.AST] | None = None
         self.sys_names: set[str] = set()
         self.sys_attrs: dict[str, str] = {}
         self.builtins_names: set[str] = set()
+        #: Where a module may be loaded or looked up by a name built at run time, for the uses
+        #: search: ``(line, how, the module's name if literal, the literal start of it if not)``.
+        self.loader_sites: list[tuple[int, str, str | None, str | None]] = []
         #: Names assigned from a framework agent construction in this module.
         self.agents: set[str] = set()
         #: Classes this module defines, and those that derive from no agent class.
@@ -1185,6 +1264,7 @@ class _ModuleScan:
                 looked_up = self._looked_up(node)
                 if looked_up is not None:
                     self.import_names.append(looked_up)
+            self._loader_site(node)
 
     def forget_tree(self) -> None:
         """Drop the syntax tree once scanned: linking the modules reads only what the scan recorded.
@@ -1194,6 +1274,7 @@ class _ModuleScan:
 
         self.tree = ast.Module(body=[], type_ignores=[])
         self._binding_sites = None
+        self._parents = None
 
     def _local_exports(self) -> None:
         for node in self.tree.body:
@@ -1523,6 +1604,85 @@ class _ModuleScan:
         if dotted is not None and name is not None:
             # The agent it names is that module's no more (``app.agent = harden(app.agent)``).
             self._add("binding", receiver, f"gives {_short(receiver)}.{name} another value", target=name, module=dotted)
+
+    def _loader_site(self, node: ast.AST) -> None:
+        """Record where a module may be loaded or looked up by a name the search does not read
+        (#1250 review): a loader's call (``__import__``, ``importlib.import_module``, ``runpy``, …),
+        ``sys.modules`` read other than by one literal key, ``getattr`` of a machinery module, and
+        ``__import__`` or ``__builtins__`` as a value. ``importlib.import_module`` and
+        ``sys.modules`` by a whole literal name are imports the scan records already.
+        """
+
+        if isinstance(node, ast.Call):
+            func = node.func
+            spelled = func.id if isinstance(func, ast.Name) else func.attr if isinstance(func, ast.Attribute) else None
+            if spelled in LOADERS:
+                literal, start = self._loaded_name(node)
+                if not (spelled == "import_module" and literal is not None):
+                    self.loader_sites.append((node.lineno, spelled, literal, start))
+            elif spelled == "getattr" and node.args and self._machinery(node.args[0]):
+                attribute = node.args[1] if len(node.args) > 1 else None
+                literal = attribute.value if isinstance(attribute, ast.Constant) and isinstance(attribute.value, str) else None
+                if literal is None or literal in LOADERS | {"modules", "__import__", "__dict__"}:
+                    self.loader_sites.append((node.lineno, "getattr", None, None))
+        elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load) and node.id in {"__import__", "__builtins__"}:
+            parent = self._parent_of(node)
+            if not (isinstance(parent, ast.Call) and parent.func is node):
+                self.loader_sites.append((node.lineno, node.id, None, None))
+        elif isinstance(node, ast.Attribute) and self._is_sys(node, "modules") or (
+            isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load) and self.sys_attrs.get(node.id) == "modules"
+        ):
+            parent = self._parent_of(node)
+            by_key = isinstance(parent, ast.Subscript) and parent.value is node and self._looked_up(parent) is not None
+            grand = self._parent_of(parent) if isinstance(parent, ast.Attribute) else None
+            by_get = (
+                isinstance(parent, ast.Attribute) and parent.attr == "get"
+                and isinstance(grand, ast.Call) and self._looked_up(grand) is not None
+            )
+            if not (by_key or by_get):
+                self.loader_sites.append((node.lineno, "sys.modules", None, None))
+
+    def _loaded_name(self, call: ast.Call) -> tuple[str | None, str | None]:
+        """The module a loader's call names, if its first argument is a literal; else the literal start of it."""
+
+        if not call.args:
+            return None, None
+        first = call.args[0]
+        package = call.args[1] if len(call.args) > 1 else next((kw.value for kw in call.keywords if kw.arg == "package"), None)
+        if isinstance(first, ast.Constant) and isinstance(first.value, str):
+            return self._relative_name(first.value, package), None
+        start = literal_start(first)
+        return None, None if start is None else self._relative_name(start, package)
+
+    def _relative_name(self, name: str, package: ast.expr | None) -> str | None:
+        """A name a loader resolves against ``package``: only this module's own (``__name__``,
+        ``__package__``) is read; a relative one against anything else is not known."""
+
+        if not name.startswith("."):
+            return name
+        if not (isinstance(package, ast.Name) and package.id in {"__name__", "__package__"}):
+            return None
+        own = PurePosixPath(self.path)
+        parts = list(own.parent.parts) if own.name == "__init__.py" or package.id == "__package__" else [*own.parent.parts, own.stem]
+        dots = len(name) - len(name.lstrip("."))
+        parts = parts[: len(parts) - (dots - 1)] if dots > 1 else parts
+        rest = name[dots:]
+        return ".".join([*parts, rest]) if rest else ".".join(parts) + "."
+
+    def _machinery(self, node: ast.expr) -> bool:
+        """A name bound to a module that loads modules or reaches every module: ``importlib``, ``builtins``, …"""
+
+        if not isinstance(node, ast.Name):
+            return False
+        if node.id in self.sys_names | self.builtins_names | {"__builtins__"}:
+            return True
+        module = self.imported.get(node.id)
+        return module is not None and not module[1] and module[0].split(".", 1)[0] in _MACHINERY
+
+    def _parent_of(self, node: ast.AST | None) -> ast.AST | None:
+        if self._parents is None:
+            self._parents = {id(child): parent for parent in ast.walk(self.tree) for child in ast.iter_child_nodes(parent)}
+        return None if node is None else self._parents.get(id(node))
 
     def _reaches_exec(self, node: ast.AST) -> bool:
         """Whether ``node`` may reach ``exec`` or ``eval``: any load of either name (``e = exec``

@@ -345,10 +345,15 @@ def test_nonlocal_follows_the_outer_function_binding(repo):
     # #1147 part 2: the caller census of the nested builder stops at 'inner'
     # (agent.py:8), but nothing in the repository rebinds a framework name,
     # so the row is stated; the definition is the outer function's import.
-    assert result["comparison_status"] == "compared", result["head"]["coverage_gaps"]
+    # The agent is given back by `outer`, which nothing in the repository
+    # calls: where it goes is not seen, a caveat (#1250 round 7).
+    assert result["comparison_status"] == "partial", result["head"]["coverage_gaps"]
     [row] = result["rows"]
     assert (row["agent"], row["tool"], row["change"]) == ("agent", "lookup", "changed")
     assert row["after"]["definition"]["source"] == "support.py"
+    assert [caveat["reason"].split(": ", 1)[1].split(";")[0] for caveat in row["caveats"]][:1] == [
+        "agent.py:13 takes it where the search does not follow: return inner()"
+    ]
 
 
 @pytest.mark.parametrize(
