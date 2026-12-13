@@ -1802,12 +1802,19 @@ LINKS = {
     "to_a_document": ({"CLAUDE.md": "AGENTS.md"}, None),
     "to_other_code": ({"app/lib": "../other"}, None),
     "to_another_module_of_its_package": ({"app/x.py": "../svc/other.py"}, None),
-    "out_of_the_repository": ({"ext": "../elsewhere/svc", "abs": "/opt/svc"}, None),
-    "in_a_circle": ({"a": "b", "b": "a", "c": "c/d"}, None),
     # Written on Windows (#1148 review round 8).
     "with_backslashes": ({"app/lib": "..\\svc"}, "app/lib is a link to svc"),
-    # An absolute path is outside the repository: the answer's assumption names it.
-    "to_an_absolute_path": ({"services/a/svc": "/srv/app/svc", "w": "C:\\app\\svc", "u": "\\\\host\\svc"}, None),
+}
+#: Links whose path in the repository is not known, by #1250's shared reading
+#: (round 10): out of the repository (which a path may come back into), in a
+#: loop, or to an absolute path, a drive-relative one included. One by a name
+#: an import may use leaves the search open; one no import may name does not.
+UNKNOWN_LINKS = {
+    "out_of_the_repository": ({"ext": "../elsewhere/svc", "abs": "/opt/svc"}, "abs"),
+    "in_a_circle": ({"a": "b", "b": "a", "c": "c/d"}, "a"),
+    "to_an_absolute_path": ({"services/a/svc": "/srv/app/svc", "w": "C:\\app\\svc", "u": "\\\\host\\svc"}, "services/a/svc"),
+    "to_a_drive_relative_path": ({"app/svc": "C:svc"}, "app/svc"),
+    "named_as_no_import_may": ({"docs/logo.png": "/srv/logo.png", "bin/run-agent": "../../tools/run", "my-lib": "/opt/lib"}, None),
 }
 
 
@@ -1818,6 +1825,16 @@ def test_a_link_that_leads_to_a_builder_leaves_the_search_open(case):
     index.links = [(path, path, len(target)) for path, target in links.items()]
     index.read_links = lambda pending: {path: links[path] for path, _, _ in pending}
     expected = None if named is None else f"{named}, which is not followed"
+    assert index.outside_callers([("svc/builders.py", "build")], "svc") == ([], expected)
+
+
+@pytest.mark.parametrize("case", sorted(UNKNOWN_LINKS))
+def test_a_link_whose_path_is_not_known_leaves_the_search_open_by_an_importable_name(case):
+    links, named = UNKNOWN_LINKS[case]
+    index = _searchable({"lib/api.py": "from svc.builders import build\n"})
+    index.links = [(path, path, len(target)) for path, target in links.items()]
+    index.read_links = lambda pending: {path: links[path] for path, _, _ in pending}
+    expected = None if named is None else f"where the link {named} leads is not known"
     assert index.outside_callers([("svc/builders.py", "build")], "svc") == ([], expected)
 
 
@@ -1865,7 +1882,8 @@ COSTLY_LINKS = {
     # system's bound, the rest through more links than it follows.
     "a_chain": (
         {**{f"l{n}": f"l{n + 1}" for n in range(3_000)}, "l3000": "svc"},
-        "l2961 is a link to svc, which is not followed",
+        # Past the 40 links the system follows, where it leads is not known (#1250's shared reading).
+        "where the link l0 leads is not known",
     ),
     # Deep targets, each walked in full (2,002 parts), within the bound...
     "deep_targets": ({f"l{n:03}": "a/" * 2_000 + "svc" for n in range(99)}, None),
@@ -2334,7 +2352,7 @@ def test_the_answer_states_what_the_outside_search_cannot_see(repo):
         "a Dockerfile",
         "a config file that names a module and no builder",
         "docker-compose's own build key names none",
-        "a link to an absolute path",
+        "a link whose name no import may use",
         "a name only test code binds to a builder",
         "imported under another prefix, then re-exported, star-imported or handed to other code",
     ):

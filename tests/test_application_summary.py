@@ -629,10 +629,12 @@ def test_the_goldens_answer_what_the_change_lets_each_agent_do():
     attest = findings["jpka_attest-3"][0]
     assert attest.startswith("attest_orchestrator [partial]: +recall_firm_memory, +remember_firm_finding")
     attest_text = (GOLDENS / "jpka_attest-3.txt").read_text(encoding="utf-8")
-    # #1147 part 2: the opaque use at agent.py:35 is the framework's own, so
-    # nothing is in doubt but the answer's one stated assumption.
-    assert attest_text.startswith("Application comparison: compared")
-    assert "read the same on both sides" not in attest_text and "\nAssumed: " in attest_text
+    # #1147 part 2: the opaque use at agent.py:35 is the framework's own; what
+    # stays is its package's `__getattr__`, which gives back the agent's module
+    # (#1250 round 7): both additions are stated, each with that caveat.
+    assert attest_text.startswith("Application comparison: partial")
+    assert "2 rows (2 added; 2 of them stated with caveats)" in attest_text and "\nAssumed: " in attest_text
+    assert "__init__.py:17 takes it where the search does not follow: return agent" in attest_text
     [mis] = [line for line in findings["Tiendat2703_MIS_TALENT-7"] if line.startswith("Finance_Agent_Preflight ")]
     assert "+load_service_catalog" in mis and "~load_and_validate" in mis and "1 caveat below" in mis
     [finance] = [line for line in findings["Tiendat2703_MIS_TALENT-7"] if line.startswith("Finance_Agent ")]

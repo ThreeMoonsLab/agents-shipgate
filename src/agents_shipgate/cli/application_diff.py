@@ -40,6 +40,7 @@ from agents_shipgate.cli.application_evidence import (
     Interference,
     Stop,
     build_index,
+    constructs_agent,
     consumer_line,
     escape_line,
     parse_stop,
@@ -111,7 +112,6 @@ from agents_shipgate.inputs.python_imports import (
     ScopeIndex,
     repository_layout,
 )
-from agents_shipgate.inputs.python_static import dotted_name
 from agents_shipgate.inputs.tool_effects import CLAIM_EFFECTS
 from agents_shipgate.inputs.tool_reach import read_tool_reach
 from agents_shipgate.schemas.manifest import ToolSourceConfig
@@ -2371,7 +2371,7 @@ _OUTSIDE_ASSUMPTION = (
     "virtual-environment directories included), notebooks (read as Run All runs them, to the first "
     "error) and TOML, CFG, INI and YAML files were "
     "searched on both sides, test code aside. Not seen: a call from outside the repository, a "
-    "submodule, a link to an absolute path or another kind of file (JSON, a shell script, a "
+    "submodule, a link whose name no import may use or another kind of file (JSON, a shell script, a "
     "Dockerfile); by a config file that names a module and no builder (docker-compose's own build "
     "key names none); by a name only test code binds to a builder; by a name built at run time "
     "from pieces that spell neither the "
@@ -2556,15 +2556,17 @@ def _built_as(tree: ast.Module, name: str) -> list[int]:
     ``name=``, or, where none is, one assigned to a variable of that name (the reader's identity when the
     ``name=`` is not literal).
 
-    Only a call of a class named like an agent (``Agent``, ``LlmAgent``,
-    ``SequentialAgent``, a subclass ``FooAgent``) counts: a tool or any other
-    call given the same ``name=`` is not one (#1250 review). One of another
-    name is not placed, and keeps its caveat.
+    Only a call of the framework's agent constructor, or of a class this module
+    derives from one, counts (``constructs_agent``): a tool, any other call
+    given the same ``name=``, or a class only named like an agent
+    (``FakeAgent``) is not one (#1250 review). An agent built by a class the
+    module imports from elsewhere is not placed, and keeps its caveat.
     """
 
+    constructs = constructs_agent(tree)
+
     def agent_call(node: ast.AST) -> bool:
-        func = node.func.value if isinstance(node, ast.Call) and isinstance(node.func, ast.Subscript) else getattr(node, "func", None)
-        return isinstance(node, ast.Call) and (dotted_name(func) or "").rsplit(".", 1)[-1].endswith("Agent")
+        return isinstance(node, ast.Call) and constructs(node.func)
 
     named = [
         node.lineno for node in ast.walk(tree)

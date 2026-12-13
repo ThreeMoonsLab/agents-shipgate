@@ -1081,14 +1081,47 @@ def test_a_tied_write_is_set_aside_only_for_another_agent_the_comparison_read():
 
 
 def test_a_helper_is_looked_into_once_and_a_cycle_is_not_taken_for_its_answer():
-    # #1250 round 6: each helper parameter is looked into once per search; a result that leaned on a cycle
-    # (`b` while `a` was still being looked into) is not kept, so `b(agent)` is asked again, and caught.
+    # #1250 rounds 6 and 7: each helper parameter is summarised once per search, and a parameter is followed
+    # only if every parameter it reaches is (`b` reaches `a`, which hands it to `ext.run`): a cycle is no answer.
     from agents_shipgate.cli.application_uses import unfollowed_uses
 
     code = "import ext\n\n\ndef a(agent):\n    b(agent)\n    ext.run(agent)\n\n\ndef b(agent):\n    a(agent)\n\n\na(agent)\nb(agent)\n"
     index = _index({"app.py": "from agents import Agent\nagent = Agent(name='a')\n" + code})
     assert [item.line for item in unfollowed_uses(index, "app.py", {"agent"}, 2)] == [15, 16]
-    assert ("parameter", ("app.py", "a:6", "agent")) in index.memo
+    assert index.memo["helpers"].verdicts[("app.py", "a", 6, "agent")] is False
+    assert list(index.memo["helpers"].tables) == ["app.py"]
+
+
+@pytest.mark.parametrize(("then", "lines"), [("def then(agent):\n", []), ("@wrap\ndef then(agent):\n", [3])])
+def test_a_helper_that_hands_it_to_a_function_the_search_cannot_resolve_is_not_followed(then, lines):
+    # #1250 round 7: every parameter a use reaches must be resolved; a decorated one is not.
+    from agents_shipgate.cli.application_uses import unfollowed_uses
+
+    util = "from ext import wrap\n\n\ndef go(agent):\n    then(agent)\n\n\n" + then + "    print(agent.name)\n"
+    index = _index({"app.py": "from agents import Agent\nfrom util import go\nagent = Agent(name='a')\ngo(agent)\n", "util.py": util})
+    assert [item.line for item in unfollowed_uses(index, "app.py", {"agent"}, 3)] == [4] * bool(lines)
+
+
+@pytest.mark.parametrize("cycle", [True, False])
+def test_a_cycle_of_helpers_that_only_read_it_is_followed(cycle):
+    from agents_shipgate.cli.application_uses import unfollowed_uses
+
+    back = "    a(agent)\n" if cycle else ""
+    code = f"def a(agent):\n    b(agent)\n    print(agent.name)\n\n\ndef b(agent):\n{back}    print(agent.name)\n\n\na(agent)\n"
+    index = _index({"app.py": "from agents import Agent\nagent = Agent(name='a')\n" + code})
+    assert unfollowed_uses(index, "app.py", {"agent"}, 2) == []
+
+
+def test_a_question_past_the_looks_it_may_take_is_not_followed(monkeypatch):
+    # #1250 round 7: the bound's direction is pinned. A clean chain of 6 helpers is followed under the bound, and
+    # not past it.
+    from agents_shipgate.cli import application_uses
+
+    chain = "".join(f"def h{k}(agent):\n    h{k + 1}(agent)\n\n\n" for k in range(5)) + "def h5(agent):\n    print(agent.name)\n\n\nh0(agent)\n"
+    files = {"app.py": "from agents import Agent\nagent = Agent(name='a')\n" + chain}
+    assert application_uses.unfollowed_uses(_index(files), "app.py", {"agent"}, 2) == []
+    monkeypatch.setattr(application_uses, "_HELPER_LOOKS", 3)
+    assert [item.line for item in application_uses.unfollowed_uses(_index(files), "app.py", {"agent"}, 2)] == [27]
 
 
 @pytest.mark.parametrize(
@@ -1115,10 +1148,13 @@ def test_a_class_of_the_module_is_another_object_only_if_no_base_elsewhere_stand
         ({"a": "b", "b": "pkg/app.py"}, {"a": "pkg/app.py", "b": "pkg/app.py"}),
         ({"d/a": "../pkg"}, {"d/a": "pkg"}),
         ({"a": "."}, {"a": ""}),
-        # Out of the repository, or a loop the system refuses too: no path.
-        ({"a": "../outside"}, {}),
-        ({"a": "/etc"}, {}),
-        ({"a": "b", "b": "a"}, {}),
+        # Out of the repository (where a path may come back in), or a loop: not known (#1250 round 7).
+        ({"a": "../outside"}, {"a": None}),
+        ({"a": "/etc"}, {"a": None}),
+        ({"a": "b", "b": "a"}, {"a": None, "b": None}),
+        # A link made on Windows (#1252 review).
+        ({"a": "sub\\..\\pkg"}, {"a": "pkg"}),
+        ({"a": "C:\\pkg"}, {"a": None}),
     ],
 )
 def test_a_link_leads_where_the_system_would_follow_it(links, led):
@@ -1143,8 +1179,59 @@ def test_a_link_the_search_cannot_follow_may_lead_to_the_agent():
         links=[("big", "big", application_evidence.MAX_LINK_BYTES + 1), ("docs", "docs", 3)],
         read_links=lambda pending: {path: "doc" for path, _, _ in pending},
     )
-    found = _through_links(index, "pkg/app.py", 3)
-    assert [(item.path, item.text) for item in found] == [("big", "is a link the search could not follow, which may lead to it")]
+    found = _through_links(index, "pkg/app.py", 3, {"pkg/app.py"})
+    assert [(item.path, item.text) for item in found] == [
+        ("big", "is a link the search could not follow inside the repository, which may lead to it")
+    ]
+
+
+def test_an_agent_class_is_the_frameworks_or_one_its_module_derives_from_it():
+    # #1250 round 7: what places a Google ADK agent; never a class only named like one.
+    from agents_shipgate.cli.application_evidence import constructs_agent
+
+    tree = ast.parse(
+        "from google.adk.agents import Agent, LlmAgent as Llm\nfrom google.adk import agents as ga\n\n\n"
+        "class Base(Agent):\n    pass\n\n\nclass MyAgent(Base):\n    pass\n\n\nclass FakeAgent:\n    pass\n"
+    )
+    constructs = constructs_agent(tree)
+    names = ["Agent", "Llm", "ga.Agent", "ga.LlmAgent", "Base", "MyAgent", "FakeAgent", "OtherAgent", "ga.Runner"]
+    assert [name for name in names if constructs(ast.parse(f"{name}()").body[0].value.func)] == names[:6]
+
+
+def test_more_links_than_the_bound_leave_its_uses_open(monkeypatch):
+    from agents_shipgate.cli import application_uses
+
+    monkeypatch.setattr(application_uses, "MAX_LINKS", 1)
+    index = EvidenceIndex(links=[("a", "a", 1), ("b", "b", 1)], read_links=lambda pending: {"a": "x", "b": "y"})
+    [found] = application_uses._through_links(index, "pkg/app.py", 3, {"pkg/app.py"})
+    assert "holds more than 1" in found.text
+
+
+@pytest.mark.parametrize(
+    ("files", "link", "target", "caveat"),
+    [
+        # #1250 round 7: a link to a module that holds it, or a directory with one.
+        ({"main.py": "from pkg import app\n", "x.py": "from main_link import app\nimport vendor_lib\n\nvendor_lib.keep(app.support_agent)\n"}, "main_link.py", "main.py", True),
+        ({"lib/__init__.py": "from pkg import app\n", "x.py": "from lib_link import app\nimport vendor_lib\n\nvendor_lib.keep(app.support_agent)\n"}, "lib_link", "lib", True),
+        # Out of the repository, where it may come back in.
+        ({}, "pkg_link", "../elsewhere/pkg", True),
+        ({}, "pkg_link", "/opt/pkg", True),
+        # A name no import may use, or a link to a module that holds nothing of it.
+        ({}, "notes.md", "../elsewhere/notes.md", False),
+        ({"other.py": "x = 1\n"}, "other_link.py", "other.py", False),
+    ],
+)
+def test_a_link_to_a_module_that_holds_it_leaves_its_uses_open(repo, files, link, target, caveat):
+    files = {"pkg/__init__.py": "", **files}
+    base = commit(repo, {**files, "pkg/app.py": _readme(BASE_TOOLS)})
+    (repo / link).symlink_to(target)
+    head = commit(repo, {**files, "pkg/app.py": _readme()})
+
+    result = run(repo, base, head, "--scope", "pkg")
+
+    [row] = result["rows"]
+    assert (row["tool"], row["change"]) == ("issue_refund", "added")
+    assert any(link in caveat_["reason"] for caveat_ in row["caveats"]) is caveat
 
 
 @pytest.mark.parametrize("target", ["pkg", "pkg/app.py", ".", None])
