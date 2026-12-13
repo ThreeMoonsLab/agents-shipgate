@@ -3373,24 +3373,38 @@ def _function_names(scope: ast.AST) -> tuple[frozenset[str], frozenset[str], fro
             declared_global.update(node.names)
         elif isinstance(node, ast.Nonlocal):
             declared_nonlocal.update(node.names)
-        elif isinstance(node, ast.Import | ast.ImportFrom):
-            stored.update(alias.asname or alias.name.split(".", 1)[0] for alias in node.names if alias.name != "*")
-        elif isinstance(node, ast.Name) and not isinstance(node.ctx, ast.Load):
-            stored.add(node.id)
-        elif isinstance(node, ast.ExceptHandler | ast.MatchAs | ast.MatchStar) and node.name:
-            stored.add(node.name)
-        elif isinstance(node, ast.MatchMapping) and node.rest:
-            stored.add(node.rest)
-        if isinstance(node, _SCOPES):
-            if not isinstance(node, ast.Lambda):
-                stored.add(node.name)
-            pending.extend(_outside_parts(node))
-        elif isinstance(node, _COMPREHENSIONS):
-            pending.extend(_comprehension_parts(node))
-        else:
-            pending.extend(ast.iter_child_nodes(node))
+        stored.update(_binds(node))
+        pending.extend(_same_scope(node))
     local = (_parameters(scope) | stored) - declared_global - declared_nonlocal
     return frozenset(local), frozenset(declared_global), frozenset(declared_nonlocal)
+
+
+def _binds(node: ast.AST) -> list[str]:
+    """The names ``node`` itself binds or deletes in the scope it runs in: a store, an import, a
+    ``except``/``match`` capture, a def's or class's own name."""
+
+    if isinstance(node, ast.Import | ast.ImportFrom):
+        return [alias.asname or alias.name.split(".", 1)[0] for alias in node.names if alias.name != "*"]
+    if isinstance(node, ast.Name) and not isinstance(node.ctx, ast.Load):
+        return [node.id]
+    if isinstance(node, ast.ExceptHandler | ast.MatchAs | ast.MatchStar):
+        return [node.name] if node.name else []
+    if isinstance(node, ast.MatchMapping):
+        return [node.rest] if node.rest else []
+    if isinstance(node, _SCOPES) and not isinstance(node, ast.Lambda):
+        return [node.name]
+    return []
+
+
+def _same_scope(node: ast.AST) -> list[ast.AST]:
+    """What of ``node`` runs in the scope ``node`` is in: of a function, lambda or class, what is read
+    where it is defined; of a comprehension, all but its own targets."""
+
+    if isinstance(node, _SCOPES):
+        return _outside_parts(node)
+    if isinstance(node, _COMPREHENSIONS):
+        return _comprehension_parts(node)
+    return list(ast.iter_child_nodes(node))
 
 
 def _runs_now(statement: ast.AST) -> Iterator[ast.AST]:
@@ -3412,24 +3426,9 @@ def _stores_now(statement: ast.AST, name: str) -> bool:
     pending: list[ast.AST] = [statement]
     while pending:  # Ends: each node is visited once.
         node = pending.pop()
-        if isinstance(node, ast.Name) and not isinstance(node.ctx, ast.Load) and node.id == name:
+        if name in _binds(node):
             return True
-        if isinstance(node, ast.Import | ast.ImportFrom) and any(
-            (alias.asname or alias.name.split(".", 1)[0]) == name for alias in node.names if alias.name != "*"
-        ):
-            return True
-        if isinstance(node, ast.ExceptHandler | ast.MatchAs | ast.MatchStar) and node.name == name:
-            return True
-        if isinstance(node, ast.MatchMapping) and node.rest == name:
-            return True
-        if isinstance(node, _SCOPES):
-            if not isinstance(node, ast.Lambda) and node.name == name:
-                return True
-            pending.extend(_outside_parts(node))
-        elif isinstance(node, _COMPREHENSIONS):
-            pending.extend(_comprehension_parts(node))
-        else:
-            pending.extend(ast.iter_child_nodes(node))
+        pending.extend(_same_scope(node))
     return False
 
 
@@ -3596,8 +3595,7 @@ class _CallerScan:
 
     def _node(self, node: ast.AST) -> None:
         parent = self.parents.get(id(node))
-        if self.notebook:
-            self._kernel_held(node, parent)
+        self._kernel_held(node, parent)
         if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
             self._name(node, parent)
         elif isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Load):
@@ -3729,27 +3727,42 @@ class _CallerScan:
         nested = False  # Passed a function, lambda or comprehension: a class body's names are not seen.
         while scope is not None and not isinstance(scope, ast.Module):  # Ends: each step climbs to the one parent.
             on_path.add(id(scope))
-            if isinstance(scope, _COMPREHENSIONS):
-                if id(scope.generators[0].iter) not in on_path:
-                    if name.id in _comprehension_targets(scope):
-                        return True
-                    deferred = deferred or isinstance(scope, ast.GeneratorExp)
-                    nested = True
-            elif isinstance(scope, _SCOPES) and not any(child is part for part in _read_outside(scope)):
-                if isinstance(scope, ast.ClassDef):
-                    if not (deferred or nested) and self._surely_bound(scope.body, child, name):
-                        return True
-                else:
-                    if id(scope) not in self.names_of:
-                        self.names_of[id(scope)] = _function_names(scope)
-                    local, declared_global, declared_nonlocal = self.names_of[id(scope)]
-                    if name.id in local or name.id in declared_nonlocal:
-                        return True
-                    if name.id in declared_global:
-                        return False
-                    deferred = nested = True
+            said, later = self._said_by(scope, child, name, on_path, hidden=deferred or nested)
+            if said is not None:
+                return said
+            if later is not None:
+                deferred, nested = deferred or later, True
             child, scope = scope, self.parents.get(id(scope))
         return scope is not None and not deferred and self._surely_bound(scope.body, child, name)
+
+    def _said_by(
+        self, scope: ast.AST, child: ast.AST, name: ast.Name, on_path: set[int], *, hidden: bool
+    ) -> tuple[bool | None, bool | None]:
+        """What one scope around a load says of it: ``(sure or not, if it decides; whether the load
+        runs later, if the load is in a scope of its own there that a class body's names are not
+        seen from)``. ``hidden``: the load is in such a scope already."""
+
+        if isinstance(scope, _COMPREHENSIONS):
+            if id(scope.generators[0].iter) in on_path:
+                return None, None  # The first iterable is read in the scope around.
+            return (True if name.id in _comprehension_targets(scope) else None), isinstance(scope, ast.GeneratorExp)
+        if not isinstance(scope, _SCOPES) or any(child is part for part in _read_outside(scope)):
+            return None, None
+        if isinstance(scope, ast.ClassDef):
+            return (True if not hidden and self._surely_bound(scope.body, child, name) else None), None
+        return self._function_says(scope, name)
+
+    def _function_says(self, scope: ast.AST, name: ast.Name) -> tuple[bool | None, bool | None]:
+        """A function's or lambda's word on a load in it: sure where it binds the name or takes it from
+        an enclosing function (``nonlocal``), not where it declares it ``global``; else a load of an
+        enclosing scope's name that runs when it is called."""
+
+        if id(scope) not in self.names_of:
+            self.names_of[id(scope)] = _function_names(scope)
+        local, declared_global, declared_nonlocal = self.names_of[id(scope)]
+        if name.id in local or name.id in declared_nonlocal:
+            return True, None
+        return (False, None) if name.id in declared_global else (None, True)
 
     def _surely_bound(self, body: list[ast.stmt], statement: ast.AST, name: ast.Name) -> bool:
         """Whether the last statement of ``body`` before ``statement`` that binds or deletes ``name``
@@ -3850,6 +3863,8 @@ class _CallerScan:
         ``get_ipython`` as a value, the module ``__main__`` (imported, or named to ``sys.modules``
         or a loader), and a frame's globals (``sys._getframe().f_globals``)."""
 
+        if not self.notebook:
+            return
         if isinstance(node, ast.Name):
             called = isinstance(parent, ast.Call) and parent.func is node
             if node.id in _KERNEL_NAMES and not called and node.id not in self._bound_anywhere():
