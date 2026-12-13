@@ -892,10 +892,12 @@ def test_what_a_notebook_s_imports_say(cells, said):
 CALL_BOTH = "build([read_record, delete_record])"
 IMPORT_ALL = "from svc.builders import build, read_record, delete_record\n"
 FREE_LOADS = {
-    "a_script_run_by_name": ({"setup": "#!/usr/bin/env python\n" + IMPORT_ALL}, ("%run setup", CALL_BOTH)),
+    # The kernel filled by a run the search cannot place: its path is computed (round 10: a
+    # ``%run setup`` is a place of its own, since the search reads ``setup`` and it binds the builder).
+    "a_script_run_by_a_computed_path": ({"setup": "#!/usr/bin/env python\n" + IMPORT_ALL}, ("%run $script", CALL_BOTH)),
     "a_module_run_that_binds_globals": (
         {"setup.py": "def _load():\n    global build, read_record, delete_record\n    " + IMPORT_ALL + "\n_load()\n"},
-        ("%run setup.py", CALL_BOTH),
+        ("%run $script", CALL_BOTH),
     ),
     "an_ipython_startup_file": ({".ipython/profile_default/startup/00_imports.py": IMPORT_ALL}, (CALL_BOTH,)),
     "nothing_but_the_call": ({}, (CALL_BOTH,)),
@@ -913,13 +915,13 @@ def test_a_notebook_that_calls_a_builder_it_does_not_bind_is_a_caller(repo, case
     assert result["comparison_status"] == "partial"
     row = _removed(result)
     assert (row["change"], _caveat_places(row)) == ("removed", {"demo.ipynb:1"})
-    # A magic line that spells the builder, or a file that binds it (round 9: a script and a function's
-    # global bind it too), was a place before; the rest are the free load.
-    said = {
-        "a_stored_variable": "runs a magic or shell command that spells 'build'",
-        "a_script_run_by_name": "runs a magic or shell command that spells 'setup'",
-        "a_module_run_that_binds_globals": "runs a magic or shell command that spells 'setup'",
-    }.get(case, "uses build, which nothing in the notebook surely binds before it (code cell")
+    # A magic line that spells the builder was a place before; the rest are the free load, at its own cell.
+    cell = 1 if len(cells) == 1 else 2
+    said = (
+        "runs a magic or shell command that spells 'build' (code cell 1, line 1)"
+        if case == "a_stored_variable"
+        else f"uses build, which nothing in the notebook surely binds before it (code cell {cell}, line 1)"
+    )
     assert f"the repository's demo.ipynb:1 {said}" in row["caveats"][0]["reason"]
 
 
@@ -1031,6 +1033,60 @@ def test_what_a_notebook_s_loads_say(case):
     index.text_files = [("demo.ipynb", "demo.ipynb", 1)]
     index.read_texts = lambda pending: {"demo.ipynb": _notebook(*cells)}
     found, incomplete = index.outside_callers([("svc/builders.py", "build")], "svc")
+    assert [item.text for item in found] == ([] if said is None else [said]) and incomplete is None
+
+
+def _builtins(spelled: str, cell: int, line: int, *, how: str = "reads") -> str:
+    return f"{how} {spelled}, which code outside the repository may put in builtins (code cell {cell}, line {line})"
+
+
+#: #1148 review round 10: builtins, which a bare name falls back to, read by a
+#: name that may be a builder's, ``cells -> place``.
+BUILTINS_READS = {
+    "an_attribute": (["import builtins", "builtins.build([])"], _builtins("builtins.build", 2, 1)),
+    "an_attribute_of_an_alias": (["import builtins as b", "b.build([])"], _builtins("b.build", 2, 1)),
+    "the_module_s_own_name": (["__builtins__.build([])"], _builtins("__builtins__.build", 1, 1)),
+    "getattr_by_its_name": (["import builtins", "getattr(builtins, 'build')([])"], _builtins("'build' on builtins", 2, 1, how="looks up")),
+    "from_import": (["from builtins import build as b", "b([])"], _builtins("build from builtins", 1, 1, how="imports")),
+    "a_module_s_word": (["import builtins", "builtins.builders.build([])"], _builtins("builtins.builders", 2, 1)),
+    "getattr_by_a_computed_name": (["import builtins", "getattr(builtins, name)([])"], "looks up name on builtins (code cell 2, line 1)"),
+    "its_namespace": (["import builtins", "builtins.__dict__['build']([])"], "reads builtins.__dict__ (code cell 2, line 1)"),
+    "held_as_a_value": (["import builtins as b", "ns = b"], "holds b as a value, which any name may be read from (code cell 2, line 1)"),
+    "named_to_a_loader": (
+        ["import importlib", "m = importlib.import_module('builtins')"],
+        "names builtins, which a bare name falls back to (code cell 2, line 1)",
+    ),
+    # Another name, and builtins read where it is named.
+    "another_attribute": (["import builtins", "builtins.print(len([]))"], None),
+    "getattr_of_another_name": (["import builtins", "f = getattr(builtins, 'len')", "hasattr(builtins, 'open')"], None),
+    "from_import_of_another": (["from builtins import open"], None),
+}
+
+
+@pytest.mark.parametrize("case", sorted(BUILTINS_READS))
+def test_what_a_notebook_s_builtins_reads_say(case):
+    cells, said = BUILTINS_READS[case]
+    index = _searchable({"lib/__init__.py": ""})
+    index.text_files = [("demo.ipynb", "demo.ipynb", 1)]
+    index.read_texts = lambda pending: {"demo.ipynb": _notebook(*cells)}
+    found, incomplete = index.outside_callers([("svc/builders.py", "build")], "svc")
+    assert [item.text for item in found] == ([] if said is None else [said]) and incomplete is None
+
+
+@pytest.mark.parametrize(
+    ("code", "said"),
+    [
+        ("import builtins\n\nbuiltins.build([])\n", "reads builtins.build, which code outside the repository may put in builtins"),
+        ("from builtins import build\n\nbuild([])\n", "imports build from builtins, which code outside the repository may put in builtins"),
+        ("import builtins\n\ngetattr(builtins, 'build')([])\n", "looks up 'build' on builtins, which code outside the repository may put in builtins"),
+        # A bare name, and builtins held as a value, are the notebook's rules alone: the assumption names the rest.
+        ("build([])\n", None),
+        ("import builtins\n\nns = builtins\n", None),
+        ("import builtins\n\nbuiltins.print(len([]))\n", None),
+    ],
+)
+def test_a_module_s_builtins_reads_by_a_builder_s_name_are_places(code, said):
+    found, incomplete = _searchable({"main.py": code}).outside_callers([("svc/builders.py", "build")], "svc")
     assert [item.text for item in found] == ([] if said is None else [said]) and incomplete is None
 
 
@@ -2072,41 +2128,39 @@ def test_an_alias_bound_in_any_file_the_search_reads_is_a_builder_s_name(case):
     ]
 
 
-#: #1148 review round 9, end to end for both frameworks: ``extra files -> the caveat's place``.
+#: #1148 review rounds 9 and 10, end to end for both frameworks: ``extra files -> (the caveat's
+#: place, its reason)``. A notebook's kernel is filled by a startup file, which is no place of its
+#: own (it binds the builder, and calls nothing), so each case's place is the rule under test.
+STARTUP = {".ipython/profile_default/startup/00.py": IMPORT_ALL}
+CALL_MK = "from lib import mk\nfrom svc.builders import read_record, delete_record\nx = mk([read_record, delete_record])\n"
 ROUND_9 = {
     # Finding 1: a binding that does not give the load its value.
     "a_binding_in_a_later_cell": (
-        {"setup": "#!/usr/bin/env python\n" + IMPORT_ALL, "demo.ipynb": _notebook("%run setup", CALL_BOTH, "build = None")},
-        "demo.ipynb:1",
+        {**STARTUP, "demo.ipynb": _notebook(CALL_BOTH, "build = None")},
+        ("demo.ipynb:1", "uses build, which nothing in the notebook surely binds before it (code cell 1, line 1)"),
     ),
     "a_class_body_seen_from_a_method": (
-        {
-            ".ipython/profile_default/startup/00.py": IMPORT_ALL,
-            "demo.ipynb": _notebook("class H:\n    build = None\n    def go(self):\n        return " + CALL_BOTH, "H().go()"),
-        },
-        "demo.ipynb:1",
+        {**STARTUP, "demo.ipynb": _notebook("class H:\n    build = None\n    def go(self):\n        return " + CALL_BOTH, "H().go()")},
+        ("demo.ipynb:1", "uses build, which nothing in the notebook surely binds before it (code cell 1, line 4)"),
     ),
     "the_kernel_read_by_its_key": (
-        {
-            ".ipython/profile_default/startup/00.py": IMPORT_ALL,
-            "demo.ipynb": _notebook("globals()['build']([read_record, delete_record])"),
-        },
-        "demo.ipynb:1",
+        {**STARTUP, "demo.ipynb": _notebook("globals()['build']([read_record, delete_record])")},
+        ("demo.ipynb:1", "reads the kernel's namespace (globals()) by a name that may be a builder's (code cell 1, line 1)"),
     ),
     # Finding 2: an alias bound where only a .py module's top level was read.
     "an_alias_from_a_pyw_file": (
-        {
-            "app/helpers.pyw": "from svc.builders import build as mk\n",
-            "main.py": "from app.helpers import mk\nfrom svc.builders import read_record, delete_record\nx = mk([read_record, delete_record])\n",
-        },
-        "main.py:3",
+        {"lib.pyw": "from svc.builders import build as mk\n", "main.py": CALL_MK},
+        ("main.py:3", "calls mk"),
     ),
-    "an_alias_a_function_makes_global": (
-        {
-            "lib.py": GLOBAL_ALIAS,
-            "main.py": "from lib import mk\nfrom svc.builders import read_record, delete_record\nx = mk([read_record, delete_record])\n",
-        },
-        "main.py:3",
+    "an_alias_a_function_makes_global": ({"lib.py": GLOBAL_ALIAS, "main.py": CALL_MK}, ("main.py:3", "calls mk")),
+    # Round 10: builtins read by a builder's name, which code outside the repository may fill.
+    "builtins_read_by_a_builder_s_name": (
+        {"demo.ipynb": _notebook("import builtins\n" + IMPORT_ALL.replace("build, ", "") + "builtins." + CALL_BOTH)},
+        ("demo.ipynb:1", "reads builtins.build, which code outside the repository may put in builtins (code cell 1, line 3)"),
+    ),
+    "a_builder_imported_from_builtins": (
+        {"main.py": "from builtins import build\nfrom svc.builders import read_record, delete_record\nx = " + CALL_BOTH + "\n"},
+        ("main.py:1", "imports build from builtins, which code outside the repository may put in builtins"),
     ),
 }
 
@@ -2114,13 +2168,14 @@ ROUND_9 = {
 @pytest.mark.parametrize("framework", ["sdk", "adk"])
 @pytest.mark.parametrize("case", sorted(ROUND_9))
 def test_round_9_callers_are_found_for_both_frameworks(repo, framework, case):
-    extra, place = ROUND_9[case]
+    extra, (place, said) = ROUND_9[case]
     base = commit(repo, _base(framework, **extra))
     head = commit(repo, {"svc/default_agent.py": AFTER})
     result = run(repo, base, head)
     assert result["comparison_status"] == "partial"
     row = _removed(result)
     assert (row["change"], _caveat_places(row)) == ("removed", {place})
+    assert f"the repository's {place} {said}" in row["caveats"][0]["reason"]
 
 
 @pytest.mark.parametrize(
@@ -2354,6 +2409,7 @@ def test_the_answer_states_what_the_outside_search_cannot_see(repo):
         "docker-compose's own build key names none",
         "a link whose name no import may use",
         "a name only test code binds to a builder",
+        "a bare name of a builder put in builtins by code outside the repository",
         "imported under another prefix, then re-exported, star-imported or handed to other code",
     ):
         assert unseen in elsewhere

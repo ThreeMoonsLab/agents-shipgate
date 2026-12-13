@@ -3450,6 +3450,10 @@ _KERNEL_RUNNERS = frozenset(
 )
 #: What of IPython's shell neither reads nor fills the kernel's namespace.
 _SHELL_PARTS = frozenset({"config", "display_formatter", "kernel", "set_next_input", "enable_matplotlib", "enable_gui"})
+#: What a notebook names that holds the kernel's names, or the builtins a bare name falls back to.
+_KERNEL_MODULES = {"__main__": "the kernel's namespace", "builtins": "which a bare name falls back to"}
+#: Why a read of builtins by a builder's name is a place.
+_BUILTINS_FILLED = "which code outside the repository may put in builtins"
 #: The builtins that hand out the kernel's namespace, and IPython's shell.
 _KERNEL_NAMES = frozenset({"globals", "vars", "locals", "get_ipython"})
 #: A jupytext percent-format notebook kept as a ``.py`` file, and its magic and shell lines, commented out.
@@ -3734,6 +3738,7 @@ class _CallerScan:
     def _node(self, node: ast.AST) -> None:
         parent = self.parents.get(id(node))
         self._kernel_held(node, parent)
+        self._builtins_read(node, parent)
         if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
             self._name(node, parent)
         elif isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Load):
@@ -4013,8 +4018,56 @@ class _CallerScan:
             modules = [alias.name for alias in node.names] if isinstance(node, ast.Import) else [node.module or ""]
             if "__main__" in modules and not (isinstance(node, ast.ImportFrom) and node.level):
                 self._place(node, "imports __main__, the kernel's namespace")
-        elif isinstance(node, ast.Constant) and node.value == "__main__" and not isinstance(parent, ast.Compare):
-            self._place(node, "names __main__, the kernel's namespace")
+        elif isinstance(node, ast.Constant) and node.value in _KERNEL_MODULES and not isinstance(parent, ast.Compare):
+            self._place(node, f"names {node.value}, {_KERNEL_MODULES[node.value]}")
+
+    def _builtins_read(self, node: ast.AST, parent: ast.AST | None) -> None:
+        """A read of builtins by a name that may be a builder's: what a bare name falls back to,
+        which code outside the repository may fill (``builtins.build = …`` in a site or startup
+        file): ``builtins.build``, ``getattr(builtins, "build")``, ``from builtins import build``.
+        In a notebook, builtins held as a value too, which any name may then be read from
+        (#1148 review round 10). A computed name, ``vars(builtins)`` and ``builtins.__dict__``
+        are places of the machinery rules."""
+
+        if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id in self.builtins_names:
+            if isinstance(node.ctx, ast.Load) and self._builder_word(node.attr):
+                self._place(node, f"reads {node.value.id}.{node.attr}, {_BUILTINS_FILLED}", read=node)
+        elif isinstance(node, ast.ImportFrom) and node.module == "builtins" and not node.level:
+            named = next((alias.name for alias in node.names if self._builder_word(alias.name)), None)
+            if named is not None:
+                self._place(node, f"imports {named} from builtins, {_BUILTINS_FILLED}")
+        elif isinstance(node, ast.Call) and self._builtins_lookup(node) is not None:
+            key = node.args[1]
+            if isinstance(key, ast.Constant) and isinstance(key.value, str) and self._builder_word(key.value):
+                self._place(node, f"looks up {key.value!r} on {self._builtins_lookup(node)}, {_BUILTINS_FILLED}", read=node)
+        elif self.notebook and isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load) and node.id in self.builtins_names:
+            if not self._builtins_read_here(node, parent):
+                self._place(node, f"holds {node.id} as a value, which any name may be read from")
+
+    def _builder_word(self, name: str) -> bool:
+        return name in self.search.words(dynamic=False).plain or name in self.search.held
+
+    def _builtins_lookup(self, call: ast.Call) -> str | None:
+        """The builtins name ``getattr(builtins, key)`` or ``hasattr`` looks a key up on, or None."""
+
+        func, first = call.func, call.args[0] if len(call.args) >= 2 else None
+        if isinstance(func, ast.Name) and func.id in {"getattr", "hasattr"} and isinstance(first, ast.Name):
+            return first.id if first.id in self.builtins_names else None
+        return None
+
+    def _builtins_read_here(self, name: ast.Name, parent: ast.AST | None) -> bool:
+        """Whether builtins is read where it is named: an attribute or a key of it, or the first
+        argument of ``getattr``, ``hasattr``, ``vars`` or ``dir``, each a rule of its own."""
+
+        if isinstance(parent, ast.Attribute | ast.Subscript) and parent.value is name:
+            return True
+        return (
+            isinstance(parent, ast.Call)
+            and isinstance(parent.func, ast.Name)
+            and parent.func.id in {"getattr", "hasattr", "vars", "dir"}
+            and bool(parent.args)
+            and parent.args[0] is name
+        )
 
     def _literal_key(self, namespace: ast.AST, parent: ast.AST | None) -> bool:
         """Whether a namespace is only looked up, tested or read by a literal key that spells none of

@@ -637,7 +637,13 @@ literal that spells none of the search's words: `globals()`, `vars()` and
 `run_cell`, `run_line_magic`, `run_cell_magic` and the like. So is one that
 holds the kernel's namespace another way: `globals` or `get_ipython` as a
 value, the shell but for a few parts that touch no namespace, `__main__`
-(imported, or named to `sys.modules`), or a frame's `f_globals`. The place is
+(imported, or named to `sys.modules`), or a frame's `f_globals`; and builtins,
+which a bare name falls back to, held as a value or named to a loader. In any
+file the search reads, builtins read by a name that may be a builder's is a
+caller too, as code outside the repository may have put the builder there
+(`builtins.build`, `getattr(builtins, "build")`, `from builtins import
+build`; a computed name, `vars(builtins)` and `builtins.__dict__` already
+were). The place is
 the notebook's cell and line. A jupytext notebook kept as a `.py` file with
 `# %%` cells is read the same way. These files, `.pyw` files and scripts
 without an extension are searched wherever they are, inside the scope and at
@@ -696,7 +702,8 @@ seen, in two entries (`Assumed: …`):
   repository, a submodule or a link whose name no import may use, from another kind of
   file (JSON, a shell script, a Dockerfile), by a config file that names a
   module and no builder (docker-compose's own `build` key names none), by a
-  name only test code binds to a builder, by a
+  name only test code binds to a builder, by a bare name of a builder put in
+  builtins by code outside the repository, by a
   name built at run time from pieces none of which spells the builder's module
   or, after a separator, the end of it (`'.'.join(['svc', 'builders'])`), or through a package of the repository
   imported under another prefix and then re-exported, star-imported or handed
