@@ -39,8 +39,9 @@ from typer.testing import CliRunner
 from agents_shipgate.cli import application_diff, application_evidence
 from agents_shipgate.cli.application_caveats import ELSEWHERE, reason_class
 from agents_shipgate.cli.application_diff import _comparison_status, compare
-from agents_shipgate.cli.application_evidence import build_index
+from agents_shipgate.cli.application_evidence import _importable_link, build_index
 from agents_shipgate.cli.application_summary import _caveat_lines
+from agents_shipgate.cli.application_uses import _importable
 from agents_shipgate.cli.main import app
 from agents_shipgate.core.domain import DOUBT_CONSTRUCTION
 from agents_shipgate.inputs.agent_list_changes import HANDED_ON
@@ -1892,6 +1893,14 @@ def test_a_link_whose_path_is_not_known_leaves_the_search_open_by_an_importable_
     index.read_links = lambda pending: {path: links[path] for path, _, _ in pending}
     expected = None if named is None else f"where the link {named} leads is not known"
     assert index.outside_callers([("svc/builders.py", "build")], "svc") == ([], expected)
+
+
+def test_a_link_is_importable_as_the_uses_search_reads_it():
+    """The caller search's copy of the uses search's test (it cannot import that module) reads the same."""
+
+    names = ["svc", "app/svc", "x.py", "x.pyw", "x.cpython-312-darwin.so", "x.pyd", "x.pyc", "my-lib", "docs/logo.png",
+             "bin/run-agent", "README.md", "1x", "_p", "a.b.py", "pkg.py.bak", ""]
+    assert [_importable_link(name) for name in names] == [_importable(name) for name in names]
 
 
 @pytest.mark.parametrize("size", [3, 5000])

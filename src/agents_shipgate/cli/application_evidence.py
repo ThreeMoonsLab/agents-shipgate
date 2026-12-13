@@ -3244,14 +3244,11 @@ class _CallerSearch:
         may use.
         """
 
-        # The uses search's own test of a name an import may use (it imports this module).
-        from agents_shipgate.cli.application_uses import _importable
-
         if len(self.index.links) > MAX_LINKS:
             return f"the repository holds more than {MAX_LINKS} links"
         for path, target in sorted(self.index.linked().items()):
             if target is None:
-                if _importable(path):
+                if _importable_link(path):
                     return f"where the link {path} leads is not known"
                 continue
             if not target or target in self.names or target in self.module_refs or target in self.ancestors:
@@ -3395,6 +3392,20 @@ _PACKAGE_START = re.compile(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*\.")
 
 
 _SCOPES = ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda | ast.ClassDef
+#: A module's suffixes an import may load (the uses search's ``_MODULE_SUFFIXES``).
+_LINK_MODULE_SUFFIXES = (".py", ".pyw", ".pyc", ".pyd", ".so")
+
+
+def _importable_link(link: str) -> bool:
+    """Whether an import may name the link: a package name, or a module name with a module's suffix.
+    The uses search's ``_importable``, which this module cannot import (that one imports it)."""
+
+    name = PurePosixPath(link).name
+    for suffix in _LINK_MODULE_SUFFIXES:
+        if name.endswith(suffix):
+            name = name[: -len(suffix)].split(".", 1)[0]
+            break
+    return name.isidentifier()
 
 
 def _read_outside(scope: ast.AST) -> list[ast.AST]:
