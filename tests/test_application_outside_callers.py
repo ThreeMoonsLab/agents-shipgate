@@ -1064,6 +1064,75 @@ BUILTINS_READS = {
 }
 
 
+def _spelled(word: str, cell: int, line: int) -> str:
+    return f"spells {word!r} in a string, which may name it in the kernel (code cell {cell}, line {line})"
+
+
+#: #1148 review round 11: a notebook's string that spells a builder's name,
+#: whatever reads it (the kernel's namespace through IPython's shell reached
+#: any way, code run in it), ``cells -> place``.
+NOTEBOOK_STRINGS = {
+    "the_shell_by_its_module": (["import IPython", "IPython.get_ipython().user_ns['build']([])"], _spelled("build", 2, 1)),
+    "the_shell_s_kernel": (["get_ipython().kernel.shell.user_ns['build']([])"],
+                           "holds the kernel's shell (get_ipython()), which may read or fill its namespace (code cell 1, line 1)"),
+    "the_shell_s_instance": (
+        ["from IPython.core.interactiveshell import InteractiveShell", "InteractiveShell.instance().user_ns['build']([])"],
+        _spelled("build", 2, 1),
+    ),
+    "code_run_by_another_name": (["from IPython import get_ipython as g", "g().run_cell('agent = build([])')"], _spelled("build", 2, 1)),
+    "builtins_get": (["__builtins__.get('build')([])"], _spelled("build", 1, 1)),
+    "an_alias": (["ns = {}", "ns['mk']([])"], _spelled("mk", 2, 1)),
+    "an_alias_in_code_run": (["shell = connect()", "shell.run_cell('agent = mk([])')"], _spelled("mk", 2, 1)),
+    "a_module_s_word_as_a_key": (["ns = {}", "ns['builders'].build([])"], _spelled("builders", 2, 1)),
+    "a_module_s_word_by_get": (["ns = {}", "ns.get('builders').build([])"], _spelled("builders", 2, 1)),
+    "in_an_f_string": (["x = 1", "y = f'{x} build'"], _spelled("build", 2, 1)),
+    # A string that spells no builder's name; a docstring; a module's word inside other text.
+    "another_name": (["ns = {}", "ns['records']([])"], None),
+    "a_docstring": (['def f():\n    """Build it: build([])."""\n    return 1'], None),
+    "a_module_s_word_in_text": (["print('builders of the app')"], None),
+    # A module's word as a key of a dict written out is no lookup (round 2: a lone word is no module's name).
+    "a_module_s_word_as_a_dict_s_key": (["x = {'builders': 1}"], None),
+    "a_word_joined": (["print('rebuild builder_x build_x')"], None),
+}
+
+
+@pytest.mark.parametrize("case", sorted(NOTEBOOK_STRINGS))
+def test_a_notebook_s_string_that_spells_a_builder_is_a_caller(case):
+    cells, said = NOTEBOOK_STRINGS[case]
+    index = _searchable({"lib/__init__.py": "", "lib/al.py": "from svc.builders import build as mk\n"})
+    index.text_files = [("demo.ipynb", "demo.ipynb", 1)]
+    index.read_texts = lambda pending: {"demo.ipynb": _notebook(*cells)}
+    found, incomplete = index.outside_callers([("svc/builders.py", "build")], "svc")
+    assert [item.text for item in found if item.path == "demo.ipynb"] == ([] if said is None else [said])
+    assert incomplete is None
+
+
+def test_a_module_s_string_that_spells_a_builder_alone_is_no_caller():
+    """The string rule is the notebook's: in a module, a key is read where it is looked up."""
+
+    found, incomplete = _searchable({"main.py": "ns = {}\nns['build']([])\n"}).outside_callers([("svc/builders.py", "build")], "svc")
+    assert (found, incomplete) == ([], None)
+
+
+#: #1148 review round 11: a searched file kept in Git LFS, whose blob is a pointer.
+LFS = "version https://git-lfs.github.com/spec/v1\noid sha256:4d7a\nsize 12345\n"
+
+
+@pytest.mark.parametrize(
+    ("path", "text", "said"),
+    [
+        ("demo.ipynb", LFS, "demo.ipynb is kept in Git LFS, and its content was not read"),
+        ("conf/agents.yaml", LFS, "conf/agents.yaml is kept in Git LFS, and its content was not read"),
+        # A pointer's words alone, as text, are no pointer.
+        ("notes.yaml", "text: version https://git-lfs.github.com/spec/v1\n", None),
+        ("demo.ipynb", _notebook("x = 1"), None),
+    ],
+)
+def test_a_file_kept_in_git_lfs_leaves_the_search_open(path, text, said):
+    found, incomplete = _searchable({}, {path: text}).outside_callers([("svc/builders.py", "build")], "svc")
+    assert (found, incomplete) == ([], said)
+
+
 @pytest.mark.parametrize("case", sorted(BUILTINS_READS))
 def test_what_a_notebook_s_builtins_reads_say(case):
     cells, said = BUILTINS_READS[case]
@@ -1080,10 +1149,14 @@ def test_what_a_notebook_s_builtins_reads_say(case):
         ("import builtins\n\nbuiltins.build([])\n", "reads builtins.build, which code outside the repository may put in builtins"),
         ("from builtins import build\n\nbuild([])\n", "imports build from builtins, which code outside the repository may put in builtins"),
         ("import builtins\n\ngetattr(builtins, 'build')([])\n", "looks up 'build' on builtins, which code outside the repository may put in builtins"),
-        # A bare name, and builtins held as a value, are the notebook's rules alone: the assumption names the rest.
+        # A bare name, builtins held as a value, and every other route to a builder put in builtins are
+        # the notebook's rules alone: both assumption entries name "a builder that code outside the
+        # repository puts in builtins, read by any route" (#1148 review round 11).
         ("build([])\n", None),
         ("import builtins\n\nns = builtins\n", None),
         ("import builtins\n\nbuiltins.print(len([]))\n", None),
+        # ``hasattr`` hands nothing on.
+        ("import builtins\n\nok = hasattr(builtins, 'build')\n", None),
     ],
 )
 def test_a_module_s_builtins_reads_by_a_builder_s_name_are_places(code, said):
@@ -2396,6 +2469,7 @@ def test_the_answer_states_what_the_outside_search_cannot_see(repo):
     # Inside the scope only what the reader follows is seen (the search does
     # not read it), so each route it does not follow is named.
     assert inside.startswith("In the .py files read inside the read scope, ") and "no caller but those the reader follows" in inside
+    assert "a builder that code outside the repository puts in builtins, read by any route" in inside
     for unseen in (
         "import_string('svc.builders:build')",
         "symbol_by_name",
@@ -2418,7 +2492,10 @@ def test_the_answer_states_what_the_outside_search_cannot_see(repo):
         "docker-compose's own build key names none",
         "a link whose name no import may use",
         "a name only test code binds to a builder",
-        "a bare name of a builder put in builtins by code outside the repository",
+        "a builder that code outside the repository puts in builtins, read by any route",
+        "a builder's name computed at run time and read from, or run in, a notebook's kernel other than through",
+        "scripts without an extension whose first line runs Python",
+        "a jupytext notebook in a format other than percent is read as plain Python",
         "imported under another prefix, then re-exported, star-imported or handed to other code",
     ):
         assert unseen in elsewhere

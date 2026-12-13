@@ -638,17 +638,32 @@ literal that spells none of the search's words: `globals()`, `vars()` and
 holds the kernel's namespace another way: `globals` or `get_ipython` as a
 value, the shell but for a few parts that touch no namespace, `__main__`
 (imported, or named to `sys.modules`), or a frame's `f_globals`; and builtins,
-which a bare name falls back to, held as a value or named to a loader. In any
-file the search reads, builtins read by a name that may be a builder's is a
-caller too, as code outside the repository may have put the builder there
-(`builtins.build`, `getattr(builtins, "build")`, `from builtins import
-build`; a computed name, `vars(builtins)` and `builtins.__dict__` already
-were). The place is
-the notebook's cell and line. A jupytext notebook kept as a `.py` file with
-`# %%` cells is read the same way. These files, `.pyw` files and scripts
-without an extension are searched wherever they are, inside the scope and at
-the repository's root too, since no reader reads them; so one that cannot be
-read leaves every search open.
+which a bare name falls back to, held as a value or named to a loader. And so
+is any string of a notebook's code, but a docstring, that spells a builder's
+name as a whole identifier (read as Python reads names, NFKC), or a key looked
+up (a subscript's, `getattr`'s, `.get`'s) that is a word of a module on the way
+to one and nothing else, whatever reads it: a key of the
+kernel's namespace, or code run in it, however IPython's shell is reached
+(`IPython.get_ipython()`, `.kernel.shell`, `InteractiveShell.instance()`). A
+builder's name computed at run time and read through a route other than
+`globals()`, `vars()`, `locals()`, a bare `get_ipython()`, `__main__` or a
+frame is not seen, and the assumption names it. In any file the search
+reads, three reads of builtins by a builder's name are callers too, as code
+outside the repository may have put the builder there: an attribute
+(`builtins.build`, `__builtins__.build`), `getattr` with that literal name
+(`getattr(builtins, "build")`), and `from builtins import build`; a computed
+name, `vars(builtins)` and `builtins.__dict__` already were. Any other route
+to a builder that code outside the repository puts in builtins (a bare name in
+a module, `import_module("builtins").build`) is not seen, and both
+assumptions name it. The place is the notebook's cell and line. A jupytext
+notebook kept as a `.py` file with `# %%` cells is read the same way; one in
+another format (`# In[ ]:`, light, markdown) is read as plain Python, so its
+magics are comments. These files, `.pyw` files and scripts without an
+extension whose first line runs Python are searched wherever they are, inside
+the scope and at the repository's root too, since no reader reads them; so one
+that cannot be read leaves every search open. So does a notebook or config
+file kept in Git LFS (its blob a pointer), named as such; a Python file kept so
+does not parse, which leaves it open too.
 
 One found is a caller census the comparison did not establish: every row of
 the agent states its change with it as a caveat, which names the first such
@@ -697,13 +712,18 @@ seen, in two entries (`Assumed: …`):
   does not read. In a `.py` file it does read, a call through a string
   (`import_string('svc.builders:build')`, `symbol_by_name`, `pydoc.locate`,
   `pkgutil.resolve_name`, `sys.modules['svc.builders']`), `exec` or `eval`, or
-  another package prefix (`from mypkg.svc.builders import build`) is not seen.
+  another package prefix (`from mypkg.svc.builders import build`) is not seen,
+  nor a builder that code outside the repository puts in builtins, read by any
+  route.
 - **Everywhere else**, the search does not see a call from code outside the
   repository, a submodule or a link whose name no import may use, from another kind of
   file (JSON, a shell script, a Dockerfile), by a config file that names a
   module and no builder (docker-compose's own `build` key names none), by a
-  name only test code binds to a builder, by a bare name of a builder put in
-  builtins by code outside the repository, by a
+  name only test code binds to a builder, by a builder that code outside the
+  repository puts in builtins, read by any route, by a builder's name computed
+  at run time and read from, or run in, a notebook's kernel other than through
+  `globals()`, `vars()`, `locals()`, a bare `get_ipython()`, `__main__` or a
+  frame, by a
   name built at run time from pieces none of which spells the builder's module
   or, after a separator, the end of it (`'.'.join(['svc', 'builders'])`), or through a package of the repository
   imported under another prefix and then re-exported, star-imported or handed

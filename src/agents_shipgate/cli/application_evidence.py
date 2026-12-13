@@ -3228,6 +3228,8 @@ class _CallerSearch:
         if other.incomplete is not None:
             return found, other.incomplete
         for path in self._searched(other.texts):
+            if other.texts[path].startswith(_LFS_POINTER):
+                return found, f"{path} is kept in Git LFS, and its content was not read"
             place = self._text_place(path, other.texts[path], pattern)
             if place is not None:
                 found.append(Interference("caller", path, place[0], place[1]))
@@ -3303,6 +3305,17 @@ class _CallerSearch:
             return None if word is None else (1, f"is a notebook the search cannot read, and spells {word!r}")
         return self._notebook_place(path, notebook, pattern)
 
+    def spells_builder(self, text: str, *, key: bool = False) -> str | None:
+        """A builder's name or alias that ``text`` spells as a whole identifier, read as Python reads a
+        name (NFKC); or, for a key looked up (``key``), a word of a module on the way to one that is the
+        whole text (``ns["builders"]``)."""
+
+        text = _normalized(text)
+        named = next((word.group() for word in _WORD.finditer(text) if word.group() in self.all_names), None)
+        if named is not None or not key:
+            return named
+        return text if text in self.words(dynamic=False).plain else None
+
     def _spells(self, text: str, *, shell: bool = False) -> str | None:
         """A builder's name or a module on the way to one that ``text`` spells, or None.
 
@@ -3343,7 +3356,7 @@ class _CallerSearch:
         if not (
             pattern.search(code.code) or _STAR_IMPORT.search(code.code) or _KERNEL_WORD.search(code.code) or not code.code.isascii()
         ):
-            return None
+            return None  # Spells no word: no string of it spells a builder's name either.
         tree = _parse_cell(code.code, path)
         if tree is None:
             # Each cell parses alone but not together: read as unparsed.
@@ -3392,6 +3405,20 @@ _PACKAGE_START = re.compile(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*\.")
 
 
 _SCOPES = ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda | ast.ClassDef
+
+
+def _looked_up_key(node: ast.Constant, parent: ast.AST | None) -> bool:
+    """Whether a string is a key something is looked up by: a subscript's, ``getattr``'s name, or the
+    first argument of ``.get``, ``.pop`` or ``.setdefault``; not a key of a dict written out."""
+
+    if isinstance(parent, ast.Subscript):
+        return parent.slice is node
+    if not isinstance(parent, ast.Call):
+        return False
+    func = parent.func
+    if isinstance(func, ast.Name) and func.id == "getattr":
+        return len(parent.args) > 1 and parent.args[1] is node
+    return isinstance(func, ast.Attribute) and func.attr in {"get", "pop", "setdefault"} and bool(parent.args) and parent.args[0] is node
 #: A module's suffixes an import may load (the uses search's ``_MODULE_SUFFIXES``).
 _LINK_MODULE_SUFFIXES = (".py", ".pyw", ".pyc", ".pyd", ".so")
 
@@ -3459,8 +3486,10 @@ _KERNEL_RUNNERS = frozenset(
         "push", "system", "getoutput", "safe_execfile", "safe_run_module", "safe_execfile_ipy",
     }
 )
+#: How a Git LFS pointer starts: a file kept in LFS, whose content the blob does not hold.
+_LFS_POINTER = "version https://git-lfs.github.com/spec/"
 #: What of IPython's shell neither reads nor fills the kernel's namespace.
-_SHELL_PARTS = frozenset({"config", "display_formatter", "kernel", "set_next_input", "enable_matplotlib", "enable_gui"})
+_SHELL_PARTS = frozenset({"config", "display_formatter", "set_next_input", "enable_matplotlib", "enable_gui"})
 #: What a notebook names that holds the kernel's names, or the builtins a bare name falls back to.
 _KERNEL_MODULES = {"__main__": "the kernel's namespace", "builtins": "which a bare name falls back to"}
 #: Why a read of builtins by a builder's name is a place.
@@ -3762,20 +3791,31 @@ class _CallerScan:
         elif isinstance(node, ast.Call):
             self._call(node)
         elif isinstance(node, ast.Constant) and isinstance(node.value, str) and not isinstance(parent, ast.Expr):
-            if self._names_logger(node, parent):
-                return
-            # Any string that spells a module reaching a builder, whatever
-            # reads it; a bare string statement (a docstring) is never run.
-            spelled = next(
-                (
-                    found
-                    for text, piece in _pieces(node, parent, self.messages)
-                    if (found := self.search.spelled_module(text, piece=piece)) is not None
-                ),
-                None,
-            )
-            if spelled is not None:
-                self._place(node, f"names {spelled[1]!r} in a string")
+            self._string(node, parent)
+
+    def _string(self, node: ast.Constant, parent: ast.AST | None) -> None:
+        """A string that may name a builder for code to load or call: a bare string statement (a
+        docstring) is never run."""
+
+        if self._names_logger(node, parent):
+            return
+        # Any string that spells a module reaching a builder, whatever reads it.
+        spelled = next(
+            (
+                found
+                for text, piece in _pieces(node, parent, self.messages)
+                if (found := self.search.spelled_module(text, piece=piece)) is not None
+            ),
+            None,
+        )
+        if spelled is not None:
+            self._place(node, f"names {spelled[1]!r} in a string")
+        elif self.notebook:
+            # In a notebook, any string that spells a builder's name, whatever reads it: a key of the
+            # kernel's namespace or code run in it, however the shell is reached (#1148 review round 11).
+            word = self.search.spells_builder(node.value, key=_looked_up_key(node, parent))
+            if word is not None:
+                self._place(node, f"spells {word!r} in a string, which may name it in the kernel")
 
     def _names_logger(self, node: ast.Constant, parent: ast.AST | None) -> bool:
         """``logging.getLogger("svc.default_agent")`` of the standard library: a logger's name loads nothing."""
@@ -4056,13 +4096,13 @@ class _CallerScan:
                 self._place(node, f"holds {node.id} as a value, which any name may be read from")
 
     def _builder_word(self, name: str) -> bool:
-        return name in self.search.words(dynamic=False).plain or name in self.search.held
+        return name in self.search.words(dynamic=False).plain
 
     def _builtins_lookup(self, call: ast.Call) -> str | None:
-        """The builtins name ``getattr(builtins, key)`` or ``hasattr`` looks a key up on, or None."""
+        """The builtins name ``getattr(builtins, key)`` looks a key up on, or None."""
 
         func, first = call.func, call.args[0] if len(call.args) >= 2 else None
-        if isinstance(func, ast.Name) and func.id in {"getattr", "hasattr"} and isinstance(first, ast.Name):
+        if isinstance(func, ast.Name) and func.id == "getattr" and isinstance(first, ast.Name):
             return first.id if first.id in self.builtins_names else None
         return None
 
