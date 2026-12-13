@@ -12,21 +12,24 @@ classified by one function (``classify``), whose answer is one of:
   method's result (but for the few read-only fields of ``READ_ONLY_FIELDS``), a
   subscript, an awaited value, a container that holds it, a copy, and a
   framework consumer's result (``Runner(agent=src)`` holds the agent;
-  ``Runner.run_sync(src)`` gives back a result whose ``last_agent`` is it); a
-  name it is assigned to, a loop variable over it, or a function's every call
-  where the function gives it back;
+  ``Runner.run_sync(src)`` gives back a result whose ``last_agent`` is it), a
+  read-only built-in's result but for those that keep nothing (``_KEEPS_NOTHING``);
+  a name it is assigned to, a loop or comprehension variable over it, or a
+  function's every call where the function gives it back, a repository
+  function it is handed to included;
 - unknown, which is a caveat naming the line. Anything not on the list is
   unknown: the default branch.
 
 In every module: the agent's own, every module that holds it (a module object of
 its module, a package on its path, or any module that binds one of these, or
-binds an agent value under any name), and every module that imports one of
-those. A module loaded by a name built at run time, or through a tracked link,
-that may be one of them, is a caveat too. A repository function an agent value
-is handed to is followed only if every use of that parameter is (summarised
-once per module per search), and only if no other module binds its name, and
-no built-in is followed once the repository writes into ``builtins`` or a module
-it does not hold. Nothing here imports or runs repository code.
+binds an agent value under any name, or a package on that one's path), and
+every module that imports one of those. A module loaded by a name built at run
+time, or through a tracked link, that may be one of them, is a caveat too. A
+repository function an agent value is handed to is followed only if every use
+of that parameter is (summarised once per module per search), and only if no
+other module binds its name; no built-in or reader is followed once the
+repository writes into ``builtins`` or a reader's module (``_READER_MODULES``).
+Nothing here imports or runs repository code.
 
 What is read is bounded: at most ``_HELD_MODULES`` parsed modules, of at most
 ``_HELD_BYTES`` of source, are held at once; a question about a repository
@@ -52,7 +55,12 @@ from agents_shipgate.cli.application_evidence import (
     _ModuleScan,
     _short,
 )
-from agents_shipgate.inputs.list_expressions import BindingsAt, bindings_at, leaves_arguments_alone
+from agents_shipgate.inputs.list_expressions import (
+    READ_ONLY_CALLS,
+    BindingsAt,
+    bindings_at,
+    leaves_arguments_alone,
+)
 from agents_shipgate.inputs.python_imports import ScopeIndex, _module_bindings
 from agents_shipgate.inputs.python_static import dotted_name
 
@@ -66,11 +74,17 @@ _NAMING_DUNDERS = frozenset({"__name__", "__qualname__", "__doc__", "__annotatio
 _ASKING = frozenset({"hasattr", "callable", "id", "type", "bool", "len"})
 #: Built-ins that ask whether it is an instance or subclass of a class they are handed.
 _CLASS_CHECKS = frozenset({"isinstance", "issubclass"})
-#: Built-ins, and ``copy``'s and ``dataclasses``' functions, that give back what they are handed (or a
-#: shallow copy of it, which shares its lists).
+#: Built-ins, and ``copy``'s and ``dataclasses``' functions, that give back what they are handed, its items, or
+#: something built of them (a shallow copy shares its lists).
 _GIVE_BACK = frozenset({
     "min", "max", "sorted", "list", "tuple", "set", "frozenset", "iter", "next", "reversed", "enumerate", "zip",
-    "copy.copy", "copy.deepcopy", "dataclasses.replace",
+    "filter", "map", "sum", "copy.copy", "copy.deepcopy", "dataclasses.replace",
+})
+#: The read-only built-ins and readers whose result keeps nothing of what they are handed: a string, a number,
+#: a truth value or None. Any other one ``leaves_arguments_alone`` takes for a reader gives it back.
+_KEEPS_NOTHING = frozenset({
+    "len", "print", "repr", "str", "bool", "id", "hash", "isinstance", "any", "all",
+    "json.dumps", "pprint", "pprint.pprint", "pprint.pformat", "pformat",
 })
 #: Built-in type names, which an ``isinstance`` may test against.
 _BUILTIN_TYPES = frozenset({"str", "int", "float", "bool", "bytes", "list", "tuple", "dict", "set", "frozenset", "type", "object"})
@@ -128,7 +142,8 @@ class Context:
     """What a classification may rely on: whether built-ins are what they say, and whether it is in a helper."""
 
     builtins_followed: bool = True
-    helper: bool = False
+    #: The repository function whose parameter is followed (in a summary), or None.
+    helper: ast.AST | None = None
     #: ``module -> names other modules may bind in it`` (None: any), from ``EvidenceIndex.external_bindings``.
     external: dict[str, set[str | None]] = field(default_factory=dict)
 
@@ -291,10 +306,10 @@ class _Module:
         are looked up once (``_reads``)."""
 
         found: dict[tuple[str, int, str], tuple[bool, list[_Edge], bool]] = {}
-        helper = Context(context.builtins_followed, True, context.external)
         for function in ast.walk(self.tree):
             if not isinstance(function, ast.FunctionDef | ast.AsyncFunctionDef):
                 continue
+            helper = Context(context.builtins_followed, function, context.external)
             arguments = function.args
             for argument in (*arguments.posonlyargs, *arguments.args, *arguments.kwonlyargs):
                 flow = _Flow(self, [(load, "value") for load in self.local_loads(argument)], helper)
@@ -470,11 +485,11 @@ def _assigned(module: _Module, node: ast.AST, parent: ast.Assign | ast.AnnAssign
 
 
 def _returned(module: _Module, node: ast.AST, parent: ast.Return, context: Context) -> Verdict:
-    """``return v``: every call of the function is the value (in a repository function it is handed to, the call
-    it is handed to then gives it back, followed there as the value)."""
+    """``return v``: every call of the function is the value. In a repository function it is handed to, its own
+    ``return`` gives it back to the call, followed there as the value; a function nested in it keeps it."""
 
-    if context.helper:
-        return _allowed("returned")
+    if context.helper is not None:
+        return _allowed("returned") if module.function_of(parent) is context.helper else UNKNOWN
     return Verdict("value", builder=parent)
 
 
@@ -609,8 +624,12 @@ def _argument(module: _Module, call: ast.Call, value: ast.AST, context: Context)
         builtin or not isinstance(call.func, ast.Name) and _standard_import(module, call, head)
     ):
         return _value(call)
-    if context.builtins_followed and leaves_arguments_alone(call, module.lookup) and name not in _GIVE_BACK:
-        return _allowed("read-only call") if all(_literal(item) for item in others) else UNKNOWN
+    if context.builtins_followed and leaves_arguments_alone(call, module.lookup):
+        if not all(_literal(item) for item in others):
+            return UNKNOWN
+        # A logging method gives back None; a reader not on the list may give back what it reads.
+        keeps_nothing = name in _KEEPS_NOTHING or name not in READ_ONLY_CALLS
+        return _allowed("read-only call") if keeps_nothing and name not in _GIVE_BACK else _value(call)
     if isinstance(value, ast.Starred) or not (value in call.args or isinstance(value, ast.keyword)):
         return UNKNOWN
     edge = module.edge(call, value, context)
@@ -729,9 +748,13 @@ class _Flow:
         if not isinstance(target, ast.Name):
             self.unknown.append(value)
             return
+        parent = module.parents.get(target)
+        if isinstance(parent, ast.comprehension) and parent.target is target:
+            self._pending.extend(module.local_loads(target))  # The comprehension's own scope, wherever it is.
+            return
         function = module.function_of(target)
         if function is None or target.id in module.declared(function)[0]:
-            if self.context.helper:
+            if self.context.helper is not None:
                 self.unknown.append(value)  # A repository function that keeps it in its module.
             elif target.id not in self.module_names:
                 self.module_names.add(target.id)
@@ -876,24 +899,50 @@ class _Objects:
         self.value_holders: set[str] = set()
         #: The module files an analysis asked about, while one runs (``_Search._analyse``).
         self.consulted: set[str] | None = None
+        known = set(index.paths) | set(index.import_binds)
+        self._known = known
+        #: While the holders are found, packages are those on the agent's own path (``kind``).
+        self.files: set[str] = set()
+        self._packages: tuple[frozenset[str], set[str]] | None = None
         pending = sorted(index.import_binds.keys() | index.name_imports.keys())
         # Ends: see the class docstring.
         while pending:
             module = pending.pop()
             if self._bind(module):
                 pending.extend(sorted(index.imported_by.get(module, ())))
-        known = set(index.paths) | set(index.import_binds)
         packages = [str(parent / "__init__.py") for parent in PurePosixPath(path).parents if str(parent) != "."]
         self.files = {path, *(package for package in packages if package in known), *self.holders}
+        self._packages = None
 
     def spellings(self, files: Iterable[str]) -> set[str]:
         return {spelling for file in files for spelling in _spellings(file) if not spelling.startswith("/")}
 
+    def packages_of(self, files: Iterable[str]) -> set[str]:
+        """The regular packages the repository holds on the path of each of ``files``."""
+
+        found = set()
+        for file in files:
+            for parent in PurePosixPath(file).parents:
+                package = str(parent / "__init__.py")
+                if str(parent) != "." and package in self._known and package != file:
+                    found.add(package)
+        return found
+
     def kind(self, dotted: str) -> str | None:
+        """``agent`` for a spelling of the agent's module; ``package`` for one of a package on the path of any
+        module that holds it (#1250 round 8: a module that binds an agent value by name too)."""
+
         if dotted in self.spelled:
             return "agent"
-        separator = "/" if dotted.startswith("/") else "."
-        return "package" if any(form.startswith(dotted + separator) for form in self.spelled) else None
+        key = frozenset(self.value_holders)
+        if self._packages is None or self._packages[0] != key:
+            prefixes: set[str] = set()
+            for form in {*self.spelled, *self.spellings({*self.files, *self.value_holders} - {self.path})}:
+                separator = "/" if form.startswith("/") else "."
+                parts = form.split(separator)
+                prefixes.update(separator.join(parts[:end]) for end in range(1, len(parts)))
+            self._packages = (key, prefixes - {""})
+        return "package" if dotted in self._packages[1] else None
 
     def of(self, dotted: str) -> set[str]:
         if self.kind(dotted) == "agent":
@@ -921,8 +970,9 @@ class _Objects:
         """Whether a module named ``name`` (only its start, if ``start``) may be one that holds the agent."""
 
         name = name.replace(":", ".")
-        spellings = self.spellings({*self.files, *files})
-        full = {spelling for spelling in spellings if "/" + spelling.replace(".", "/") in {"/" + PurePosixPath(file).with_suffix("").as_posix().removesuffix("/__init__") for file in {*self.files, *files}}}
+        files = {*self.files, *self.value_holders, *files}
+        spellings = self.spellings(files)
+        full = {spelling for spelling in spellings if "/" + spelling.replace(".", "/") in {"/" + PurePosixPath(file).with_suffix("").as_posix().removesuffix("/__init__") for file in files}}
         for spelling in spellings:
             if start and (spelling.startswith(name) or name.startswith(spelling + ".")):
                 return True
@@ -995,8 +1045,9 @@ class _Search:
     """Every appearance of the agent of module ``path`` built at ``line``, in every module that holds it or
     imports one that does, classified; and the loaders and links that may reach one of them.
 
-    Ends: a module is analysed again only when a module it imports gains an agent name, and the names of each
-    module only grow, out of a finite set.
+    Ends: a module is analysed again only when a module it read the names of, imports, or imports a package above,
+    gains an agent name; and the names of each module only grow (a name once a value stays one), out of a finite
+    set.
     """
 
     def __init__(self, index: EvidenceIndex, path: str, module: _Module, line: int) -> None:
@@ -1044,12 +1095,19 @@ class _Search:
                 _prefetch(self.index, chunk)
                 for importer in chunk:
                     results[importer], names, depends[importer] = self._analyse(importer)
-                    merged = {**self.names.get(importer, {}), **names}
-                    if merged != self.names.get(importer, {}):
+                    old = self.names.get(importer, {})
+                    # Monotone: a name once a value stays one, so the names only grow.
+                    merged = {**names, **old, **{name: "value" for name, how in names.items() if old.get(name, how) != how}}
+                    if merged != old:
                         self.names[importer] = merged
                         changed.add(importer)
+            affected: set[str] = set()
+            for module in changed:
+                for file in {module, *self.objects.packages_of({module})}:
+                    affected |= self.index.imported_by.get(file, set())
             pending = {
-                importer for importer in self._importers() if importer not in depends or depends[importer] & changed
+                importer for importer in self._importers()
+                if importer not in depends or depends[importer] & changed or importer in affected
             }
         found = list(self.found)
         for items in results.values():
@@ -1060,7 +1118,8 @@ class _Search:
         return found
 
     def _files(self) -> set[str]:
-        return set(self.objects.files) | {path for path, names in self.names.items() if names}
+        holders = {path for path, names in self.names.items() if names}
+        return set(self.objects.files) | holders | self.objects.packages_of(holders)
 
     def _importers(self) -> set[str]:
         files = self._files()
@@ -1157,10 +1216,13 @@ def unfollowed_uses(index: EvidenceIndex, path: str, names: set[str], line: int 
                     "builds it where the comparison does not place its construction, so its uses are not followed",
                 )
             ]
-        search = _Search(index, path, module, line)
-        if not search.placed:
+        def search() -> list[Interference] | None:
+            found = _Search(index, path, module, line)
+            return found.run() if found.placed else None
+
+        found = _memo(index, ("search", path, line), search)
+        if found is None:
             return [Interference("use", path, line, "builds it where the search finds no construction, so its uses are not followed")]
-        found = _memo(index, ("search", path, line), search.run)
     except RecursionError:
         return [Interference("use", path, line or 1, "is used in code nested too deeply to follow")]
     return sorted(set(found), key=lambda item: (item.path, item.line, item.text))

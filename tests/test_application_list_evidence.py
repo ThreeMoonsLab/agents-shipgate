@@ -410,6 +410,7 @@ OUTSIDE = {
     # #1250 round 7: a module loaded by a literal name that holds it, which no import names.
     "a module run by name": ({"x.py": "import runpy\nrunpy.run_module('pkg.app')\n"}, CAVEAT),
     "a name resolved at run time": ({"x.py": "import pkgutil\nimport vendor_lib\nvendor_lib.keep(pkgutil.resolve_name('pkg.app:src'))\n"}, CAVEAT),
+    "a module run by its path": ({"x.py": "import runpy\nrunpy.run_path('pkg/app.py')\n"}, CAVEAT),
     "a module run by another name": ({"plug/__init__.py": "", "plug/p.py": "", "x.py": "import runpy\nrunpy.run_module('plug.p')\n"}, STATED_FREE),
     "a package's __getattr__ whose name is rebound": ({"pkg/__init__.py": "def __getattr__(name):\n    name = 'app'\n    if name == 'app':\n        from . import app\n        return app\n    raise AttributeError(name)\n"}, CAVEAT),
     "a package's __getattr__ that keeps its name": ({"pkg/__init__.py": "SEEN = []\n\n\ndef __getattr__(name):\n    SEEN.append(name)\n    if name == 'app':\n        from . import app\n        return app\n    raise AttributeError(name)\n"}, CAVEAT),
@@ -423,6 +424,9 @@ OUTSIDE = {
     "a value holder resolved by name": ({"main.py": "RUNNER\n" + _IMPORT + "RUNS", "x.py": "import pkgutil\nimport vendor_lib\n\nvendor_lib.keep(pkgutil.resolve_name('main:src'))\n"}, CAVEAT),
     "a value holder imported by a computed name": ({"plugins/__init__.py": "", "plugins/p.py": "RUNNER\n" + _IMPORT + "RUNS", "x.py": "import importlib\nimport vendor_lib\n\nfor n in ['p']:\n    vendor_lib.keep(importlib.import_module(f'plugins.{n}').src)\n"}, CAVEAT),
     "an outer agent handed on elsewhere": ({"x.py": _IMPORT + "import vendor_lib\nfrom agents import Agent as Outer\n\nvendor_lib.keep(Outer(name='o', handoffs=[src]))\n"}, CAVEAT),
+    # #1250 round 8: a module that binds it by name, reached through its package.
+    "a value holder through its package": ({"pkg2/__init__.py": "", "pkg2/main.py": "RUNNER\n" + _IMPORT + "RUNS", "x.py": "import pkg2.main\nimport vendor_lib\n\nvendor_lib.keep(pkg2.main.src)\n"}, CAVEAT),
+    "a value holder's package imported": ({"pkg2/__init__.py": "from . import main\n", "pkg2/main.py": "RUNNER\n" + _IMPORT + "RUNS", "x.py": "import pkg2\nimport vendor_lib\n\nvendor_lib.keep(pkg2.main.src)\n"}, CAVEAT),
     "its function's module looked up": ({"x.py": "import inspect\nimport vendor_lib\nfrom pkg.app import read_record\n\nvendor_lib.keep(inspect.getmodule(read_record).src)\n"}, CAVEAT),
     "its module's other names read": ({"x.py": "import pkg.app\n\nprint(pkg.app.src.name, pkg.app.read_record)\n"}, STATED_FREE),
     "a package's every attribute its submodule": ({"pkg/__init__.py": "def __getattr__(name):\n    from . import app\n    return app\n"}, CAVEAT),
@@ -645,9 +649,15 @@ DERIVED = {
     "compared with literals": ("ok = src.name == 'x' and src is not None and src in ('a', 'b') and isinstance(src, Agent)", STATED_FREE),
     "a walrus alias handed on": ("if (alias := src):\n    ext.run(alias)", CAVEAT),
     "a nonlocal name handed on": ("def outer():\n    held = None\n\n    def inner():\n        nonlocal held\n        held = src\n\n    inner()\n    ext.run(held)\n\n\nouter()", CAVEAT),
+    "spread into a helper": ("def h(a):\n    print(a.name)\n\n\nh(*src)", CAVEAT),
     "spread before it": ("def h(a, b=None):\n    print(a.name)\n\n\nh(*[], src)", CAVEAT),
     "a loop over its list, handed on": ("for tool in src.tools:\n    ext.run(tool)", CAVEAT),
     "a loop over its list, read": ("for tool in src.tools:\n    print(tool.name)", STATED_FREE),
+    # #1250 round 8: a comprehension's variable is its own scope's, at module scope too.
+    "a comprehension over its list, handed on": ("NAMES = [ext.run(tool) for tool in src.tools]", CAVEAT),
+    "a comprehension over its list, read": ("NAMES = [tool.name for tool in src.tools]", STATED_FREE),
+    "a reader that gives back its items": ("ext.run(filter(None, src.tools))", CAVEAT),
+    "a helper that keeps it in a closure": ("REG = []\n\n\ndef h(a):\n    def inner():\n        return a\n\n    REG.append(inner)\n\n\nh(src)", CAVEAT),
     "a helper that gives back its run": ("async def chat(agent):\n    return await Runner.run(agent, 'q')\n\n\nasync def go():\n    ext.run(await chat(src))", CAVEAT),
     "a key of a dict": ("REG = {src: 1}", CAVEAT),
     "a namespace dunder": ("ext.run(src.__dict__)", CAVEAT),
@@ -697,6 +707,8 @@ USES = {
     "a helper that hands it to a package": ("import ext\n\n\ndef go(agent):\n    ext.run(agent)\n\n\ngo(src)", CAVEAT),
     "a helper that keeps it": ("KEPT = []\n\n\ndef go(agent):\n    KEPT.append(agent)\n\n\ngo(src)", CAVEAT),
     "a helper's helper": ("import ext\n\n\ndef go(agent):\n    then(agent)\n\n\ndef then(agent):\n    ext.run(agent)\n\n\ngo(src)", CAVEAT),
+    # #1250 round 8: a helper's name bound twice is not one function (here the call runs `ext.run`).
+    "a helper bound twice": ("import ext\nh = ext.run\nh(src)\n\n\ndef h(agent):\n    print(agent.name)", CAVEAT),
     "a helper's decorated helper": ("import ext\n\n\ndef go(agent):\n    then(agent)\n\n\n@ext.wrap\ndef then(agent):\n    print(agent)\n\n\ngo(src)", CAVEAT),
     "a decorated helper": ("import ext\n\n\n@ext.wrap\ndef go(agent):\n    print(agent)\n\n\ngo(src)", CAVEAT),
     "spread": ("import ext\nargs = (src,)\next.run(*args)", CAVEAT),

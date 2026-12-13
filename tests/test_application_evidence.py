@@ -1125,7 +1125,11 @@ def _classified(code: str, target: str, *, helper: bool = False) -> str:
     after = HEADER.count("\n")
     found = [node for node in ast.walk(tree) if isinstance(node, ast.expr) and node.lineno > after and ast.unparse(node) == target]
     node = min(found, key=lambda item: (item.lineno, item.col_offset))
-    return classify(module, node, Context(helper=helper)).form
+    function = module.function_of(node) if helper else None
+    # A summary follows the parameter of the outermost function it is in.
+    while function is not None and module.function_of(function) is not None:
+        function = module.function_of(function)
+    return classify(module, node, Context(helper=function)).form
 
 
 HEADER = "from agents import Agent, Runner\nimport copy\nimport ext\nimport json\nsrc = Agent(name='a')\n"
@@ -1168,6 +1172,8 @@ HEADER = "from agents import Agent, Runner\nimport copy\nimport ext\nimport json
         ("ok = isinstance(src, (Agent, str))", "src", "class check"),
         ("ok = isinstance(src, ext.Base)", "src", "unknown"),
         ("ok = hasattr(src, 'tools')", "src", "asked"),
+        # Only the first argument is asked about.
+        ("ok = hasattr('x', src)", "src", "unknown"),
         ("x = getattr(src, 'name')", "src", "read-only field"),
         ("x = getattr(src, 'tools')", "src", "value"),
         ("x = getattr(src, n)", "src", "unknown"),
@@ -1203,6 +1209,8 @@ def test_one_classifier_decides_every_appearance(code, target, form):
 
 def test_in_a_repository_function_a_return_gives_it_back_to_the_call():
     assert _classified(HEADER + "def f(a):\n    return a", "a", helper=True) == "returned"
+    # #1250 round 8: a function nested in it that gives it back keeps it, for whoever calls that one.
+    assert _classified(HEADER + "def f(a):\n    def inner():\n        return a\n\n    return 1", "a", helper=True) == "unknown"
 
 
 _DEPRECATED_NODES = frozenset({"Num", "Str", "Bytes", "NameConstant", "Ellipsis", "Index", "ExtSlice", "Suite", "AugLoad", "AugStore", "Param"})
