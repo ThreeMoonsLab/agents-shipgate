@@ -286,7 +286,9 @@ def test_an_unread_call_does_not_withhold_the_row_main_states(repo, framework):
     )
 
 
-#: An agent whose doubt, the run beside it, the evidence search answers.
+#: An agent whose doubt, the run beside it, the evidence search answers. The run's
+#: result is read, not handed on: #1250's round 12 does not follow a returned
+#: ``RunResult`` (it holds the agent), so ``return await Runner.run(...)`` is a doubt.
 SUPPORT = '''from agents import Agent, Runner, function_tool
 
 @function_tool
@@ -303,7 +305,8 @@ support_agent = Agent(name="support_agent", instructions="Help.", tools=[lookup_
 
 
 async def main(question):
-    return await Runner.run(support_agent, question)
+    result = await Runner.run(support_agent, question)
+    return result.final_output
 '''
 
 

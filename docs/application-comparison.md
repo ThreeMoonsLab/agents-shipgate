@@ -376,54 +376,70 @@ stated, so a tool the other side adds or removes stays withheld:
   may find.
 - **Uses of the agent.** A reader names only the first use of an agent it
   cannot follow, so answering that one must not answer those behind it. Once a
-  stop is answered, every appearance of the agent, and of every object that
-  holds it, is looked at, and each must be a form the search fully
-  understands; any other is a caveat that names the line (it may take the
-  agent to code the repository does not hold), never a statement with none:
-  - in its own module the agent is followed from its construction: kept by
-    plain names (at module scope, in a function, or a function's `global`
-    name), each load of which is then followed; given back by a function,
-    every call of which is then the agent (a factory, `src = make()`); or
-    dropped. A function that gives it back and is used any other way, or not
-    called at all, decorated, a method, a generator or a module `__getattr__`,
-    is not followed. Each use must be the framework's own consumer, a read, an
-    `isinstance`-like question, a call that leaves its arguments alone, or an
-    argument of a repository function every use of that parameter in which is
-    one of these, through every function it is handed on to (a cycle of such
-    functions included);
-  - anywhere else it may only be handed to the framework's own consumers,
-    whether it is imported by name (`from app import support_agent`; a
-    function that gives it back is held to the same rule, so
-    `Runner.run(make())` is followed and `agent = make()` is not) or reached
-    through a module object that holds it: the agent's module (its own
-    `import pkg.app` included), a package on its path, and any module that
-    binds one of these, through any chain of imports (`main.pkg.app.support_agent`
-    after `import main`; `app` after `from main import app`), however the
-    module is reached (an import, `importlib.import_module("app")`,
-    `sys.modules["app"]`, an alias). The object itself used as a value
-    (`m = app`, `getattr(app, "support_agent")`, `register(app)`, a package's
-    own `__getattr__` giving back its submodule), a star import of it, a
-    namespace dunder of anything reached from it (`app.__dict__`,
-    `app.read_record.__globals__`, `from app import read_record as f;
-    f.__globals__`), a look into a function of it (`getattr(app.read_record,
-    name)`), and `globals()` or `vars()` in a module that holds one may each
-    take any of its names; a nested module that binds it under another name is
-    followed (`pkg.hm.app` after `import holder as hm` in `pkg/__init__.py`);
-  - a module loaded by a name built at run time anywhere in the repository
-    (`__import__` in any spelling, `importlib.import_module(name)`, `runpy`,
-    `pkgutil.resolve_name`, a loader by path, `sys.modules` read other than by
-    one literal key, `getattr` of a machinery module) may be any module that
-    holds it, unless the name is a literal that is none of them, or starts with
-    a repository package that holds none of them (`import_module(f"plug.{name}")`);
-    `exec` and `eval` are the write search's;
-  - a tracked link (outside test code), by a name an import may use, that
-    leads to a module that holds it, to a directory above one, out of the
-    repository (a path may come back in, `pkg_link -> ../proj/pkg`, or an
-    absolute one), into a loop, or where the search could not read or follow
-    it, is another way to import it that no import is matched to. Links are
-    read from their own blobs and resolved as the system would (`/` or `\`),
-    at most 40 deep, within a bound on their count and the steps they take
-    (#1148's design, shared).
+  stop is answered, every expression that may evaluate to the agent, or to
+  anything computed from it, is classified by one function, whose answer is
+  an allowed form, a new agent value, or unknown; unknown is the default, and
+  a caveat that names the line, never a statement with none.
+  - The allowed forms, none of which hands it to code but its own, Python's
+    or the framework's: an expression statement; a truth test (`if a:`,
+    `not a`); `is`, and a comparison or `in` against literals only; an
+    f-string; the read-only fields `name`, `description`, `final_output`,
+    `content` and `text` (by attribute or a literal `getattr`); an argument of
+    the framework's own consumer (`Runner.run`, `Runner(agent=…)`, `App`,
+    `AgentTool`, an agent constructor), whose result is then a new agent
+    value; `isinstance` or `issubclass`
+    against the framework's class or a built-in type; `hasattr`, `callable`,
+    `id`, `type`, `bool` or `len`, and a read-only built-in or
+    standard-library reader whose result keeps nothing of it (`print`, `str`,
+    `repr`, `any`, `json.dumps`, a logger), whose other arguments are all
+    literals; entering it as a context; and an argument of a repository
+    function, called by a name its module binds once and no other module
+    binds, every use of that parameter in which is one of these, through every
+    function it is handed on to.
+  - A new agent value, classified the same way: any other attribute or
+    method's result (`a.tools`, `a.clone()`, `a.root_agent`), a subscript, an
+    awaited value, either side of `or` or `if … else`, a container or
+    comprehension that holds it, a copy or a reader's result that may hold it
+    (`copy.copy`, `dataclasses.replace`, `list`, `sorted`, `filter`, `map`),
+    the consumer's result (`Runner(agent=a)` holds it; `Runner.run_sync(a)`
+    gives back a result whose `last_agent` is it), a loop or comprehension
+    variable over it, a name it is bound to (with `=`, `:=` or `with … as`; a
+    function's `global` name too), every call of a function that gives it back
+    (a factory), and every call of a repository function it is handed to that
+    gives it back. A function that gives it back and is used any other way
+    than called, named nowhere in its module, decorated, a method, a
+    generator or a module `__getattr__` is unknown.
+  - Unknown, among others: handing it to any other call
+    (`client.register(a)`, `json.dumps(a, default=vendor.keep)`), storing it
+    in an attribute or an item, a `return` from a function that is no factory,
+    `==` or `in` against anything but literals, an operator other than `not`,
+    a dict key, a namespace dunder (`a.__dict__`), `yield`, a lambda or a
+    default argument, and a `return` in a function nested in a repository
+    function it is handed to (a closure that keeps it).
+
+  This is done in every module that holds the agent: its own; every module
+  that binds its module, or a package on its path, as a module object, or
+  binds a module that does; every module that binds an agent value under any
+  name (`from app import support_agent`, `runner = Runner(agent=…)`); every
+  package on the path of one of these; and every module that imports one of
+  those. There a module object that holds it used as a value, star-imported,
+  read for a namespace dunder (`app.read_record.__globals__`) or looked into
+  (`getattr(app.read_record, name)`), and `globals()`, `locals()` or `vars()`,
+  are unknown. A module loaded anywhere in the repository other than by an
+  import (`__import__` in any spelling, `importlib.import_module(name)`,
+  `runpy`, `pkgutil.resolve_name`, a loader by path, `sys.modules` read other
+  than by one literal key, `getattr` of a machinery module) is unknown, unless
+  its name is a literal that names none of those modules (a path never is), or
+  starts with a repository package that holds none of them. A tracked link
+  (outside test code), by a name an import may use, that leads to one of those
+  modules, to a directory above one, out of the repository, into a loop, or
+  where the search could not read or follow it, is unknown; links are read
+  from their own blobs and resolved as the system would (`/` or `\`), at most
+  40 deep, within a bound on their count and steps (#1148's design, shared).
+  A built-in or standard-library reader is not taken for one once the
+  repository writes into `builtins`, `json`, `pprint`, `copy`, `logging` or
+  `dataclasses` (`builtins.print = …`, `setattr(json, "dumps", …)`); `exec`
+  and `eval` are the write search's.
 
   An agent whose construction cannot be placed (two agent calls given one
   `name=`, or none) keeps a caveat at the module's first agent construction,
@@ -434,16 +450,20 @@ stated, so a tool the other side adds or removes stays withheld:
   **What a consumer call beside the construction can still change (D2).**
   Without the call, the reader stops at the first use of the agent it cannot
   follow, and that stop withholds the row; with it, the reader stops at the
-  call, the search answers that stop, and follows the rest. So the call never
-  turns a withheld row into one stated with no caveat while code outside the
-  consumers holds the agent: a differential over the shape families of
-  #1250's review rounds checks this on each change of these rules. It can turn
-  one into a row stated with a caveat (`vendor_lib.keep(src)` beside the
-  construction, or a package `__getattr__` that gives back the agent's
-  module), and, where every use is one the search follows (a helper that only
-  reads it, an alias), into a row stated with none. Whether a use found behind
-  an answered stop should withhold as the reader's stop would have is D2's
-  open question, the owner's.
+  call, the search answers that stop, and classifies the rest. So the call
+  can make an answer surer only where every other use is an allowed form or a
+  caveat: it never turns a withheld row into one stated with no caveat while
+  a use of the agent the search reaches is unknown. A differential over the
+  shape families of #1250's review rounds, run on this change, finds that: of
+  its 3,568 programs, none is stated with no caveat where `main` withholds it
+  or states it with one, except 256 programs every use of which is an
+  allowed form (a read or the framework's own consumer, in the agent's own
+  module, through a helper there, by name, through a module's attribute or a
+  holder, or of a factory's result elsewhere). It can
+  also turn a withheld row into one stated with a caveat
+  (`vendor_lib.keep(src)` beside the construction). Whether a use found
+  behind an answered stop should withhold, as the reader's stop would have, is
+  D2's open question, the owner's.
 
 When no recorded reason is left on that side, what the binding graph derived
 from one ("A possibly reachable tool has an incomplete binding path") goes

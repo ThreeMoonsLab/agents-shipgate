@@ -522,6 +522,8 @@ class EvidenceIndex:
     memo: dict[Any, Any] = field(default_factory=dict, repr=False)
     #: ``module -> where it may load a module by a name built at run time`` (``_ModuleScan.loader_sites``).
     loader_sites: dict[str, list[tuple[int, str, str | None, str | None]]] = field(default_factory=dict, repr=False)
+    #: ``(module, line, the module written into)`` of each write into ``builtins`` or a module the repository does not hold.
+    foreign_writes: list[tuple[str, int, str]] = field(default_factory=list, repr=False)
     #: ``(path, object, size)`` of every tracked link, test code aside, and a
     #: reader of their blobs (#1250 review; the design of #1148's caller search).
     links: list[tuple[str, str, int]] = field(default_factory=list, repr=False)
@@ -782,12 +784,11 @@ _ABSOLUTE_TARGET = re.compile(r"[/\\]|[A-Za-z]:")
 def _led_to(path: str, links: dict[str, str], budget: list[int]) -> str | object | None:
     """The repository path the link at ``path`` leads to, once each link on the way is followed.
 
-    None when it leaves the repository (``..`` past the root, or an absolute
-    target, which the answer's assumption names), or passes through more than
-    ``MAX_LINKS_FOLLOWED`` links, where the system refuses it too (a loop).
-    ``_UNFOLLOWED`` once ``budget``, the parts every link together may walk,
-    is spent: what it leads to is then not known. A target is split on ``\\``
-    as well as ``/``: a link written on Windows (``..\\svc``).
+    ``links`` holds each link's own text, by its path. None when it leaves the
+    repository, or passes through more than ``MAX_LINKS_FOLLOWED`` links,
+    where the system refuses it too (a loop). ``_UNFOLLOWED`` once ``budget``,
+    the parts every link together may walk, is spent: what it leads to is then
+    not known.
     """
 
     #: The path so far, each prefix of it spelled once.
@@ -930,6 +931,7 @@ def _record_bindings(index: EvidenceIndex, scans: dict[str, _ModuleScan]) -> Non
         index.name_imports[path] = list(scan.local_imports)
         if scan.loader_sites:
             index.loader_sites[path] = list(scan.loader_sites)
+        index.foreign_writes.extend((path, line, text) for line, text in scan.foreign_writes)
 
 
 def _plain_class(
@@ -1174,6 +1176,8 @@ class _ModuleScan:
         #: Where a module may be loaded or looked up by a name built at run time, for the uses
         #: search: ``(line, how, the module's name if literal, the literal start of it if not)``.
         self.loader_sites: list[tuple[int, str, str | None, str | None]] = []
+        #: Writes into ``builtins`` or into a module the repository does not hold: ``(line, that module)``.
+        self.foreign_writes: list[tuple[int, str]] = []
         #: Names assigned from a framework agent construction in this module.
         self.agents: set[str] = set()
         #: Classes this module defines, and those that derive from no agent class.
@@ -1681,6 +1685,14 @@ class _ModuleScan:
 
         if receiver is None:
             return
+        root = _root_name(receiver)
+        imported = self.imported.get(root or "")
+        if root in self.builtins_names | {"__builtins__"} or (
+            imported is not None and not imported[2] and not self.modules.holds(imported[0])
+        ):
+            # Into ``builtins`` or a module the repository does not hold (``json.dumps = …``): what a
+            # built-in or a standard-library reader does is then not known (#1250 review).
+            self.foreign_writes.append((getattr(receiver, "lineno", 1), "builtins" if imported is None else imported[0]))
         dynamic = self._dynamic_module(receiver)
         dotted = self._looked_up(receiver) if dynamic else self._module_named(receiver)
         if dynamic or dotted is not None or not self._not_a_module(receiver):

@@ -930,8 +930,8 @@ def test_a_list_changed_after_construction_withholds_a_row_the_search_left_no_re
 
 @pytest.mark.parametrize("where", ["agent-module", "outside-the-scope"])
 def test_a_real_removal_is_stated_whatever_reads_the_list(repo, where):
-    # The agent's own module may read it. Anywhere else the agent may only be handed to the framework's own
-    # consumers, through its module object too (#1250 round 6): a read is a caveat there, never a withheld row.
+    # A read is one of the forms the search follows (#1250 round 8), in the agent's module or another: its list's
+    # length, and each tool's name.
     agent = "support_agent" if where == "agent-module" else "svc.app.support_agent"
     reads = f"print(len({agent}.tools))\nNAMES = [tool.name for tool in {agent}.tools]"
     base = commit(repo, _edited(where, reads))
@@ -940,11 +940,8 @@ def test_a_real_removal_is_stated_whatever_reads_the_list(repo, where):
     result = run(repo, base, head)
 
     [row] = result["rows"]
-    assert (row["change"], row["uncertainty"]) == ("removed", {})
-    outside = where == "outside-the-scope"
-    assert bool(row["caveats"]) is outside
-    assert all("main.py" in caveat["reason"] and "does not follow" in caveat["reason"] for caveat in row["caveats"])
-    assert result["comparison_status"] == ("partial" if outside else "compared")
+    assert (row["change"], row["uncertainty"], row["caveats"]) == ("removed", {}, [])
+    assert result["comparison_status"] == "compared"
 
 
 @pytest.mark.parametrize(
@@ -1100,6 +1097,147 @@ def test_a_helper_that_hands_it_to_a_function_the_search_cannot_resolve_is_not_f
     util = "from ext import wrap\n\n\ndef go(agent):\n    then(agent)\n\n\n" + then + "    print(agent.name)\n"
     index = _index({"app.py": "from agents import Agent\nfrom util import go\nagent = Agent(name='a')\ngo(agent)\n", "util.py": util})
     assert [item.line for item in unfollowed_uses(index, "app.py", {"agent"}, 3)] == [4] * bool(lines)
+
+
+def test_a_search_too_deep_or_with_no_construction_leaves_a_caveat(monkeypatch):
+    # #1250 round 8: the two fail-closed branches of `unfollowed_uses`.
+    from agents_shipgate.cli import application_uses
+
+    files = {"app.py": "from agents import Agent\nagent = Agent(name='a')\nprint(1)\n"}
+    [found] = application_uses.unfollowed_uses(_index(files), "app.py", {"agent"}, 3)
+    assert "finds no construction" in found.text
+
+    def deep(self):
+        raise RecursionError
+
+    monkeypatch.setattr(application_uses._Search, "run", deep)
+    [found] = application_uses.unfollowed_uses(_index(files), "app.py", {"agent"}, 2)
+    assert "nested too deeply" in found.text
+
+
+def _classified(code: str, target: str, *, helper: bool = False) -> str:
+    """The form `classify` gives the first `target` node (by its source) in `code`, where `src` is the agent."""
+
+    from agents_shipgate.cli.application_uses import Context, _Module, classify
+
+    tree = ast.parse(code)
+    module = _Module("app.py", tree, EvidenceIndex(modules=application_evidence._Modules(["app.py"])))
+    after = HEADER.count("\n")
+    found = [node for node in ast.walk(tree) if isinstance(node, ast.expr) and node.lineno > after and ast.unparse(node) == target]
+    node = min(found, key=lambda item: (item.lineno, item.col_offset))
+    function = module.function_of(node) if helper else None
+    # A summary follows the parameter of the outermost function it is in.
+    while function is not None and module.function_of(function) is not None:
+        function = module.function_of(function)
+    return classify(module, node, Context(helper=function)).form
+
+
+HEADER = "from agents import Agent, Runner\nimport copy\nimport ext\nimport json\nsrc = Agent(name='a')\n"
+
+
+@pytest.mark.parametrize(
+    ("code", "target", "form"),
+    [
+        ("src", "src", "dropped"),
+        ("x = src", "src", "value"),
+        ("x.y = src", "src", "unknown"),
+        ("class C:\n    x = src", "src", "unknown"),
+        ("print(src.name)", "src", "read-only field"),
+        ("print(src.tools)", "src", "value"),
+        ("src.__dict__", "src", "unknown"),
+        ("src.tools = []", "src", "unknown"),
+        ("src[0]", "src", "value"),
+        ("REG[src]", "src", "unknown"),
+        ("[src]", "src", "value"),
+        ("{src: 1}", "src", "unknown"),
+        ("{1: src}", "src", "value"),
+        ("ok = src is None", "src", "identity"),
+        ("ok = src == 'a'", "src", "compared with literals"),
+        ("ok = src == other", "src", "unknown"),
+        ("ok = src in registry", "src", "unknown"),
+        ("ok = not src", "src", "truth"),
+        ("ok = -src", "src", "unknown"),
+        ("if src:\n    pass", "src", "truth"),
+        ("x = f'{src}'", "src", "formatted"),
+        ("for a in src:\n    pass", "src", "value"),
+        ("for a.b in src:\n    pass", "src", "unknown"),
+        ("x = [a for a in src]", "src", "value"),
+        ("x = [src for a in y]", "src", "value"),
+        ("with src as s:\n    pass", "src", "value"),
+        ("with src:\n    pass", "src", "entered"),
+        ("src()", "src", "value"),
+        ("print(src)", "src", "read-only call"),
+        ("print(src, file=f)", "src", "unknown"),
+        ("ok = isinstance(src, Agent)", "src", "class check"),
+        ("ok = isinstance(src, (Agent, str))", "src", "class check"),
+        ("ok = isinstance(src, ext.Base)", "src", "unknown"),
+        ("ok = hasattr(src, 'tools')", "src", "asked"),
+        # Only the first argument is asked about.
+        ("ok = hasattr('x', src)", "src", "unknown"),
+        ("x = getattr(src, 'name')", "src", "read-only field"),
+        ("x = getattr(src, 'tools')", "src", "value"),
+        ("x = getattr(src, n)", "src", "unknown"),
+        ("x = copy.copy(src)", "src", "value"),
+        ("x = list(src)", "src", "value"),
+        ("ext.keep(src)", "src", "unknown"),
+        ("json.dumps(src, default=ext.keep)", "src", "unknown"),
+        ("Runner.run_sync(src, 'x')", "src", "value"),
+        ("x = Agent(name='o', handoffs=[src])", "[src]", "value"),
+        ("ext.keep(*src)", "src", "unknown"),
+        ("ext.keep(**src)", "src", "unknown"),
+        ("async def f():\n    await src", "src", "value"),
+        ("x = src or y", "src", "value"),
+        ("x = (y := src)", "src", "value"),
+        ("x = src if c else None", "src", "value"),
+        ("x = a if src else b", "src", "truth"),
+        ("def f():\n    return src", "src", "value"),
+        ("lambda: src", "src", "unknown"),
+        ("def f(a=src):\n    pass", "src", "unknown"),
+        ("raise src", "src", "unknown"),
+        ("x = src + 1", "src", "unknown"),
+        ("del x[src]", "src", "unknown"),
+        ("match src:\n    case _:\n        pass", "src", "unknown"),
+        ("assert True, src", "src", "unknown"),
+        ("x = (src,)", "src", "value"),
+        ("x = {src}", "src", "value"),
+    ],
+)
+def test_one_classifier_decides_every_appearance(code, target, form):
+    # #1250 round 8: each allowed form, a new agent value, or unknown.
+    assert _classified(HEADER + code, target) == form
+
+
+def test_in_a_repository_function_a_return_gives_it_back_to_the_call():
+    assert _classified(HEADER + "def f(a):\n    return a", "a", helper=True) == "returned"
+    # #1250 round 8: a function nested in it that gives it back keeps it, for whoever calls that one.
+    assert _classified(HEADER + "def f(a):\n    def inner():\n        return a\n\n    return 1", "a", helper=True) == "unknown"
+
+
+_DEPRECATED_NODES = frozenset({"Num", "Str", "Bytes", "NameConstant", "Ellipsis", "Index", "ExtSlice", "Suite", "AugLoad", "AugStore", "Param"})
+
+
+def test_every_other_node_type_is_unknown():
+    # #1250 round 8: the classifier's default is unknown; nothing it does not list is allowed.
+    from agents_shipgate.cli.application_uses import _FORMS, Context, classify
+
+    child = ast.Name(id="src", ctx=ast.Load())
+    listed = set(_FORMS)
+    kinds: list[type] = []
+    pending = [ast.AST]
+    while pending:  # Ends: the class tree is finite.
+        kind = pending.pop()
+        pending.extend(kind.__subclasses__())
+        if not kind.__subclasses__() and kind not in listed and kind.__name__ not in _DEPRECATED_NODES:
+            kinds.append(kind)
+    assert len(kinds) > 50
+
+    class Stub:
+        parents: dict = {}
+
+    for kind in kinds:
+        stub = Stub()
+        stub.parents = {child: kind.__new__(kind)}  # No fields: none is read for a type not on the list.
+        assert classify(stub, child, Context()).form == "unknown", kind.__name__
 
 
 @pytest.mark.parametrize("cycle", [True, False])
