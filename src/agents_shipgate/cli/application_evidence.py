@@ -1889,9 +1889,14 @@ _PERCENT_FIELD = re.compile(r"%(?:\([^()]*\))?[-#0 +]*(?:\*|[1-9]\d*)?(?:\.(?:\*
 #: that is no URL (committed hex, a token) costs its length.
 _URL = re.compile(r"(?<![\w+.\-])(?i:(?:git\+)?(?:https?|wss?|s?ftps?|ssh|git))://[^\s\"'`,<>()\[\]{}]*")
 _WORD = re.compile(r"\w+")
-#: What may stand before a config file's key on its line, and after it.
-_BEFORE_KEY = re.compile(r"[\s\-]*[\"']?")
-_AFTER_KEY = re.compile(r"[\"']?\s*[:=]")
+#: A docker-compose file (``docker-compose.yml``, ``compose.yaml``, ``docker-compose.prod.yml``).
+_COMPOSE_FILE = re.compile(r"(?i)(?:^|/)[^/]*compose[^/]*\.ya?ml$")
+#: The value of docker-compose's ``build`` key that is a build context's path (``.``, ``./svc``, ``..``),
+#: and a key of its block form.
+_COMPOSE_CONTEXT = re.compile(r"""(["']?)(?:\.{1,2}|\.{1,2}/[^\s"'#]*|/[^\s"'#]*)\1""")
+_COMPOSE_BLOCK_KEY = re.compile(r"[ \t]*(?:context|dockerfile)[ \t]*:")
+#: The most lines of a ``build`` block read for its context.
+_COMPOSE_BLOCK_LINES = 50
 #: Lines of a notebook cell that IPython runs as a magic or a shell command.
 _MAGIC = re.compile(r"^\s*[%!]")
 #: Cell magics whose cell is still Python.
@@ -1963,6 +1968,46 @@ def _read_other_texts(
     return found
 
 
+def _compose_build(text: str, word: re.Match[str]) -> bool:
+    """Whether ``word`` is a docker-compose file's own ``build`` key, which builds an image: alone on its
+    line but for indentation, with a build context's path for its value (``build: .``, ``build: ./svc``)
+    or a block that holds ``context:`` or ``dockerfile:``.
+
+    Ends: a value is one line, and a block is read for at most
+    ``_COMPOSE_BLOCK_LINES`` lines; :meth:`_CallerSearch._spells_name` asks only
+    of a ``build`` that every earlier one on its line could not be.
+    """
+
+    start = text.rfind("\n", 0, word.start()) + 1
+    indent = text[start : word.start()]
+    if indent.strip(" \t"):
+        return False
+    end = text.find("\n", word.end())
+    end = len(text) if end < 0 else end
+    rest = text[word.end() : end]
+    if not rest.startswith(":"):
+        return False
+    value = rest[1:].split(" #", 1)[0].strip()
+    if value:
+        return _COMPOSE_CONTEXT.fullmatch(value) is not None
+    position = end + 1
+    for _ in range(_COMPOSE_BLOCK_LINES):
+        if position > len(text):
+            break
+        stop = text.find("\n", position)
+        stop = len(text) if stop < 0 else stop
+        line, position = text[position:stop], stop + 1
+        if not line.strip():
+            continue
+        if len(line) - len(line.lstrip(" \t")) <= len(indent):
+            return False  # The block ended.
+        if _COMPOSE_BLOCK_KEY.match(line):
+            return True
+    return False
+
+
+#: A link target that is an absolute path, POSIX or Windows (``/srv/app``, ``C:\\app``, ``\\\\host\\app``).
+_ABSOLUTE_TARGET = re.compile(r"[/\\]|[A-Za-z]:[/\\]")
 #: What :func:`_led_to` answers for a link it did not follow within its bound.
 _UNFOLLOWED = object()
 
@@ -1970,10 +2015,12 @@ _UNFOLLOWED = object()
 def _led_to(path: str, links: dict[str, str], budget: list[int]) -> str | object | None:
     """The repository path the link at ``path`` leads to, once each link on the way is followed.
 
-    None when it leaves the repository, or passes through more than
+    None when it leaves the repository (``..`` past the root, or an absolute
+    target, which the answer's assumption names), or passes through more than
     ``MAX_LINKS_FOLLOWED`` links, where the system refuses it too (a loop).
     ``_UNFOLLOWED`` once ``budget``, the parts every link together may walk,
-    is spent: what it leads to is then not known.
+    is spent: what it leads to is then not known. A target is split on ``\\``
+    as well as ``/``: a link written on Windows (``..\\svc``).
     """
 
     #: The path so far, each prefix of it spelled once.
@@ -2001,9 +2048,9 @@ def _led_to(path: str, links: dict[str, str], budget: list[int]) -> str | object
                 at.append(spelled)
                 continue
             followed += 1
-            if target.startswith("/") or followed > MAX_LINKS_FOLLOWED:
+            if _ABSOLUTE_TARGET.match(target) or followed > MAX_LINKS_FOLLOWED:
                 return None
-            pending.extend(target.split("/")[::-1])
+            pending.extend(re.split(r"[/\\]", target)[::-1])
     return at[-1] if at else ""
 
 
@@ -2312,6 +2359,7 @@ class _CallerSearch:
         self._all_names: frozenset[str] | None = None
         self._words: dict[bool, _Words] = {}
         self._targets: dict[tuple[str, bool, int], list[str]] = {}
+        self._windowed: frozenset[str] | None = None
         #: ``builder's own name -> the modules that define one``.
         self.defined: dict[str, set[str]] = {}
         for path, name in builders:
@@ -2400,6 +2448,18 @@ class _CallerSearch:
         if parts[0] in self.top_names:
             return []
         return ["/".join(parts[start:]) for start in range(1, len(parts) - tail + 1)]
+
+    def windowed_runs(self) -> frozenset[str]:
+        """Every run of directories above a ``.pyw`` file: a package an import may load one from."""
+
+        if self._windowed is None:
+            runs: set[str] = set()
+            for path in self.index.texts:
+                if path.endswith(".pyw"):
+                    above = path.split("/")[:-1]
+                    runs.update("/".join(above[start:end]) for start in range(len(above)) for end in range(start + 1, len(above) + 1))
+            self._windowed = frozenset(runs)
+        return self._windowed
 
     def carries(self, stem: str, relative: bool, name: str) -> bool:
         """Whether a module ``stem`` names binds ``name`` to a builder."""
@@ -2581,15 +2641,18 @@ class _CallerSearch:
                 return match.start(), match.group(0)
         return None
 
-    def named_in_config(self, text: str) -> tuple[int, str] | None:
+    def named_in_config(self, text: str, *, compose: bool = False) -> tuple[int, str] | None:
         """The first spelling in a config file that may name a builder for code to call.
 
         A module with a builder's name after it (``svc.builders:build``); or a
-        module alone, where the file also spells a builder's name
-        (``module: svc.builders``, then ``factory: build``). Alone, a module is
-        only run or configured (``python -m svc.default_agent``, mypy's
-        ``module =``, a logger's key), which calls what it calls itself. No path
-        is read: a workflow's path filter runs nothing.
+        module alone, where the file also spells a builder's name anywhere, as
+        a key too (``module: svc.builders``, then ``factory: build`` or
+        ``build: [read_record]``). Alone, a module is only run or configured
+        (``python -m svc.default_agent``, mypy's ``module =``, a logger's key),
+        which calls what it calls itself. ``compose``: the file is a
+        docker-compose file, whose own ``build`` key builds an image and names
+        no builder (:func:`_compose_build`). No path is read: a workflow's path
+        filter runs nothing.
         """
 
         text = _URL.sub(lambda found: " " * len(found.group(0)), text)
@@ -2606,21 +2669,15 @@ class _CallerSearch:
                 return match.start(), match.group(0)
             if alone is None and self._spelling_reaches(comps, open_end=False):
                 alone = match.start(), match.group(0)
-        return alone if alone is not None and self._spells_name(text) else None
+        return alone if alone is not None and self._spells_name(text, compose=compose) else None
 
-    def _spells_name(self, text: str) -> bool:
-        """Whether a config file spells a builder's name, other than as a key
-        (``build: .``) whose line names no module of its own."""
+    def _spells_name(self, text: str, *, compose: bool) -> bool:
+        """Whether a config file spells a builder's name, but as a docker-compose file's own ``build`` key."""
 
-        for word in _WORD.finditer(text):
-            if word.group() not in self.all_names:
-                continue
-            start, end = text.rfind("\n", 0, word.start()) + 1, text.find("\n", word.end())
-            line = text[start : end if end >= 0 else len(text)]
-            key = _BEFORE_KEY.fullmatch(text, start, word.start()) and _AFTER_KEY.match(text, word.end())
-            if not key or self.spelled_module(line) is not None:
-                return True
-        return False
+        return any(
+            word.group() in self.all_names and not (compose and word.group() == "build" and _compose_build(text, word))
+            for word in _WORD.finditer(text)
+        )
 
     def _spells_tail(self, comps: list[str]) -> bool:
         """Whether ``comps`` start with a builder's name, or are the end of a reaching module's path
@@ -2844,7 +2901,7 @@ class _CallerSearch:
         """Where a config file names a builder's module, or a notebook's code may call a builder (#1148)."""
 
         if not path.lower().endswith(".ipynb"):
-            spelled = self.named_in_config(text)
+            spelled = self.named_in_config(text, compose=_COMPOSE_FILE.search(path) is not None)
             if spelled is None:
                 return None
             return text.count("\n", 0, spelled[0]) + 1, f"names {spelled[1]!r}"
@@ -3008,6 +3065,29 @@ def _otherwise_bound(scope: ast.AST) -> frozenset[str]:
     return frozenset(chosen | (stored - _parameters(scope)))
 
 
+def _module_scope_names(tree: ast.Module, parents: dict[int, ast.AST]) -> frozenset[str]:
+    """Every name a module binds in its own scope, or declares ``global`` anywhere; a star import binds none.
+
+    Ends: each node outside a function or class is visited once; of one, only
+    what is read where it is defined (decorators, bases, default values).
+    """
+
+    names = {name for node in ast.walk(tree) if isinstance(node, ast.Global) for name in node.names}
+    pending: list[ast.AST] = list(ast.iter_child_nodes(tree))
+    while pending:
+        node = pending.pop()
+        names.update(name for name, _ in _bindings_of(node, parents))
+        if not isinstance(node, _SCOPES):
+            pending.extend(ast.iter_child_nodes(node))
+            continue
+        for part in _read_outside(node):
+            if isinstance(part, ast.arguments):
+                pending.extend([*part.defaults, *(value for value in part.kw_defaults if value is not None)])
+            else:
+                pending.append(part)
+    return frozenset(names)
+
+
 class _CallerScan:
     """One file's first place that may call a builder (:class:`_CallerSearch`)."""
 
@@ -3054,6 +3134,9 @@ class _CallerScan:
         self.loggers: dict[str, str] | None = None
         #: A notebook's imports of a builder by name: :meth:`first`.
         self.handed: list[tuple[int, str]] = []
+        #: A notebook runs in a kernel other code fills: :meth:`_free_load`.
+        self.notebook = path.lower().endswith(".ipynb")
+        self.module_names: frozenset[str] | None = None
 
     def first(self) -> tuple[int, str] | None:
         self._bind()
@@ -3216,6 +3299,8 @@ class _CallerScan:
     def _name(self, node: ast.Name, parent: ast.AST | None) -> None:
         if (node.id in self.builders or node.id in self.modules) and not self._is_parameter(node):
             self._imported(node, parent)
+        elif self.notebook:
+            self._free_load(node, parent)
         if node.id in {"exec", "eval"} and not self._literal_code(node, parent):
             self._place(node, f"may run code from a string ({node.id})")
         if node.id in self.sys_modules:
@@ -3228,6 +3313,39 @@ class _CallerScan:
             target = parent.args[0]
             if isinstance(target, ast.Name) and target.id in self.machinery:
                 self._place(node, f"reads {node.id}({target.id})")
+
+    def _free_load(self, node: ast.Name, parent: ast.AST | None) -> None:
+        """In a notebook, a load of a builder's name or of a word of a module on the way to one
+        (``build``, ``builders``), or an attribute of a builder's name (``b.build``), on a name no
+        statement of the notebook binds: what the kernel holds may come from elsewhere (``%run``
+        of any file, a startup file, ``%store -r``). A builtin is not; a star import binds nothing
+        here, so it leaves the name free."""
+
+        attribute = parent.attr if isinstance(parent, ast.Attribute) and parent.value is node else None
+        words = self.search.words(dynamic=False).plain
+        if not (node.id in words or attribute in self.search.held) or not self._free(node):
+            return
+        spelled = node.id if node.id in words else f"{node.id}.{attribute}"
+        self._place(node, f"uses {spelled}, which no statement of the notebook binds", read=node if node.id in words else parent)
+
+    def _free(self, name: ast.Name) -> bool:
+        """Whether no statement of the file binds ``name`` where it is read, and it is no builtin."""
+
+        if name.id in _BUILTIN_NAMES:
+            return False
+        if self.module_names is None:
+            self.module_names = _module_scope_names(self.tree, self.parents)
+        if name.id in self.module_names:
+            return False
+        child: ast.AST = name
+        scope = self.parents.get(id(name))
+        while scope is not None:  # Ends: each step climbs to the node's one parent.
+            if isinstance(scope, _SCOPES) and not any(child is part for part in _read_outside(scope)):
+                parameters, others = self._bound_in(scope)
+                if name.id in parameters or name.id in others:
+                    return False
+            child, scope = scope, self.parents.get(id(scope))
+        return True
 
     def _imported(self, node: ast.Name, parent: ast.AST | None) -> None:
         """A use of a builder, or of a module on the way to one, that the file imports."""
@@ -3302,7 +3420,11 @@ class _CallerScan:
         Only a loader whose first argument is the module's name, and only a
         start that is whole package names and a dot. A first name that is no
         top-level name of the repository may be a prefix it is installed under
-        (``mypkg.``), so it rules nothing out.
+        (``mypkg.``), so it rules nothing out; nor does a package that holds a
+        ``.pyw`` file, which an import may load and the search reads only as a
+        script. A test-named module is not searched, so one that reaches a
+        builder (``plug/test_x.py``) does not keep the load: the answer's
+        assumption on test code states it.
         """
 
         if spelled not in _NAME_LOADERS or not node.args:
@@ -3311,7 +3433,11 @@ class _CallerScan:
         if start is None or not _PACKAGE_START.fullmatch(start):
             return False
         stem = start[:-1].replace(".", "/")
-        return stem.split("/", 1)[0] in self.search.top_names and not self.search.reaches(stem, False)
+        return (
+            stem.split("/", 1)[0] in self.search.top_names
+            and not self.search.reaches(stem, False)
+            and stem not in self.search.windowed_runs()
+        )
 
     def _getattr(self, node: ast.Call, receiver: ast.expr, attribute: ast.expr) -> None:
         """``getattr`` of a frame's globals, or of a machinery module's loader or of a name it computes."""

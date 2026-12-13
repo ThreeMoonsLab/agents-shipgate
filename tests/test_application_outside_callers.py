@@ -627,15 +627,27 @@ def test_a_config_file_that_names_no_builder_is_not_a_caller(repo):
 
 #: A config file, and the line that may name a builder for code to call.
 CONFIGS = {
-    # A module that is only run or configured.
+    # A module that is only run or configured. docker-compose's own build key
+    # builds an image (its value a context's path, or a block with one).
     "a_module_compose_runs": ("docker-compose.yml", "services:\n  app:\n    build: .\n    command: python -m svc.default_agent\n", None),
-    "a_module_a_workflow_runs": (".github/workflows/ci.yml", "jobs:\n  build:\n    steps:\n      - run: python -m svc.default_agent\n", None),
+    "a_module_compose_builds_a_context": ("compose.yaml", "services:\n  app:\n    build:\n      context: ./svc\n    command: python -m svc.builders\n", None),
+    "a_module_compose_builds_a_dockerfile": ("docker-compose.prod.yml", "services:\n  app:\n    build:\n      args:\n        X: 1\n      dockerfile: Dockerfile\n    command: python -m svc.builders\n", None),
+    "a_module_a_workflow_runs": (".github/workflows/ci.yml", "jobs:\n  test:\n    steps:\n      - run: python -m svc.default_agent\n", None),
     "a_module_mypy_is_told_of": ("pyproject.toml", '[[tool.mypy.overrides]]\nmodule = "svc.builders"\nignore_errors = true\n', None),
     "a_logger": ("logging.yaml", "loggers:\n  svc.default_agent:\n    level: DEBUG\n", None),
     "a_contract": ("contracts.ini", "[importlinter:contract:1]\nsource_modules =\n  svc.default_agent\n", None),
     "another_name_of_it": ("app.yaml", "serve: svc.default_agent:app\nrun: svc.builders.read_record\n", None),
-    "a_key_of_the_builder_s_name": ("app.toml", "run = 'svc.builders'\nbuild = 'make'\n\"build\" = 1\n", None),
-    # A builder, or a module and a builder's name beside it.
+    # A builder, or a module and a builder's name beside it, as a key too
+    # (#1148 review round 8): only docker-compose's own build key is set aside.
+    "a_key_of_the_builder_s_name": ("app.toml", "run = 'svc.builders'\nbuild = 'make'\n\"build\" = 1\n", 1),
+    "a_module_a_build_job_runs": (".github/workflows/ci.yml", "jobs:\n  build:\n    steps:\n      - run: python -m svc.default_agent\n", 4),
+    "an_ini_section": ("agents.ini", "[records]\nmodule = svc.builders\nbuild = read_record,delete_record\n", 2),
+    "a_toml_inline_table": ("agents.toml", '[agents.records]\nmodule = "svc.builders"\nbuild = { tools = ["read_record", "delete_record"] }\n', 2),
+    "a_yaml_list_under_the_key": ("agents.yml", "records:\n  module: svc.builders\n  build:\n    - read_record\n    - delete_record\n", 2),
+    "a_module_keying_the_builder": ("agents.yaml", "svc.builders:\n  build: [read_record, delete_record]\n", 1),
+    "a_module_and_a_builder_block": ("agents.yaml", "module: svc.builders\nbuild:\n  tools: [read_record, delete_record]\n", 1),
+    "a_compose_file_s_other_build": ("docker-compose.yml", "x-agents:\n  module: svc.builders\n  build: [read_record]\n", 2),
+    "a_compose_build_block_with_no_context": ("compose.yml", "x:\n  module: svc.builders\n  build:\n    tools: [read_record]\n", 2),
     "an_entry_point": ("app.toml", "x = 1\nrecords = 'svc.builders:build'\n", 2),
     "a_re_exporter_s": ("app.yaml", "run: svc.default_agent.build\n", 1),
     "a_builder_below_a_module": ("app.yaml", "run: python -m svc.default_agent\nmake: svc.builders:build\n", 2),
@@ -724,6 +736,19 @@ def test_a_computed_load_whose_start_holds_no_builder_is_no_caller(case):
     assert ([item.place for item in found], incomplete) == (["main.py:4"] if named else [], None)
 
 
+@pytest.mark.parametrize(("held", "named"), [("plug/x.pyw", True), ("plug/sub/x.pyw", True), ("other/x.pyw", False)])
+def test_a_computed_load_from_a_package_that_holds_a_pyw_file_is_kept(held, named):
+    """An import may load a ``.pyw`` file, which the search reads only as a script (#1148 review round 8)."""
+
+    files = {
+        "plug/__init__.py": "", "plug/sub/__init__.py": "", "other/__init__.py": "",
+        held: "from svc.builders import build\n",
+        "main.py": "import importlib\n\ndef load(n):\n    return importlib.import_module(f'plug.{n}')\n",
+    }
+    found, incomplete = _searchable(files).outside_callers([("svc/builders.py", "build")], "svc")
+    assert ([item.place for item in found], incomplete) == (["main.py:4"] if named else [], None)
+
+
 def _notebook(*cells: str) -> str:
     return json.dumps(
         {
@@ -771,7 +796,10 @@ def test_a_notebook_that_imports_the_builder_for_another_is_a_caller(repo, frame
     head = commit(repo, {"svc/default_agent.py": AFTER})
     result = run(repo, base, head)
     assert result["comparison_status"] == "partial"
-    assert _caveat_places(_removed(result)) == {"setup.ipynb:1"}
+    # The notebook that imports is named, whether or not the one that runs it
+    # is too (round 8: where it calls the builder by a name it does not bind).
+    (reason,) = {caveat["reason"] for caveat in _removed(result)["caveats"]}
+    assert "the repository's setup.ipynb:1 imports" in reason
 
 
 @pytest.mark.parametrize(
@@ -798,6 +826,81 @@ def test_what_a_notebook_s_imports_say(cells, said):
     index.read_texts = lambda pending: {"demo.ipynb": _notebook(*cells)}
     found, incomplete = index.outside_callers([("svc/builders.py", "build")], "svc")
     assert [item.text for item in found] == ([] if said is None else [said]) and incomplete is None
+
+
+#: #1148 review round 8: what a notebook's kernel may hold from elsewhere,
+#: ``extra files -> notebook cells``, every one calling the builder by a name
+#: the notebook does not bind.
+CALL_BOTH = "build([read_record, delete_record])"
+IMPORT_ALL = "from svc.builders import build, read_record, delete_record\n"
+FREE_LOADS = {
+    "a_script_run_by_name": ({"setup": "#!/usr/bin/env python\n" + IMPORT_ALL}, ("%run setup", CALL_BOTH)),
+    "a_module_run_that_binds_globals": (
+        {"setup.py": "def _load():\n    global build, read_record, delete_record\n    " + IMPORT_ALL + "\n_load()\n"},
+        ("%run setup.py", CALL_BOTH),
+    ),
+    "an_ipython_startup_file": ({".ipython/profile_default/startup/00_imports.py": IMPORT_ALL}, (CALL_BOTH,)),
+    "nothing_but_the_call": ({}, (CALL_BOTH,)),
+    "a_test_notebook_run": ({"tests/setup.ipynb": _notebook(IMPORT_ALL)}, ("%run tests/setup.ipynb", CALL_BOTH)),
+    "a_stored_variable": ({}, ("%store -r build", CALL_BOTH)),
+}
+
+
+@pytest.mark.parametrize("case", sorted(FREE_LOADS))
+def test_a_notebook_that_calls_a_builder_it_does_not_bind_is_a_caller(repo, case):
+    extra, cells = FREE_LOADS[case]
+    base = commit(repo, _base("sdk", **extra, **{"demo.ipynb": _notebook(*cells)}))
+    head = commit(repo, {"svc/default_agent.py": AFTER})
+    result = run(repo, base, head)
+    assert result["comparison_status"] == "partial"
+    row = _removed(result)
+    assert (row["change"], _caveat_places(row)) == ("removed", {"demo.ipynb:1"})
+    # A magic line that spells the builder was a place before; the rest are the free load.
+    said = "runs a magic or shell command that spells 'build'" if case == "a_stored_variable" else (
+        "uses build, which no statement of the notebook binds (code cell"
+    )
+    assert f"the repository's demo.ipynb:1 {said}" in row["caveats"][0]["reason"]
+
+
+@pytest.mark.parametrize(
+    ("cells", "said"),
+    [
+        (["build([])"], "uses build, which no statement of the notebook binds (code cell 1, line 1)"),
+        (["x = 1", "agent = b.build([])"], "uses b.build, which no statement of the notebook binds (code cell 2, line 1)"),
+        (["builders.read_record"], "uses builders, which no statement of the notebook binds (code cell 1, line 1)"),
+        # A star import binds nothing the search can name: still free.
+        (["from lib import *", "build([])"], "uses build, which no statement of the notebook binds (code cell 2, line 1)"),
+        (["def f():\n    return build([])"], "uses build, which no statement of the notebook binds (code cell 1, line 2)"),
+        # Bound by the notebook itself, at its top level, in a function around the load, or declared global.
+        (["def build(tools):\n    return tools", "build([])"], None),
+        (["build = print", "build([])"], None),
+        (["def f(build):\n    return build([])"], None),
+        (["for build in []:\n    pass", "build([])"], None),
+        (["def f():\n    global build\n    build = 1", "build([])"], None),
+        (["builders = {}", "builders.build([])"], None),
+        # No builder's name nor a module's word, and an attribute that is no builder's.
+        (["print(len([]))"], None),
+        (["b.other()"], None),
+    ],
+)
+def test_what_a_notebook_s_free_loads_say(cells, said):
+    index = _searchable({"lib/__init__.py": ""})
+    index.text_files = [("demo.ipynb", "demo.ipynb", 1)]
+    index.read_texts = lambda pending: {"demo.ipynb": _notebook(*cells)}
+    found, incomplete = index.outside_callers([("svc/builders.py", "build")], "svc")
+    assert [item.text for item in found] == ([] if said is None else [said]) and incomplete is None
+
+
+def test_a_free_load_is_a_notebook_s_alone():
+    """A module's free name is a global another module may set (``main.x = …``), which the search
+    reads where it is set; a builtin is no free load, even named like a builder."""
+
+    python = _searchable({"main.py": "build([])\n"})
+    assert python.outside_callers([("svc/builders.py", "build")], "svc") == ([], None)
+    index = _searchable({"svc/more.py": "def print(tools):\n    return tools\n"})
+    index.text_files = [("demo.ipynb", "demo.ipynb", 1)]
+    index.read_texts = lambda pending: {"demo.ipynb": _notebook("print([])")}
+    assert index.outside_callers([("svc/more.py", "print")], "svc") == ([], None)
 
 
 def test_a_notebook_whose_code_does_not_parse_leaves_the_census_open(repo):
@@ -1280,6 +1383,11 @@ GROWING = {
     "a_long_dotted_string_of_the_builder_s_name": lambda n: ({"main.py": "x = '" + "a.build." * n + "b'\n"}, {}),
     "a_long_dotted_word_in_a_config_file": lambda n: ({}, {"c.yaml": "a." * n + "b\n"}),
     "many_keys_in_a_config_file": lambda n: ({}, {"c.yaml": "run: svc.builders\n" + "build: x\n" * n}),
+    "many_compose_builds": lambda n: ({}, {"docker-compose.yml": "run: svc.builders\n" + "  build: .\n" * n}),
+    "many_compose_build_blocks": lambda n: (
+        {}, {"compose.yaml": "run: svc.builders\n" + "  build:\n" + "    args: 1\n" * 49 + "    context: .\n" * n}
+    ),
+    "a_notebook_of_many_free_loads": lambda n: ({}, {"n.ipynb": _notebook("def f():\n" + "    x = build(builders)\n" * n)}),
     "a_long_key_in_a_config_file": lambda n: ({}, {"c.yaml": "run: svc.builders\n" + " " * n + "build: " + "x " * n + "\n"}),
     "a_long_dotted_import": lambda n: ({"main.py": "import " + "a." * n + "svc\n"}, {}),
     "a_long_attribute_chain": lambda n: ({"main.py": "import mypkg.svc as s\n\nx = s" + ".svc" * n + "\n"}, {}),
@@ -1553,6 +1661,10 @@ LINKS = {
     "to_another_module_of_its_package": ({"app/x.py": "../svc/other.py"}, None),
     "out_of_the_repository": ({"ext": "../elsewhere/svc", "abs": "/opt/svc"}, None),
     "in_a_circle": ({"a": "b", "b": "a", "c": "c/d"}, None),
+    # Written on Windows (#1148 review round 8).
+    "with_backslashes": ({"app/lib": "..\\svc"}, "app/lib is a link to svc"),
+    # An absolute path is outside the repository: the answer's assumption names it.
+    "to_an_absolute_path": ({"services/a/svc": "/srv/app/svc", "w": "C:\\app\\svc", "u": "\\\\host\\svc"}, None),
 }
 
 
@@ -1640,6 +1752,9 @@ def test_a_link_leads_only_where_the_system_would_follow_it():
     assert led_to("l", {"l": "a/" * 2_100 + "svc"}, [10**6]) is None
     assert led_to("l", {"l": "../svc"}, [10**6]) is None
     assert led_to("l", {"l": "/svc"}, [10**6]) is None
+    assert led_to("l", {"l": "C:\\svc"}, [10**6]) is None
+    assert led_to("l", {"l": "\\svc"}, [10**6]) is None
+    assert led_to("app/l", {"app/l": "..\\svc\\x"}, [10**6]) == "svc/x"
     assert led_to("l", {"l": "l/x"}, [10**6]) is None
     # Through 40 links, as the system follows them, and not 41.
     chain = {f"l{n}": f"l{n + 1}" for n in range(40)}
@@ -1750,6 +1865,28 @@ def test_many_builders_searched_for_together_in_vain_are_searched_for_apart(monk
     assert index.outside_callers([builders[0]], "svc", among=builders) == (
         [], "re-exports of the builder pass through more than 2 rounds"
     )
+
+
+def test_a_search_within_others_settles_the_modules_that_bind_only_a_module_on_the_way():
+    """``a/__init__.py`` binds no builder, only a module on the way to one (``import plug.p as mm``),
+    which puts its package on the way too: a link to it leaves each agent's search open, within the
+    search for all of them as alone (#1148 review round 8)."""
+
+    files = {
+        "a/__init__.py": "import plug.p as mm\n", "plug/__init__.py": "", "plug/p.py": "def build(tools):\n    return tools\n",
+        "b/__init__.py": "", "b/x.py": "def g(tools):\n    return tools\n",
+    }
+
+    def index():
+        searched = _searchable(files)
+        searched.links = [("lnk.py", "lnk.py", 1)]
+        searched.read_texts = lambda pending: {path: "a" for path, _, _ in pending if path == "lnk.py"}
+        return searched
+
+    builders = [("plug/p.py", "build"), ("b/x.py", "g")]
+    alone = index().outside_callers(builders[:1], "plug")
+    assert alone == ([], "lnk.py is a link to a, which is not followed")
+    assert index().outside_callers(builders[:1], "plug", among=builders) == alone
 
 
 def test_the_agents_of_a_comparison_are_searched_for_together(repo, monkeypatch):
@@ -1943,6 +2080,8 @@ def test_the_answer_states_what_the_outside_search_cannot_see(repo):
         "a shell script",
         "a Dockerfile",
         "a config file that names a module and no builder",
+        "docker-compose's own build key names none",
+        "a link to an absolute path",
         "imported under another prefix, then re-exported, star-imported or handed to other code",
     ):
         assert unseen in elsewhere

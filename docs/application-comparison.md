@@ -489,7 +489,9 @@ repository's own, written out with its dot, that holds no builder's module and
 none on the way to one (`import_module(f"plug.{name}")`, `"plug." + name`,
 with a top-level `plug/` package; a first name that is no top-level name of the
 repository may be a prefix it is installed under, so `f"mypkg.{name}"` is
-still a caller); spells, in any string but a docstring or the name of
+still a caller, and so is a load from a package that holds a `.pyw` file,
+which an import may load; a test-named module is not searched, so one in
+`plug/` that reaches a builder, `plug/test_x.py`, keeps no such load); spells, in any string but a docstring or the name of
 a standard-library logger (`logging.getLogger("svc.default_agent")`), a module that
 binds a builder or one on the way to it, whatever reads the string
 (`"svc.builders"`, `"svc.builders:build"`, `"builders.build"`,
@@ -528,10 +530,14 @@ a lone word (`"chippi"`, a sentence ending `the agent.`) or a message
 every TOML, CFG, INI and YAML file for a dotted or colon
 spelling of a builder after its module (an entry point,
 `records = "svc.builders:build"`), or of the module alone where the file also
-spells a builder's name other than as a key (`build: .`). Alone, a module is
-only run or configured (`python -m svc.default_agent`, mypy's `module =`, a
-logger's key), and calls what it calls itself; a path in a workflow's filter
-runs nothing. It reads every notebook's code cells, in format 4
+spells a builder's name anywhere, a key included (`factory: build`,
+`build: [read_record]`, `[records]` then `build = read_record`). Only a
+docker-compose file's own `build` key is no builder's name: in a file named
+like `docker-compose.yml` or `compose.yaml`, with a build context's path for
+its value (`build: .`, `build: ./svc`) or a block that holds `context:` or
+`dockerfile:`, it builds an image. Alone, a module is only run or configured
+(`python -m svc.default_agent`, mypy's `module =`, a logger's key), and calls
+what it calls itself; a path in a workflow's filter runs nothing. It reads every notebook's code cells, in format 4
 (`cells[].source`) or 3 (`worksheets[].cells[].input`), as IPython runs them:
 magics and shell lines (and their `\` continuations) are no Python statement,
 a cell under a cell magic other than `%%time`, `%%timeit`, `%%capture` or
@@ -547,7 +553,12 @@ a module that binds one or one on the way to it (`import svc.builders as b`,
 `from svc import builders`), is a caller whether or not it uses it: another
 that runs it (`%run ./setup.ipynb`) or shares its kernel may. A package above
 a builder's module is not (`import svc`): what follows it is read where it is
-used. These files, `.pyw` files and scripts
+used. The other way round, a notebook that uses a name no statement of it
+binds is a caller when the name is a builder's, a word of a module on the way
+to one (`builders`), or holds a builder's name as an attribute (`b.build`):
+what its kernel holds may come from `%run` of any file, a startup file, a test
+notebook or `%store -r`. A builtin is no such name, a star import binds
+nothing here, and the place is the notebook's cell and line. These files, `.pyw` files and scripts
 without an extension are searched wherever they are, inside the scope and at
 the repository's root too, since no reader reads them; so one that cannot be
 read leaves every search open.
@@ -575,7 +586,9 @@ of them over 16 MB or unreadable wherever it is, re-exports through more than 16
 did not read, a tracked link outside test code that leads to a module that
 binds a builder, to one on the way to it or to a directory above one (read from
 the link's own blob, and never followed on disk; through at most 40 links, as
-the system follows them), one whose target is over 4,096 bytes or not read,
+the system follows them, and split at `\` as at `/`; a target that is an
+absolute path leaves the repository, and the answer's assumption names it),
+one whose target is over 4,096 bytes or not read,
 more than 20,000 links, or links that together walk more than 200,000 path
 parts — is the same caveat, naming why. With no such call the row is
 established as before. A reason recorded for a file that moved exactly stays
@@ -598,8 +611,9 @@ seen, in two entries (`Assumed: …`):
   `pkgutil.resolve_name`, `sys.modules['svc.builders']`), `exec` or `eval`, or
   another package prefix (`from mypkg.svc.builders import build`) is not seen.
 - **Everywhere else**, the search does not see a call from code outside the
-  repository or a submodule, from another kind of file (JSON, a shell script,
-  a Dockerfile), by a config file that names a module and no builder, by a
+  repository, a submodule or a link to an absolute path, from another kind of
+  file (JSON, a shell script, a Dockerfile), by a config file that names a
+  module and no builder (docker-compose's own `build` key names none), by a
   name built at run time from pieces none of which spells the builder's module
   or, after a separator, the end of it (`'.'.join(['svc', 'builders'])`), or through a package of the repository
   imported under another prefix and then re-exported, star-imported or handed
