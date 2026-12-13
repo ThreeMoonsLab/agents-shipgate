@@ -1673,7 +1673,7 @@ def test_a_link_that_leads_to_a_builder_leaves_the_search_open(case):
     links, named = LINKS[case]
     index = _searchable({"lib/api.py": "from svc.builders import build\n"})
     index.links = [(path, path, len(target)) for path, target in links.items()]
-    index.read_texts = lambda pending: {path: links[path] for path, _, _ in pending}
+    index.read_links = lambda pending: {path: links[path] for path, _, _ in pending}
     expected = None if named is None else f"{named}, which is not followed"
     assert index.outside_callers([("svc/builders.py", "build")], "svc") == ([], expected)
 
@@ -1682,7 +1682,7 @@ def test_a_link_that_leads_to_a_builder_leaves_the_search_open(case):
 def test_a_link_that_is_not_read_leaves_the_search_open(size):
     index = _searchable({})
     index.links = [("app/svc", "app/svc", size)]
-    index.read_texts = lambda pending: {} if size == 3 else {path: "../svc" for path, _, _ in pending}
+    index.read_links = lambda pending: {} if size == 3 else {path: "../svc" for path, _, _ in pending}
     assert index.outside_callers([("svc/builders.py", "build")], "svc") == ([], "where the link app/svc leads is not known")
 
 
@@ -1691,7 +1691,7 @@ def test_more_links_than_are_read_leave_the_search_open(monkeypatch):
     index = _searchable({})
     links = {"a": "b.md", "c": "d.md", "e": "f.md"}
     index.links = [(path, path, len(target)) for path, target in links.items()]
-    index.read_texts = lambda pending: {path: links[path] for path, _, _ in pending}
+    index.read_links = lambda pending: {path: links[path] for path, _, _ in pending}
     assert index.outside_callers([("svc/builders.py", "build")], "svc") == ([], "the repository holds more than 2 links")
     del links["e"]
     index.links.pop()
@@ -1712,7 +1712,7 @@ def test_links_are_followed_only_so_far(monkeypatch, steps, said):
     # then ``jump`` walks jump, deep, er: three.
     links = {"app/s": "../jump/../../other", "jump": "deep/er"}
     index.links = [(path, path, len(target)) for path, target in links.items()]
-    index.read_texts = lambda pending: {path: links[path] for path, _, _ in pending}
+    index.read_links = lambda pending: {path: links[path] for path, _, _ in pending}
     assert index.outside_callers([("svc/builders.py", "build")], "svc") == ([], said)
 
 
@@ -1739,7 +1739,7 @@ def test_many_links_cost_what_they_read(shape):
     links, said = COSTLY_LINKS[shape]
     index = _searchable({})
     index.links = [(path, path, len(target)) for path, target in links.items()]
-    index.read_texts = lambda pending: {path: links[path] for path, _, _ in pending}
+    index.read_links = lambda pending: {path: links[path] for path, _, _ in pending}
     started = time.process_time()
     assert index.outside_callers([("svc/builders.py", "build")], "svc") == ([], said)
     assert time.process_time() - started < 5
@@ -1880,7 +1880,7 @@ def test_a_search_within_others_settles_the_modules_that_bind_only_a_module_on_t
     def index():
         searched = _searchable(files)
         searched.links = [("lnk.py", "lnk.py", 1)]
-        searched.read_texts = lambda pending: {path: "a" for path, _, _ in pending if path == "lnk.py"}
+        searched.read_links = lambda pending: {path: "a" for path, _, _ in pending if path == "lnk.py"}
         return searched
 
     builders = [("plug/p.py", "build"), ("b/x.py", "g")]

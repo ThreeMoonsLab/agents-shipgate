@@ -111,6 +111,7 @@ from agents_shipgate.inputs.python_imports import (
     ScopeIndex,
     repository_layout,
 )
+from agents_shipgate.inputs.python_static import dotted_name
 from agents_shipgate.inputs.tool_effects import CLAIM_EFFECTS
 from agents_shipgate.inputs.tool_reach import read_tool_reach
 from agents_shipgate.schemas.manifest import ToolSourceConfig
@@ -2436,7 +2437,7 @@ def _regular_blobs(entries: list[tuple[bytes, bytes, str, int]]) -> list[tuple[b
 
 
 def _links(entries: list[tuple[bytes, bytes, str, int]]) -> list[tuple[str, str, int]]:
-    """``(path, object, size)`` of every tracked link, test code aside (#1148)."""
+    """``(path, object, size)`` of every tracked link, test code aside (#1148, #1250 review)."""
 
     found = [(name.decode("utf-8", errors="replace"), oid, size) for mode, name, oid, size in entries if mode == b"120000"]
     return [item for item in found if not _is_test_path(item[0])]
@@ -2499,7 +2500,11 @@ def _evidence(workspace: Path, commit: str, cache: dict[str, EvidenceIndex]) -> 
             # Read only when a caller search asks for them (#1148).
             cache[commit].text_files = _text_blobs(files)
             cache[commit].read_texts = lambda pending: _batch_blobs(workspace, pending)
+            # A link is another way to import a module the search reads under
+            # one name only: the uses search and the caller search ask where each
+            # leads (#1250 review, #1148).
             cache[commit].links = _links(entries)
+            cache[commit].read_links = lambda pending: _batch_blobs(workspace, pending)
     return cache[commit]
 
 
@@ -2545,12 +2550,31 @@ def _agent_names(root: Path, source: str, location: str | None, name: str) -> tu
 
 
 def _built_as(tree: ast.Module, name: str) -> list[int]:
-    """The line of every call that is given ``name`` as its ``name=``."""
+    """The line of every call that may build the agent called ``name``: an agent class's call given it as its
+    ``name=``, or, where none is, one assigned to a variable of that name (the reader's identity when the
+    ``name=`` is not literal).
 
-    return [
+    Only a call of a class named like an agent (``Agent``, ``LlmAgent``,
+    ``SequentialAgent``, a subclass ``FooAgent``) counts: a tool or any other
+    call given the same ``name=`` is not one (#1250 review). One of another
+    name is not placed, and keeps its caveat.
+    """
+
+    def agent_call(node: ast.AST) -> bool:
+        func = node.func.value if isinstance(node, ast.Call) and isinstance(node.func, ast.Subscript) else getattr(node, "func", None)
+        return isinstance(node, ast.Call) and (dotted_name(func) or "").rsplit(".", 1)[-1].endswith("Agent")
+
+    named = [
         node.lineno for node in ast.walk(tree)
-        if isinstance(node, ast.Call)
+        if agent_call(node)
         and any(item.arg == "name" and isinstance(item.value, ast.Constant) and item.value.value == name for item in node.keywords)
+    ]
+    if named:
+        return named
+    return [
+        node.value.lineno for node in ast.walk(tree)
+        if isinstance(node, ast.Assign | ast.AnnAssign) and agent_call(node.value)
+        and any(isinstance(target, ast.Name) and target.id == name for target in (node.targets if isinstance(node, ast.Assign) else [node.target]))
     ]
 
 
