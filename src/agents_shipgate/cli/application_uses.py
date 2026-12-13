@@ -675,11 +675,8 @@ class _Objects:
 
         if member.startswith(_FILE):
             return set(self.holders.get(member.removeprefix(_FILE), {}).get(attribute, ()))
-        found = self.of(_member_of(member, [attribute]))
-        assert self.index.modules is not None
-        for file in self.index.modules(member):
-            found |= self.holders.get(file, {}).get(attribute, set())  # What the package's ``__init__`` binds.
-        return found
+        # What a package's ``__init__`` binds is reached through its ``file:`` member (``of``).
+        return self.of(_member_of(member, [attribute]))
 
     def related(self, name: str, *, start: bool = False) -> bool:
         """Whether a module named ``name`` (only its start, if ``start``) may be one of them, or a package

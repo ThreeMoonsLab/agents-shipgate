@@ -1092,6 +1092,16 @@ def test_a_helper_is_looked_into_once_and_a_cycle_is_not_taken_for_its_answer():
     assert list(index.memo["helpers"].tables) == ["app.py"]
 
 
+@pytest.mark.parametrize(("then", "lines"), [("def then(agent):\n", []), ("@wrap\ndef then(agent):\n", [3])])
+def test_a_helper_that_hands_it_to_a_function_the_search_cannot_resolve_is_not_followed(then, lines):
+    # #1250 round 7: every parameter a use reaches must be resolved; a decorated one is not.
+    from agents_shipgate.cli.application_uses import unfollowed_uses
+
+    util = "from ext import wrap\n\n\ndef go(agent):\n    then(agent)\n\n\n" + then + "    print(agent.name)\n"
+    index = _index({"app.py": "from agents import Agent\nfrom util import go\nagent = Agent(name='a')\ngo(agent)\n", "util.py": util})
+    assert [item.line for item in unfollowed_uses(index, "app.py", {"agent"}, 3)] == [4] * bool(lines)
+
+
 @pytest.mark.parametrize("cycle", [True, False])
 def test_a_cycle_of_helpers_that_only_read_it_is_followed(cycle):
     from agents_shipgate.cli.application_uses import unfollowed_uses

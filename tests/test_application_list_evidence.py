@@ -400,7 +400,11 @@ OUTSIDE = {
     "a function of a module that holds it": ({"main.py": "import pkg.app\n\n\ndef helper():\n    return 1\n", "x.py": "from main import helper\nimport vendor_lib\nvendor_lib.keep(helper.__globals__['pkg'])\n"}, CAVEAT),
     "its function called": ({"x.py": "from pkg.app import read_record\nimport pkg.app\n\nprint(read_record('x'), pkg.app.read_record('y'))\n"}, STATED_FREE),
     "the namespace of a module that holds it": ({"x.py": "import pkg.app\nimport vendor_lib\nvendor_lib.keep(globals())\n"}, CAVEAT),
-    "a package's module bound under another name": ({"pkg/__init__.py": "import holder_mod as hm\n", "holder_mod.py": "from pkg import app\n", "x.py": "import pkg\nimport vendor_lib\nvendor_lib.keep(pkg.hm.app.src)\n"}, CAVEAT),
+    "a package's module bound under another name": ({"pkg/__init__.py": "from . import holder as hm\n", "pkg/holder.py": "from pkg import app\n", "x.py": "import pkg\nimport vendor_lib\nvendor_lib.keep(pkg.hm.app.src)\n"}, CAVEAT),
+    # #1250 round 7: a module loaded by a literal name that holds it, which no import names.
+    "a module run by name": ({"x.py": "import runpy\nrunpy.run_module('pkg.app')\n"}, CAVEAT),
+    "a name resolved at run time": ({"x.py": "import pkgutil\nimport vendor_lib\nvendor_lib.keep(pkgutil.resolve_name('pkg.app:src'))\n"}, CAVEAT),
+    "a module run by another name": ({"plug/__init__.py": "", "plug/p.py": "", "x.py": "import runpy\nrunpy.run_module('plug.p')\n"}, STATED_FREE),
     "a package's __getattr__ whose name is rebound": ({"pkg/__init__.py": "def __getattr__(name):\n    name = 'app'\n    if name == 'app':\n        from . import app\n        return app\n    raise AttributeError(name)\n"}, CAVEAT),
     "a package's __getattr__ that keeps its name": ({"pkg/__init__.py": "SEEN = []\n\n\ndef __getattr__(name):\n    SEEN.append(name)\n    if name == 'app':\n        from . import app\n        return app\n    raise AttributeError(name)\n"}, CAVEAT),
     "a package's __getattr__ called by name": ({"pkg/__init__.py": "def __getattr__(name):\n    if name == 'app':\n        from . import app\n        return app\n    raise AttributeError(name)\n\n\nheld = __getattr__('app')\n"}, CAVEAT),
@@ -574,6 +578,7 @@ def test_a_factory_is_followed_to_every_call_of_it(tmp_path, framework, code, sa
         ("@staticmethod\ndef make():\n    return CTOR\n\n\nsrc = make()", CAVEAT),
         ("class Factory:\n    def make(self):\n        return CTOR\n\n\nsrc = Factory().make()", CAVEAT),
         ("def make():\n    yield CTOR\n\n\nsrc = next(make())", CAVEAT),
+        ("def make():\n    built = CTOR\n    yield 1\n    return built\n\n\nsrc = make()", CAVEAT),
         ("make = lambda: CTOR\nsrc = make()", CAVEAT),
     ],
 )
@@ -621,6 +626,7 @@ USES = {
     "a helper that hands it to a package": ("import ext\n\n\ndef go(agent):\n    ext.run(agent)\n\n\ngo(src)", CAVEAT),
     "a helper that keeps it": ("KEPT = []\n\n\ndef go(agent):\n    KEPT.append(agent)\n\n\ngo(src)", CAVEAT),
     "a helper's helper": ("import ext\n\n\ndef go(agent):\n    then(agent)\n\n\ndef then(agent):\n    ext.run(agent)\n\n\ngo(src)", CAVEAT),
+    "a helper's decorated helper": ("import ext\n\n\ndef go(agent):\n    then(agent)\n\n\n@ext.wrap\ndef then(agent):\n    print(agent)\n\n\ngo(src)", CAVEAT),
     "a decorated helper": ("import ext\n\n\n@ext.wrap\ndef go(agent):\n    print(agent)\n\n\ngo(src)", CAVEAT),
     "spread": ("import ext\nargs = (src,)\next.run(*args)", CAVEAT),
     "walrus": ("import ext\next.run(held := src)", CAVEAT),
