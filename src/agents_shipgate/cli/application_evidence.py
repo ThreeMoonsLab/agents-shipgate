@@ -45,6 +45,7 @@ a per-row doubt. Nothing here imports or runs repository code.
 from __future__ import annotations
 
 import ast
+import functools
 import heapq
 import json
 import re
@@ -1979,6 +1980,12 @@ _COMPOSE_FILE = re.compile(r"(?i)(?:^|/)[^/]*compose[^/]*\.ya?ml$")
 #: and a key of its block form.
 _COMPOSE_CONTEXT = re.compile(r"""(["']?)(?:\.{1,2}|\.{1,2}/[^\s"'#]*|/[^\s"'#]*)\1""")
 _COMPOSE_BLOCK_KEY = re.compile(r"[ \t]*(?:context|dockerfile)[ \t]*:")
+#: A build context named as a bare relative directory (``backend``, ``services/api/``): docker-compose's
+#: own only where a service under the top-level ``services:`` holds the key (#1148 review round 9).
+_COMPOSE_DIRECTORY = re.compile(r"""(["']?)[\w.\-]+(?:/[\w.\-]+)*/?\1""")
+#: A GitHub Actions workflow, whose keys right under the top-level ``jobs:`` are job ids, not names.
+_WORKFLOW_FILE = re.compile(r"(?:^|/)\.github/workflows/[^/]+\.ya?ml$")
+_TOP_KEY = re.compile(r"([\w.\-]+)[ \t]*:[ \t]*(?:#.*)?$")
 #: The most lines of a ``build`` block read for its context.
 _COMPOSE_BLOCK_LINES = 50
 #: Lines of a notebook cell that IPython runs as a magic or a shell command.
@@ -2073,7 +2080,9 @@ def _compose_build(text: str, word: re.Match[str]) -> bool:
         return False
     value = rest[1:].split(" #", 1)[0].strip()
     if value:
-        return _COMPOSE_CONTEXT.fullmatch(value) is not None
+        if _COMPOSE_CONTEXT.fullmatch(value) is not None:
+            return True
+        return _COMPOSE_DIRECTORY.fullmatch(value) is not None and word.start() in _nested_keys(text, "services", 2)
     position = end + 1
     for _ in range(_COMPOSE_BLOCK_LINES):
         if position > len(text):
@@ -2088,6 +2097,54 @@ def _compose_build(text: str, word: re.Match[str]) -> bool:
         if _COMPOSE_BLOCK_KEY.match(line):
             return True
     return False
+
+
+@functools.lru_cache(maxsize=8)
+def _nested_keys(text: str, top: str, depth: int) -> frozenset[int]:
+    """Where each key ``depth`` levels under the top-level key ``top`` starts: the job ids under a
+    workflow's ``jobs:`` (depth 1), the keys of each service under a compose file's ``services:``
+    (depth 2). Block style only: a level's indentation is that of its first key. Ends: one pass,
+    once per file (a string keeps its hash)."""
+
+    found: set[int] = set()
+    indents: list[int] = []  # Of each level under ``top``, while inside it.
+    inside = False
+    position = 0
+    while position <= len(text):  # Ends: each step moves past one line.
+        stop = text.find("\n", position)
+        stop = len(text) if stop < 0 else stop
+        line, start, position = text[position:stop], position, stop + 1
+        stripped = line.lstrip(" ")
+        if not stripped or stripped.startswith("#"):
+            continue
+        indent = len(line) - len(stripped)
+        if indent == 0:
+            found_top = _TOP_KEY.match(line)
+            inside, indents = found_top is not None and found_top.group(1) == top, []
+            continue
+        if not inside:
+            continue
+        while indents and indent < indents[-1]:
+            indents.pop()
+        if not indents or indent > indents[-1]:
+            if indents and len(indents) >= depth:
+                continue  # Deeper than asked.
+            indents.append(indent)
+        if len(indents) == depth and indent == indents[-1]:
+            found.add(start + indent)
+    return frozenset(found)
+
+
+def _job_id(text: str, word: re.Match[str]) -> bool:
+    """Whether ``word`` is a workflow's job id: a block key right under the top-level ``jobs:``."""
+
+    end = text.find("\n", word.end())
+    rest = text[word.end() : len(text) if end < 0 else end]
+    return (
+        rest.startswith(":")
+        and not rest[1:].split("#", 1)[0].strip()
+        and word.start() in _nested_keys(text, "jobs", 1)
+    )
 
 
 @dataclass
@@ -2157,6 +2214,39 @@ def _read_cell(notebook: _Notebook, number: int, source: str) -> None:
     notebook.cells.append((number, "\n".join(lines) + "\n"))
 
 
+@dataclass
+class _NotebookCode:
+    """A notebook's code cells that parse, read as one module, and what lies between them."""
+
+    code: str
+    #: ``(cell number, line in the cell)`` of each line of ``code``.
+    where: list[tuple[int, int]]
+    #: Code cells that do not parse alone: ``(cell number, source)``.
+    unparsed: list[tuple[int, str]]
+    #: Lines of ``code`` before which what is not this Python may fill the
+    #: kernel: a magic or shell line (read as ``pass``), and the first line
+    #: after a cell under a cell magic or a cell that does not parse.
+    barriers: list[int]
+
+
+def _notebook_code(notebook: _Notebook, path: str) -> _NotebookCode:
+    read: list[tuple[int, str]] = []
+    unparsed: list[tuple[int, str]] = []
+    for number, source in notebook.cells:
+        (read if _parse_cell(source, path) is not None else unparsed).append((number, source))
+    where = [(number, offset) for number, source in read for offset in range(1, source.count("\n") + 1)]
+    line_of = {position: line for line, position in enumerate(where, 1)}
+    read_cells = {number for number, _ in read}
+    # A cell IPython does not run as this Python: one under a cell magic, or one that does not parse.
+    outside = {number for number, _, _ in notebook.opaque if number not in read_cells} | {number for number, _ in unparsed}
+    barriers = {line_of[(number, offset)] for number, offset, _ in notebook.opaque if (number, offset) in line_of}
+    for skipped in outside:
+        after = next((line for line, (number, _) in enumerate(where, 1) if number > skipped), None)
+        if after is not None:
+            barriers.add(after)
+    return _NotebookCode("".join(source for _, source in read), where, unparsed, sorted(barriers))
+
+
 def _parse_cell(source: str, path: str) -> ast.Module | None:
     """A notebook's code as Python; None if it does not parse. (The parser takes a
     top-level ``await``, as IPython runs it: only compiling refuses one.)"""
@@ -2193,8 +2283,15 @@ def _segments(path: str) -> set[str]:
 def _module_level(tree: ast.Module) -> list[ast.stmt]:
     """Every statement that runs at module scope: inside ``if``, ``try``, ``with`` and loops too."""
 
+    return _scope_level(tree.body)
+
+
+def _scope_level(body: list[ast.stmt]) -> list[ast.stmt]:
+    """Every statement of one scope's ``body``, inside ``if``, ``try``, ``with`` and loops too, but
+    none of a function or class it defines."""
+
     found: list[ast.stmt] = []
-    pending: deque[ast.stmt] = deque(tree.body)
+    pending: deque[ast.stmt] = deque(body)
     while pending:  # Ends: each step replaces a statement by those inside it.
         node = pending.popleft()
         found.append(node)
@@ -2243,20 +2340,50 @@ class _Exports:
 
     imports: list[ast.Import | ast.ImportFrom] = field(default_factory=list)
     assigned: list[tuple[frozenset[str], frozenset[str]]] = field(default_factory=list)
+    #: Each assignment of an attribute chain on a name: ``((name, *attributes), names it binds)``
+    #: (``mk = builders.build``; #1148 review round 9).
+    chained: list[tuple[tuple[str, ...], frozenset[str]]] = field(default_factory=list)
 
 
 def _exports(tree: ast.Module) -> _Exports:
+    """What a module's statements bind in its namespace: at module level, and in a function that
+    declares the names ``global`` (``def _l(): global mk; from svc.builders import build as mk``),
+    whose imports and assignments of those names are the module's (#1148 review round 9)."""
+
     exports = _Exports()
-    for node in _module_level(tree):
+    _export(_module_level(tree), exports, None)
+    for function in ast.walk(tree):
+        if isinstance(function, ast.FunctionDef | ast.AsyncFunctionDef):
+            statements = _scope_level(function.body)
+            declared = frozenset(name for node in statements if isinstance(node, ast.Global) for name in node.names)
+            if declared:
+                _export(statements, exports, declared)
+    return exports
+
+
+def _export(statements: list[ast.stmt], exports: _Exports, only: frozenset[str] | None) -> None:
+    """Add ``statements``' imports and assignments to ``exports``; ``only``: of those names alone."""
+
+    for node in statements:
         if isinstance(node, ast.Import | ast.ImportFrom):
-            exports.imports.append(node)
+            if only is None:
+                exports.imports.append(node)
+                continue
+            kept = [alias for alias in node.names if (alias.asname or alias.name.split(".", 1)[0]) in only]
+            if kept:
+                copied = ast.ImportFrom(node.module, kept, node.level) if isinstance(node, ast.ImportFrom) else ast.Import(kept)
+                exports.imports.append(ast.copy_location(copied, node))
         elif isinstance(node, ast.Assign | ast.AnnAssign | ast.AugAssign) and node.value is not None:
             targets = node.targets if isinstance(node, ast.Assign) else [node.target]
             held = _held_names(node.value)
             bound = frozenset().union(*(_target_names(target) for target in targets))
+            if only is not None:
+                bound &= only
             if held and bound:
                 exports.assigned.append((held, bound))
-    return exports
+            root, chain = _attribute_chain(node.value) if isinstance(node.value, ast.Attribute) else (None, [])
+            if root is not None and chain and bound:
+                exports.chained.append(((root, *chain), bound))
 
 
 def _module_names(tree: ast.Module) -> frozenset[str]:
@@ -2366,8 +2493,10 @@ class _CallerSearch:
         #: The files it found a place in.
         self.placed: set[str] = set()
         self.paths = set(index.paths) if within is None else within.paths
-        #: The modules a builder may be re-exported by.
-        self.exporters = sorted(self.paths if within is None else {*within.names, *within.module_refs})
+        #: The files a builder may be re-exported by: every file the search reads
+        #: as Python (a module, a ``.pyw`` file, a script, a notebook's cells),
+        #: settled when the carriers are (#1148 review round 9).
+        self.exporters: list[str] | None = None if within is None else sorted({*within.names, *within.module_refs})
         #: The repository's top-level names: an import that starts with one
         #: is the repository's own, never a package installed under a prefix.
         self.top_names = (
@@ -2404,6 +2533,8 @@ class _CallerSearch:
         #: ``package -> the names its __init__ binds``, once asked.
         self._package_names: dict[str, frozenset[str]] = {} if within is None else within._package_names
         self._exports: dict[str, _Exports] = {} if within is None else within._exports
+        #: ``notebook path -> its code cells read as one module``, once asked.
+        self._notebook_code: dict[str, _NotebookCode | None] = {} if within is None else within._notebook_code
         #: The files whose place calls a builder by name.
         self.calls: set[str] = set()
         self.incomplete: str | None = None
@@ -2443,7 +2574,11 @@ class _CallerSearch:
     def _named(self, stem: str) -> list[str]:
         """The modules that bind a builder, or a module on the way to one, whose path ends in ``stem``."""
 
-        return [*sorted(self.by_suffix.get(f"{stem}.py", [])), *sorted(self.by_suffix.get(f"{stem}/__init__.py", []))]
+        return [
+            *sorted(self.by_suffix.get(f"{stem}.py", [])),
+            *sorted(self.by_suffix.get(f"{stem}.pyw", [])),  # Windows imports one (#1148 review round 9).
+            *sorted(self.by_suffix.get(f"{stem}/__init__.py", [])),
+        ]
 
     def targets(self, stem: str, relative: bool, *, tail: int = 1) -> list[str]:
         """The modules that bind a builder, or a module on the way to one, that an import of ``stem``
@@ -2677,7 +2812,7 @@ class _CallerSearch:
                 return match.start(), match.group(0)
         return None
 
-    def named_in_config(self, text: str, *, compose: bool = False) -> tuple[int, str] | None:
+    def named_in_config(self, text: str, *, compose: bool = False, workflow: bool = False) -> tuple[int, str] | None:
         """The first spelling in a config file that may name a builder for code to call.
 
         A module with a builder's name after it (``svc.builders:build``); or a
@@ -2687,8 +2822,9 @@ class _CallerSearch:
         (``python -m svc.default_agent``, mypy's ``module =``, a logger's key),
         which calls what it calls itself. ``compose``: the file is a
         docker-compose file, whose own ``build`` key builds an image and names
-        no builder (:func:`_compose_build`). No path is read: a workflow's path
-        filter runs nothing.
+        no builder (:func:`_compose_build`). ``workflow``: the file is a GitHub
+        Actions workflow, whose job ids name no builder (:func:`_job_id`). No path
+        is read: a workflow's path filter runs nothing.
         """
 
         text = _URL.sub(lambda found: " " * len(found.group(0)), text)
@@ -2705,13 +2841,16 @@ class _CallerSearch:
                 return match.start(), match.group(0)
             if alone is None and self._spelling_reaches(comps, open_end=False):
                 alone = match.start(), match.group(0)
-        return alone if alone is not None and self._spells_name(text, compose=compose) else None
+        return alone if alone is not None and self._spells_name(text, compose=compose, workflow=workflow) else None
 
-    def _spells_name(self, text: str, *, compose: bool) -> bool:
-        """Whether a config file spells a builder's name, but as a docker-compose file's own ``build`` key."""
+    def _spells_name(self, text: str, *, compose: bool, workflow: bool = False) -> bool:
+        """Whether a config file spells a builder's name, but as a docker-compose file's own ``build`` key
+        or a workflow's job id."""
 
         return any(
-            word.group() in self.all_names and not (compose and word.group() == "build" and _compose_build(text, word))
+            word.group() in self.all_names
+            and not (compose and word.group() == "build" and _compose_build(text, word))
+            and not (workflow and _job_id(text, word))
             for word in _WORD.finditer(text)
         )
 
@@ -2752,13 +2891,39 @@ class _CallerSearch:
 
     # -- the search -----------------------------------------------------------
     def _candidate(self, path: str, pattern: _Words) -> bool:
-        text = self.index.texts[path]
+        text = self._source(path)
         # An identifier is read normalized (NFKC): non-ASCII text is always read.
-        return not text.isascii() or pattern.search(text) is not None or _STAR_IMPORT.search(text) is not None
+        if not text.isascii() or pattern.search(text) is not None or _STAR_IMPORT.search(text) is not None:
+            return True
+        # A notebook, or a jupytext one kept as ``.py``, may read its kernel by a computed key.
+        notebook = path.lower().endswith(".ipynb") or _PERCENT_CELL.search(text) is not None
+        return notebook and _KERNEL_WORD.search(text) is not None
+
+    def _source(self, path: str) -> str:
+        """The Python a file holds: its text, or a notebook's code cells read as one module."""
+
+        if path in self.index.texts:
+            return self.index.texts[path]
+        code = self.notebook_code(path)
+        return "" if code is None else code.code
+
+    def notebook_code(self, path: str) -> _NotebookCode | None:
+        """A notebook's code cells, read as IPython runs them and as one module; None for one the
+        search cannot read as a notebook."""
+
+        if path not in self._notebook_code:
+            text = self.index.other_texts().texts.get(path)
+            notebook = None if text is None else _notebook_cells(text)
+            self._notebook_code[path] = None if notebook is None else _notebook_code(notebook, path)
+        return self._notebook_code[path]
 
     def _tree(self, path: str) -> ast.Module | None:
         """``path``'s syntax tree, not kept: one is a hundred times its file's size."""
 
+        if path not in self.index.texts:
+            # A notebook's cells that do not parse together are a place of their own (:meth:`_notebook_place`).
+            code = self.notebook_code(path)
+            return None if code is None else _parse_cell(code.code, path)
         try:
             return parse_python(self.index.texts[path], filename=path)
         except (SyntaxError, ValueError, RecursionError):
@@ -2769,6 +2934,9 @@ class _CallerSearch:
         if path not in self._exports:
             tree = self._tree(path)
             if tree is None:
+                if path not in self.index.texts:
+                    self._exports[path] = _Exports()
+                    return self._exports[path]
                 return None
             try:
                 self._exports[path] = _exports(tree)
@@ -2780,6 +2948,9 @@ class _CallerSearch:
     def _settle_carriers(self) -> None:
         """Every module that re-exports a builder, or a module on the way to one, through any chain."""
 
+        if self.exporters is None:
+            notebooks = [path for path in self.index.other_texts().texts if path.lower().endswith(".ipynb")]
+            self.exporters = sorted({*self.index.texts, *notebooks})
         for _ in range(MAX_CARRIER_ROUNDS):
             pattern = self.words(dynamic=False)
             grown = False
@@ -2807,8 +2978,25 @@ class _CallerSearch:
                 bound, stem, settled = self.import_binding(alias)
                 if bound is not None and settled:
                     refs.setdefault(bound, set()).add((stem, False))
+        for (root, *chain), bound in exports.chained:
+            if self._chain_carries(refs.get(root, set()), chain):
+                names |= bound
         self._aliased(exports.assigned, names)
         return names, refs
+
+    def _chain_carries(self, modules: set[tuple[str, bool]], chain: list[str]) -> bool:
+        """Whether an attribute ``chain`` on a name bound to ``modules`` (each ``(stem, relative)``)
+        may be a builder: ``builders.build``, ``svc.builders.build``. Ends: one step per attribute."""
+
+        for attribute in chain[:-1]:
+            following: set[tuple[str, bool]] = set()
+            for stem, relative in modules:
+                following |= self.refs(stem, relative, attribute)
+                joined = _join(stem, attribute)
+                if self.reaches(joined if relative else self.ending(joined), relative):
+                    following.add((joined if relative else self.ending(joined), relative))
+            modules = following
+        return any(self.carries(stem, relative, chain[-1]) for stem, relative in modules)
 
     def _imported_from(
         self, path: str, node: ast.ImportFrom, names: set[str], refs: dict[str, set[tuple[str, bool]]]
@@ -2923,7 +3111,11 @@ class _CallerSearch:
             if tree is None:
                 return found, self.incomplete  # A defence: the index parsed every file.
             try:
-                place = self._scan(path, tree, pattern).first()
+                scan = self._scan(path, tree, pattern)
+                if scan.notebook:
+                    text = self.index.texts[path]
+                    scan.barriers = [text.count("\n", 0, magic.start()) + 1 for magic in _COMMENTED_MAGIC.finditer(text)]
+                place = scan.first()
             except RecursionError:
                 return found, f"{path} is nested too deeply to search"  # A defence: the scan does not recurse.
             if place is not None:
@@ -2937,7 +3129,9 @@ class _CallerSearch:
         """Where a config file names a builder's module, or a notebook's code may call a builder (#1148)."""
 
         if not path.lower().endswith(".ipynb"):
-            spelled = self.named_in_config(text, compose=_COMPOSE_FILE.search(path) is not None)
+            spelled = self.named_in_config(
+                text, compose=_COMPOSE_FILE.search(path) is not None, workflow=_WORKFLOW_FILE.search(path) is not None
+            )
             if spelled is None:
                 return None
             return text.count("\n", 0, spelled[0]) + 1, f"names {spelled[1]!r}"
@@ -2978,23 +3172,25 @@ class _CallerSearch:
             word = self._spells(raw, shell=True)
             if word is not None:
                 return 1, f"runs a magic or shell command that spells {word!r} (code cell {number}, line {line})"
-        read: list[tuple[int, str]] = []
-        for number, source in notebook.cells:
-            if _parse_cell(source, path) is not None:
-                read.append((number, source))
-                continue
+        code = self.notebook_code(path)
+        if code is None:
+            code = _notebook_code(notebook, path)
+        for number, source in code.unparsed:
             word = self._spells(source)
             if word is not None:
                 return 1, f"has a code cell that does not parse and spells {word!r} (code cell {number})"
-        where = [(number, offset) for number, source in read for offset in range(1, source.count("\n") + 1)]
-        code = "".join(source for _, source in read)
-        if not (pattern.search(code) or _STAR_IMPORT.search(code) or not code.isascii()):
+        where = code.where
+        if not (
+            pattern.search(code.code) or _STAR_IMPORT.search(code.code) or _KERNEL_WORD.search(code.code) or not code.code.isascii()
+        ):
             return None
-        tree = _parse_cell(code, path)
+        tree = _parse_cell(code.code, path)
         if tree is None:
             # Each cell parses alone but not together: read as unparsed.
             return 1, "has code cells that do not parse together"
-        place = self._scan(path, tree, pattern).first()
+        scan = self._scan(path, tree, pattern)
+        scan.notebook, scan.barriers = True, code.barriers
+        place = scan.first()
         if place is None:
             return None
         cell, line = where[place[0] - 1] if 0 < place[0] <= len(where) else (0, place[0])
@@ -3101,27 +3297,159 @@ def _otherwise_bound(scope: ast.AST) -> frozenset[str]:
     return frozenset(chosen | (stored - _parameters(scope)))
 
 
-def _module_scope_names(tree: ast.Module, parents: dict[int, ast.AST]) -> frozenset[str]:
-    """Every name a module binds in its own scope, or declares ``global`` anywhere; a star import binds none.
+_COMPREHENSIONS = ast.ListComp | ast.SetComp | ast.DictComp | ast.GeneratorExp
+#: Builtins that run code, or read or write a namespace: a call of one may fill the kernel.
+_NAMESPACE_BUILTINS = frozenset(
+    {"exec", "eval", "globals", "vars", "locals", "setattr", "delattr", "__import__", "breakpoint", "getattr"}
+)
+#: What IPython's shell object reads or runs in the kernel: by a key (``user_ns``) or from a string.
+_KERNEL_NAMESPACES = frozenset({"user_ns", "user_global_ns"})
+_KERNEL_RUNNERS = frozenset(
+    {
+        "ev", "ex", "run_cell", "run_cell_async", "run_line_magic", "run_cell_magic", "magic", "run_code",
+        "push", "system", "getoutput", "safe_execfile", "safe_run_module", "safe_execfile_ipy",
+    }
+)
+#: What of IPython's shell neither reads nor fills the kernel's namespace.
+_SHELL_PARTS = frozenset({"config", "display_formatter", "kernel", "set_next_input", "enable_matplotlib", "enable_gui"})
+#: The builtins that hand out the kernel's namespace, and IPython's shell.
+_KERNEL_NAMES = frozenset({"globals", "vars", "locals", "get_ipython"})
+#: A jupytext percent-format notebook kept as a ``.py`` file, and its magic and shell lines, commented out.
+_PERCENT_CELL = re.compile(r"^# ?%%", re.MULTILINE)
+_COMMENTED_MAGIC = re.compile(r"^[ \t]*#[ \t]*[%!]", re.MULTILINE)
+#: What a notebook reads its kernel's namespace through: :meth:`_CallerScan._kernel_read`.
+_KERNEL_WORD = re.compile(r"\b(?:globals|vars|locals|get_ipython|__main__|f_globals|f_locals)\b")
 
-    Ends: each node outside a function or class is visited once; of one, only
-    what is read where it is defined (decorators, bases, default values).
+
+def _outside_parts(scope: ast.AST) -> list[ast.AST]:
+    """What of a function, lambda or class runs where it is defined: decorators, bases, default values."""
+
+    parts: list[ast.AST] = []
+    for part in _read_outside(scope):
+        if isinstance(part, ast.arguments):
+            parts.extend([*part.defaults, *(value for value in part.kw_defaults if value is not None)])
+            named = [*part.posonlyargs, *part.args, *part.kwonlyargs, part.vararg, part.kwarg]
+            parts.extend(argument.annotation for argument in named if argument is not None and argument.annotation is not None)
+        else:
+            parts.append(part)
+    return parts
+
+
+def _comprehension_parts(node: ast.AST) -> list[ast.AST]:
+    """A comprehension's parts but its own targets, which bind only inside it."""
+
+    assert isinstance(node, _COMPREHENSIONS)
+    parts: list[ast.AST] = [node.key, node.value] if isinstance(node, ast.DictComp) else [node.elt]
+    for generator in node.generators:
+        parts.extend([generator.iter, *generator.ifs])
+    return parts
+
+
+def _comprehension_targets(node: ast.AST) -> frozenset[str]:
+    assert isinstance(node, _COMPREHENSIONS)
+    return frozenset(
+        name.id for generator in node.generators for name in ast.walk(generator.target) if isinstance(name, ast.Name)
+    )
+
+
+def _function_names(scope: ast.AST) -> tuple[frozenset[str], frozenset[str], frozenset[str]]:
+    """A function's or lambda's ``(locals, globals, nonlocals)`` under Python's rules.
+
+    Local: a parameter, or a name it stores or deletes anywhere in its own body
+    (an import, a def, a ``for``, ``with``, ``except`` or ``match`` capture, a
+    walrus inside a comprehension in it), but a comprehension's own targets;
+    less what it declares ``global`` or ``nonlocal``. Ends: each node of its
+    own body is visited once; of a scope inside it, only what runs here.
     """
 
-    names = {name for node in ast.walk(tree) if isinstance(node, ast.Global) for name in node.names}
-    pending: list[ast.AST] = list(ast.iter_child_nodes(tree))
+    stored: set[str] = set()
+    declared_global: set[str] = set()
+    declared_nonlocal: set[str] = set()
+    body = getattr(scope, "body", [])
+    pending: list[ast.AST] = list(body) if isinstance(body, list) else [body]
     while pending:
         node = pending.pop()
-        names.update(name for name, _ in _bindings_of(node, parents))
-        if not isinstance(node, _SCOPES):
+        if isinstance(node, ast.Global):
+            declared_global.update(node.names)
+        elif isinstance(node, ast.Nonlocal):
+            declared_nonlocal.update(node.names)
+        elif isinstance(node, ast.Import | ast.ImportFrom):
+            stored.update(alias.asname or alias.name.split(".", 1)[0] for alias in node.names if alias.name != "*")
+        elif isinstance(node, ast.Name) and not isinstance(node.ctx, ast.Load):
+            stored.add(node.id)
+        elif isinstance(node, ast.ExceptHandler | ast.MatchAs | ast.MatchStar) and node.name:
+            stored.add(node.name)
+        elif isinstance(node, ast.MatchMapping) and node.rest:
+            stored.add(node.rest)
+        if isinstance(node, _SCOPES):
+            if not isinstance(node, ast.Lambda):
+                stored.add(node.name)
+            pending.extend(_outside_parts(node))
+        elif isinstance(node, _COMPREHENSIONS):
+            pending.extend(_comprehension_parts(node))
+        else:
             pending.extend(ast.iter_child_nodes(node))
-            continue
-        for part in _read_outside(node):
-            if isinstance(part, ast.arguments):
-                pending.extend([*part.defaults, *(value for value in part.kw_defaults if value is not None)])
-            else:
-                pending.append(part)
-    return frozenset(names)
+    local = (_parameters(scope) | stored) - declared_global - declared_nonlocal
+    return frozenset(local), frozenset(declared_global), frozenset(declared_nonlocal)
+
+
+def _runs_now(statement: ast.AST) -> Iterator[ast.AST]:
+    """Every node of ``statement`` that runs when it does: not a function's or lambda's body."""
+
+    pending: list[ast.AST] = [statement]
+    while pending:  # Ends: each node is visited once.
+        node = pending.pop()
+        yield node
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda):
+            pending.extend(_outside_parts(node))
+        else:
+            pending.extend(ast.iter_child_nodes(node))
+
+
+def _stores_now(statement: ast.AST, name: str) -> bool:
+    """Whether ``statement`` binds or deletes ``name`` in its own scope when it runs."""
+
+    pending: list[ast.AST] = [statement]
+    while pending:  # Ends: each node is visited once.
+        node = pending.pop()
+        if isinstance(node, ast.Name) and not isinstance(node.ctx, ast.Load) and node.id == name:
+            return True
+        if isinstance(node, ast.Import | ast.ImportFrom) and any(
+            (alias.asname or alias.name.split(".", 1)[0]) == name for alias in node.names if alias.name != "*"
+        ):
+            return True
+        if isinstance(node, ast.ExceptHandler | ast.MatchAs | ast.MatchStar) and node.name == name:
+            return True
+        if isinstance(node, ast.MatchMapping) and node.rest == name:
+            return True
+        if isinstance(node, _SCOPES):
+            if not isinstance(node, ast.Lambda) and node.name == name:
+                return True
+            pending.extend(_outside_parts(node))
+        elif isinstance(node, _COMPREHENSIONS):
+            pending.extend(_comprehension_parts(node))
+        else:
+            pending.extend(ast.iter_child_nodes(node))
+    return False
+
+
+def _sure_binding(statement: ast.stmt, name: str) -> bool:
+    """Whether ``statement``, run, always binds ``name``: an import, an undecorated def or class, or a
+    plain assignment to it. Not a deletion, nor a loop, ``with``, ``except``, ``match`` or ``if``."""
+
+    if isinstance(statement, ast.Import | ast.ImportFrom):
+        return any((alias.asname or alias.name.split(".", 1)[0]) == name for alias in statement.names if alias.name != "*")
+    if isinstance(statement, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
+        return statement.name == name and not statement.decorator_list
+    if isinstance(statement, ast.Assign):
+        return any(
+            isinstance(item, ast.Name) and item.id == name
+            for target in statement.targets
+            for item in ([target] if isinstance(target, ast.Name) else getattr(target, "elts", []))
+        )
+    if isinstance(statement, ast.AnnAssign):
+        return statement.value is not None and isinstance(statement.target, ast.Name) and statement.target.id == name
+    return False
 
 
 class _CallerScan:
@@ -3170,9 +3498,14 @@ class _CallerScan:
         self.loggers: dict[str, str] | None = None
         #: A notebook's imports of a builder by name: :meth:`first`.
         self.handed: list[tuple[int, str]] = []
-        #: A notebook runs in a kernel other code fills: :meth:`_free_load`.
-        self.notebook = path.lower().endswith(".ipynb")
-        self.module_names: frozenset[str] | None = None
+        #: A notebook runs in a kernel other code fills: :meth:`_free_load`. So
+        #: does a jupytext notebook kept as a ``.py`` file (``# %%`` cells).
+        self.notebook = path.lower().endswith(".ipynb") or _PERCENT_CELL.search(search._source(path)) is not None
+        #: Lines before which what is not this Python may have filled the
+        #: kernel: a magic or shell line, a cell that is not Python (``barriers``).
+        self.barriers: list[int] = []
+        self.names_of: dict[int, tuple[frozenset[str], frozenset[str], frozenset[str]]] = {}
+        self.anywhere: frozenset[str] | None = None
 
     def first(self) -> tuple[int, str] | None:
         self._bind()
@@ -3263,6 +3596,8 @@ class _CallerScan:
 
     def _node(self, node: ast.AST) -> None:
         parent = self.parents.get(id(node))
+        if self.notebook:
+            self._kernel_held(node, parent)
         if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
             self._name(node, parent)
         elif isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Load):
@@ -3352,36 +3687,205 @@ class _CallerScan:
 
     def _free_load(self, node: ast.Name, parent: ast.AST | None) -> None:
         """In a notebook, a load of a builder's name or of a word of a module on the way to one
-        (``build``, ``builders``), or an attribute of a builder's name (``b.build``), on a name no
-        statement of the notebook binds: what the kernel holds may come from elsewhere (``%run``
-        of any file, a startup file, ``%store -r``). A builtin is not; a star import binds nothing
-        here, so it leaves the name free."""
+        (``build``, ``builders``), or of a builder's name as an attribute (``b.build``), unless
+        the notebook surely gives the name its value there (:meth:`_bound_here`): what the kernel
+        holds may come from elsewhere (``%run`` of any file, a startup file, ``%store -r``). A
+        builtin is not such a load (#1148 review rounds 8 and 9)."""
 
         attribute = parent.attr if isinstance(parent, ast.Attribute) and parent.value is node else None
         words = self.search.words(dynamic=False).plain
-        if not (node.id in words or attribute in self.search.held) or not self._free(node):
+        if not (node.id in words or attribute in self.search.held) or node.id in _BUILTIN_NAMES:
+            return
+        if self._bound_here(node):
             return
         spelled = node.id if node.id in words else f"{node.id}.{attribute}"
-        self._place(node, f"uses {spelled}, which no statement of the notebook binds", read=node if node.id in words else parent)
+        self._place(
+            node, f"uses {spelled}, which nothing in the notebook surely binds before it", read=node if node.id in words else parent
+        )
 
-    def _free(self, name: ast.Name) -> bool:
-        """Whether no statement of the file binds ``name`` where it is read, and it is no builtin."""
+    def _bound_here(self, name: ast.Name) -> bool:
+        """Whether the notebook surely gives ``name`` its value at this load. Only:
 
-        if name.id in _BUILTIN_NAMES:
-            return False
-        if self.module_names is None:
-            self.module_names = _module_scope_names(self.tree, self.parents)
-        if name.id in self.module_names:
-            return False
+        - in a function, lambda or comprehension, a binding in the load's own
+          scope under Python's rules: a parameter or a local store, a
+          comprehension's target inside it, or a ``nonlocal`` name, or one an
+          enclosing function binds. A class body's names are not seen from
+          the functions, lambdas and comprehensions inside it. A function's
+          load of a module name runs when it is called, after anything else
+          may have filled the kernel, so it is never sure;
+        - at the notebook's top level (or in a class body, as it runs), an
+          unconditional import, undecorated def or class, or plain assignment,
+          in a statement before the load's, after which nothing may fill the
+          kernel (:meth:`_surely_bound`).
+
+        Not a deletion, a later or conditional binding, nor a loop, ``with``,
+        ``except`` or ``match`` capture.
+        """
+
+        on_path = {id(name)}
         child: ast.AST = name
         scope = self.parents.get(id(name))
-        while scope is not None:  # Ends: each step climbs to the node's one parent.
-            if isinstance(scope, _SCOPES) and not any(child is part for part in _read_outside(scope)):
-                parameters, others = self._bound_in(scope)
-                if name.id in parameters or name.id in others:
-                    return False
+        deferred = False  # Passed a function, lambda or generator: runs later.
+        nested = False  # Passed a function, lambda or comprehension: a class body's names are not seen.
+        while scope is not None and not isinstance(scope, ast.Module):  # Ends: each step climbs to the one parent.
+            on_path.add(id(scope))
+            if isinstance(scope, _COMPREHENSIONS):
+                if id(scope.generators[0].iter) not in on_path:
+                    if name.id in _comprehension_targets(scope):
+                        return True
+                    deferred = deferred or isinstance(scope, ast.GeneratorExp)
+                    nested = True
+            elif isinstance(scope, _SCOPES) and not any(child is part for part in _read_outside(scope)):
+                if isinstance(scope, ast.ClassDef):
+                    if not (deferred or nested) and self._surely_bound(scope.body, child, name):
+                        return True
+                else:
+                    if id(scope) not in self.names_of:
+                        self.names_of[id(scope)] = _function_names(scope)
+                    local, declared_global, declared_nonlocal = self.names_of[id(scope)]
+                    if name.id in local or name.id in declared_nonlocal:
+                        return True
+                    if name.id in declared_global:
+                        return False
+                    deferred = nested = True
             child, scope = scope, self.parents.get(id(scope))
-        return True
+        return scope is not None and not deferred and self._surely_bound(scope.body, child, name)
+
+    def _surely_bound(self, body: list[ast.stmt], statement: ast.AST, name: ast.Name) -> bool:
+        """Whether the last statement of ``body`` before ``statement`` that binds or deletes ``name``
+        surely binds it, and nothing between it and the load may fill the kernel: no call but of a
+        builtin that touches no namespace, no star import, no magic or shell line, no cell that is
+        not this Python."""
+
+        index = next((number for number, item in enumerate(body) if item is statement), None)
+        if index is None:
+            return False
+        for earlier in range(index - 1, -1, -1):  # Ends: each statement before the load's once.
+            if not _stores_now(body[earlier], name.id):
+                continue
+            if not _sure_binding(body[earlier], name.id):
+                return False
+            between = [node for item in body[earlier + 1 : index] for node in _runs_now(item)]
+            if any(self._may_fill(node) for node in [*between, *self._runs_before(statement, name)]):
+                return False
+            end = body[earlier].end_lineno or body[earlier].lineno
+            return not any(end < line <= name.lineno for line in self.barriers)
+        return False
+
+    def _runs_before(self, statement: ast.AST, name: ast.Name) -> list[ast.AST]:
+        """What of the load's own statement may run before it: all of it but the calls the load is
+        in, and the arguments of a call whose callee holds it."""
+
+        around = set()
+        node: ast.AST | None = name
+        while node is not None and node is not statement:  # Ends: each step climbs to the one parent.
+            parent = self.parents.get(id(node))
+            if isinstance(parent, ast.Call):
+                around.add(id(parent))
+                if parent.func is node:
+                    around.update(id(item) for argument in [*parent.args, *parent.keywords] for item in ast.walk(argument))
+            node = parent
+        return [node for node in _runs_now(statement) if id(node) not in around]
+
+    def _may_fill(self, node: ast.AST) -> bool:
+        """A node that may fill the kernel: a call but of a builtin that touches no namespace, a star
+        import or an import of a module outside the standard library, which runs its code, and a
+        decorator or a class's base or keyword, which Python calls."""
+
+        if isinstance(node, ast.Import | ast.ImportFrom):
+            modules = [alias.name for alias in node.names] if isinstance(node, ast.Import) else [node.module or ""]
+            return (
+                (isinstance(node, ast.ImportFrom) and (node.level > 0 or any(alias.name == "*" for alias in node.names)))
+                or any(module.split(".", 1)[0] not in sys.stdlib_module_names for module in modules)
+            )
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
+            return bool(node.decorator_list) or bool(getattr(node, "bases", None)) or bool(getattr(node, "keywords", None))
+        if not isinstance(node, ast.Call):
+            return False
+        func = node.func
+        return not (
+            isinstance(func, ast.Name)
+            and func.id in _BUILTIN_NAMES
+            and func.id not in _NAMESPACE_BUILTINS
+            and func.id not in self._bound_anywhere()
+        )
+
+    def _bound_anywhere(self) -> frozenset[str]:
+        """Every name the file binds anywhere: a builtin's name among them is no longer the builtin."""
+
+        if self.anywhere is None:
+            self.anywhere = frozenset(bound for item in ast.walk(self.tree) for bound, _ in _bindings_of(item, self.parents))
+        return self.anywhere
+
+    def _kernel_read(self, node: ast.Call) -> None:
+        """In a notebook, a read of the kernel's namespace by a key, or code run in it from a string:
+        ``globals()``, ``vars()`` and ``locals()``, and IPython's ``user_ns``, ``ev``, ``ex``,
+        ``run_cell``, ``run_line_magic`` and the rest. A place unless every key or string is a
+        literal that spells none of the search's words, as a magic line must not."""
+
+        func = node.func
+        if not isinstance(func, ast.Name):
+            return
+        parent = self.parents.get(id(node))
+        if func.id in {"globals", "locals"} or (func.id == "vars" and not node.args):
+            if func.id not in self._bound_anywhere() and not self._literal_key(node, parent):
+                self._place(node, f"reads the kernel's namespace ({func.id}()) by a name that may be a builder's")
+            return
+        if func.id != "get_ipython":
+            return
+        attribute = parent.attr if isinstance(parent, ast.Attribute) and parent.value is node else None
+        if attribute in _KERNEL_NAMESPACES:
+            if not self._literal_key(parent, self.parents.get(id(parent))):
+                self._place(node, f"reads the kernel's namespace (get_ipython().{attribute}) by a name that may be a builder's")
+        elif attribute in _KERNEL_RUNNERS:
+            call = self.parents.get(id(parent))
+            values = [*call.args, *(keyword.value for keyword in call.keywords)] if isinstance(call, ast.Call) else [None]
+            if not all(self._plain_text(value) for value in values):
+                self._place(node, f"runs code in the kernel (get_ipython().{attribute}) from a string that may call a builder")
+        elif attribute not in _SHELL_PARTS:
+            self._place(node, "holds the kernel's shell (get_ipython()), which may read or fill its namespace")
+
+    def _kernel_held(self, node: ast.AST, parent: ast.AST | None) -> None:
+        """In a notebook, the kernel's namespace held other ways: ``globals``, ``vars``, ``locals`` or
+        ``get_ipython`` as a value, the module ``__main__`` (imported, or named to ``sys.modules``
+        or a loader), and a frame's globals (``sys._getframe().f_globals``)."""
+
+        if isinstance(node, ast.Name):
+            called = isinstance(parent, ast.Call) and parent.func is node
+            if node.id in _KERNEL_NAMES and not called and node.id not in self._bound_anywhere():
+                self._place(node, f"holds {node.id} as a value, which may read the kernel's namespace")
+        elif isinstance(node, ast.Attribute) and node.attr in {"f_globals", "f_locals"}:
+            self._place(node, f"reads a frame's namespace ({node.attr}), which may be the kernel's")
+        elif isinstance(node, ast.Import | ast.ImportFrom):
+            modules = [alias.name for alias in node.names] if isinstance(node, ast.Import) else [node.module or ""]
+            if "__main__" in modules and not (isinstance(node, ast.ImportFrom) and node.level):
+                self._place(node, "imports __main__, the kernel's namespace")
+        elif isinstance(node, ast.Constant) and node.value == "__main__" and not isinstance(parent, ast.Compare):
+            self._place(node, "names __main__, the kernel's namespace")
+
+    def _literal_key(self, namespace: ast.AST, parent: ast.AST | None) -> bool:
+        """Whether a namespace is only looked up, tested or read by a literal key that spells none of
+        the search's words: ``ns['x']``, ``ns.get('x')``, ``'x' in ns``."""
+
+        if isinstance(parent, ast.Subscript) and parent.value is namespace:
+            return self._plain_text(parent.slice)
+        if isinstance(parent, ast.Compare) and namespace in parent.comparators:
+            return True
+        call = self.parents.get(id(parent)) if parent is not None else None
+        if (
+            isinstance(parent, ast.Attribute)
+            and parent.value is namespace
+            and parent.attr in {"get", "pop", "setdefault", "__getitem__", "__contains__"}
+            and isinstance(call, ast.Call)
+            and call.func is parent
+        ):
+            return bool(call.args) and self._plain_text(call.args[0])
+        return False
+
+    def _plain_text(self, value: ast.AST | None) -> bool:
+        """A literal string that spells none of the search's words, read as a magic line is."""
+
+        return isinstance(value, ast.Constant) and isinstance(value.value, str) and self.search._spells(value.value, shell=True) is None
 
     def _imported(self, node: ast.Name, parent: ast.AST | None) -> None:
         """A use of a builder, or of a module on the way to one, that the file imports."""
@@ -3428,6 +3932,8 @@ class _CallerScan:
         return bool(self.builders) or any(settled for modules in self.modules.values() for *_, settled in modules)
 
     def _call(self, node: ast.Call) -> None:
+        if self.notebook:
+            self._kernel_read(node)
         func = node.func
         spelled = func.id if isinstance(func, ast.Name) else func.attr if isinstance(func, ast.Attribute) else None
         if spelled == "getattr" and len(node.args) >= 2:

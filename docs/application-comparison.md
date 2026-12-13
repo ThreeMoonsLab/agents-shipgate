@@ -490,7 +490,10 @@ file is such a caller when it uses a name it
 imports from a module that binds a builder —
 the builder's own, or one that re-exports it, through any chain of imports,
 star imports and module-level aliases (`make = build`, `REGISTRY = {"r":
-build}`), but not where the name is a parameter of the function it is read in
+build}`, `mk = builders.build`), and a function's import or assignment of a
+name it declares `global`. Every file the search reads as Python re-exports so:
+a module, a `.pyw` file (which an import may load), a script, an IPython
+startup file and a notebook's code cells. Not where the name is a parameter of the function it is read in
 (`def wrap(build): …`); reads a builder's own name from a package above it
 that binds no such name, which may hand it on lazily (`from svc import
 build`, with a module `__getattr__` or `lazy_loader.attach_stub` in
@@ -549,11 +552,15 @@ every TOML, CFG, INI and YAML file for a dotted or colon
 spelling of a builder after its module (an entry point,
 `records = "svc.builders:build"`), or of the module alone where the file also
 spells a builder's name anywhere, a key included (`factory: build`,
-`build: [read_record]`, `[records]` then `build = read_record`). Only a
-docker-compose file's own `build` key is no builder's name: in a file named
-like `docker-compose.yml` or `compose.yaml`, with a build context's path for
-its value (`build: .`, `build: ./svc`) or a block that holds `context:` or
-`dockerfile:`, it builds an image. Alone, a module is only run or configured
+`build: [read_record]`, `[records]` then `build = read_record`). Two keys
+are no builder's name. A docker-compose file's own `build` key: in a file
+named like `docker-compose.yml` or `compose.yaml`, with a build context's path
+for its value (`build: .`, `build: ./svc`, or a bare directory such as
+`build: backend` where a service under the top-level `services:` holds it) or
+a block that holds `context:` or `dockerfile:`, it builds an image. And a job
+id of a workflow under `.github/workflows/`: a key right under the top-level
+`jobs:` with a block for its value (`build:`), which names a job (another
+job's `needs: build` is still read as a name). Alone, a module is only run or configured
 (`python -m svc.default_agent`, mypy's `module =`, a logger's key), and calls
 what it calls itself; a path in a workflow's filter runs nothing. It reads every notebook's code cells, in format 4
 (`cells[].source`) or 3 (`worksheets[].cells[].input`), as IPython runs them:
@@ -571,12 +578,34 @@ a module that binds one or one on the way to it (`import svc.builders as b`,
 `from svc import builders`), is a caller whether or not it uses it: another
 that runs it (`%run ./setup.ipynb`) or shares its kernel may. A package above
 a builder's module is not (`import svc`): what follows it is read where it is
-used. The other way round, a notebook that uses a name no statement of it
-binds is a caller when the name is a builder's, a word of a module on the way
-to one (`builders`), or holds a builder's name as an attribute (`b.build`):
-what its kernel holds may come from `%run` of any file, a startup file, a test
-notebook or `%store -r`. A builtin is no such name, a star import binds
-nothing here, and the place is the notebook's cell and line. These files, `.pyw` files and scripts
+used. The other way round, a notebook's load of a builder's name, of a word
+of a module on the way to one (`builders`), or of a builder's name as an
+attribute (`b.build`) is a caller unless the notebook surely gives the name its
+value there: what its kernel holds may come from `%run` of any file, a startup
+file, a test notebook or `%store -r`. Only two bindings are sure. In a
+function, lambda or comprehension, one in the load's own scope by Python's
+rules: a parameter or a local store, a comprehension's own target, a
+`nonlocal` name or one an enclosing function binds (a class body's names are
+not seen from the functions, lambdas and comprehensions inside it; a
+function's load of a module name runs when it is called, so it is never
+sure). At the top level, or in a class body as it runs,
+an unconditional import, undecorated def or class, or plain assignment in a
+statement before the load's (the notebook read as Run All runs it, stopping at
+an error), with nothing between them that may fill the
+kernel: a call but of a builtin that touches no namespace, a decorator, a
+class's base, an import of a module outside the standard library or a star
+import, a magic or shell line, or a cell that is not this Python. A deletion, a later or
+conditional binding and a loop, `with`, `except` or `match` capture are never
+sure. A builtin is no such name. A notebook that reads its kernel by a key or
+runs code in it from a string is a caller too, unless every key or string is a
+literal that spells none of the search's words: `globals()`, `vars()` and
+`locals()`, and IPython's `get_ipython()` with its `user_ns`, `ev`, `ex`,
+`run_cell`, `run_line_magic`, `run_cell_magic` and the like. So is one that
+holds the kernel's namespace another way: `globals` or `get_ipython` as a
+value, the shell but for a few parts that touch no namespace, `__main__`
+(imported, or named to `sys.modules`), or a frame's `f_globals`. The place is
+the notebook's cell and line. A jupytext notebook kept as a `.py` file with
+`# %%` cells is read the same way. These files, `.pyw` files and scripts
 without an extension are searched wherever they are, inside the scope and at
 the repository's root too, since no reader reads them; so one that cannot be
 read leaves every search open.
@@ -632,6 +661,7 @@ seen, in two entries (`Assumed: …`):
   repository, a submodule or a link to an absolute path, from another kind of
   file (JSON, a shell script, a Dockerfile), by a config file that names a
   module and no builder (docker-compose's own `build` key names none), by a
+  name only test code binds to a builder, by a
   name built at run time from pieces none of which spells the builder's module
   or, after a separator, the end of it (`'.'.join(['svc', 'builders'])`), or through a package of the repository
   imported under another prefix and then re-exported, star-imported or handed

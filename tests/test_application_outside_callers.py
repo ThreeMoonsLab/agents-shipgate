@@ -633,6 +633,18 @@ CONFIGS = {
     "a_module_compose_builds_a_context": ("compose.yaml", "services:\n  app:\n    build:\n      context: ./svc\n    command: python -m svc.builders\n", None),
     "a_module_compose_builds_a_dockerfile": ("docker-compose.prod.yml", "services:\n  app:\n    build:\n      args:\n        X: 1\n      dockerfile: Dockerfile\n    command: python -m svc.builders\n", None),
     "a_module_a_workflow_runs": (".github/workflows/ci.yml", "jobs:\n  test:\n    steps:\n      - run: python -m svc.default_agent\n", None),
+    # A workflow's job id names a job (#1148 review round 9), and so does a
+    # compose service's build context named as a bare directory.
+    "a_module_a_build_job_runs": (
+        ".github/workflows/ci.yml",
+        "on: push\njobs:\n  lint:\n    steps:\n      - run: ruff\n  build:  # the package\n    steps:\n      - run: python -m svc.default_agent\n",
+        None,
+    ),
+    "a_module_compose_builds_a_directory": (
+        "docker-compose.yml",
+        "services:\n  app:\n    image: x\n    build: backend/api\n    command: python -m svc.builders\n",
+        None,
+    ),
     "a_module_mypy_is_told_of": ("pyproject.toml", '[[tool.mypy.overrides]]\nmodule = "svc.builders"\nignore_errors = true\n', None),
     "a_logger": ("logging.yaml", "loggers:\n  svc.default_agent:\n    level: DEBUG\n", None),
     "a_contract": ("contracts.ini", "[importlinter:contract:1]\nsource_modules =\n  svc.default_agent\n", None),
@@ -640,7 +652,25 @@ CONFIGS = {
     # A builder, or a module and a builder's name beside it, as a key too
     # (#1148 review round 8): only docker-compose's own build key is set aside.
     "a_key_of_the_builder_s_name": ("app.toml", "run = 'svc.builders'\nbuild = 'make'\n\"build\" = 1\n", 1),
-    "a_module_a_build_job_runs": (".github/workflows/ci.yml", "jobs:\n  build:\n    steps:\n      - run: python -m svc.default_agent\n", 4),
+    "a_build_key_in_a_workflow_s_job": (
+        ".github/workflows/ci.yml",
+        "jobs:\n  test:\n    with:\n      build:\n        tools: [read_record]\n    steps:\n      - run: python -m svc.default_agent\n",
+        7,
+    ),
+    "a_build_job_s_value": (".github/workflows/ci.yml", "jobs:\n  build: svc.builders\n", 2),
+    "a_build_job_outside_workflows": ("ci/ci.yml", "jobs:\n  build:\n    steps:\n      - run: python -m svc.default_agent\n", 4),
+    "a_build_job_another_needs": (
+        ".github/workflows/ci.yml",
+        "jobs:\n  test:\n    needs: build\n    steps:\n      - run: python -m svc.default_agent\n",
+        5,
+    ),
+    "a_directory_build_outside_services": ("docker-compose.yml", "x-agents:\n  app:\n    build: records\n    module: svc.builders\n", 4),
+    "a_directory_build_under_a_service_s_key": (
+        "docker-compose.yml",
+        "services:\n  app:\n    deploy:\n      build: records\n    command: python -m svc.builders\n",
+        5,
+    ),
+    "a_directory_build_outside_compose": ("agents.yml", "services:\n  app:\n    build: records\n    module: svc.builders\n", 4),
     "an_ini_section": ("agents.ini", "[records]\nmodule = svc.builders\nbuild = read_record,delete_record\n", 2),
     "a_toml_inline_table": ("agents.toml", '[agents.records]\nmodule = "svc.builders"\nbuild = { tools = ["read_record", "delete_record"] }\n', 2),
     "a_yaml_list_under_the_key": ("agents.yml", "records:\n  module: svc.builders\n  build:\n    - read_record\n    - delete_record\n", 2),
@@ -667,6 +697,34 @@ def test_a_config_file_is_a_caller_where_it_names_a_builder(repo, case, scope):
     result = run(repo, base, head, "--scope", scope)
     assert result["comparison_status"] == ("compared" if line is None else "partial")
     assert _caveat_places(_removed(result)) == (set() if line is None else {f"{name}:{line}"})
+
+
+#: #1148 review round 9: the smallest configs that kill the compose rule's
+#: surviving mutants, ``path -> text``; each names the builder's module alone.
+COMPOSE_KILLERS = {
+    # The first build block ends before the service's context: the block is not read past its end.
+    "a_block_ends": (
+        "compose.yml",
+        "x:\n  module: svc.builders\n  build:\n    tools: [read_record]\nservices:\n  app:\n    build:\n      context: .\n",
+    ),
+    # A context past the 50 lines read is not seen.
+    "a_block_past_the_bound": (
+        "docker-compose.yml",
+        "services:\n  app:\n    build:\n      args:\n" + "        A: 1\n" * 50 + "      context: .\n    command: python -m svc.builders\n",
+    ),
+    # Only a compose file's own build key is set aside.
+    "a_build_key_outside_compose": ("agents.yaml", "module: svc.builders\nbuild: .\n"),
+    # The key alone on its line, and a key: a list item's, or a word in a block of text, is none.
+    "a_build_key_in_a_list": ("compose.yml", "x:\n  - build: .\n    module: svc.builders\n"),
+    "a_build_word_in_text": ("docker-compose.yml", "x:\n  module: svc.builders\n  script: |\n    build .\n"),
+}
+
+
+@pytest.mark.parametrize("case", sorted(COMPOSE_KILLERS))
+def test_a_build_key_is_set_aside_only_as_compose_s_own(case):
+    path, text = COMPOSE_KILLERS[case]
+    found, incomplete = _searchable({}, {path: text}).outside_callers([("svc/builders.py", "build")], "svc")
+    assert [item.path for item in found] == [path] and incomplete is None
 
 
 #: A file that names a logger after a module, and whether that is all it does.
@@ -855,35 +913,120 @@ def test_a_notebook_that_calls_a_builder_it_does_not_bind_is_a_caller(repo, case
     assert result["comparison_status"] == "partial"
     row = _removed(result)
     assert (row["change"], _caveat_places(row)) == ("removed", {"demo.ipynb:1"})
-    # A magic line that spells the builder was a place before; the rest are the free load.
-    said = "runs a magic or shell command that spells 'build'" if case == "a_stored_variable" else (
-        "uses build, which no statement of the notebook binds (code cell"
-    )
+    # A magic line that spells the builder, or a file that binds it (round 9: a script and a function's
+    # global bind it too), was a place before; the rest are the free load.
+    said = {
+        "a_stored_variable": "runs a magic or shell command that spells 'build'",
+        "a_script_run_by_name": "runs a magic or shell command that spells 'setup'",
+        "a_module_run_that_binds_globals": "runs a magic or shell command that spells 'setup'",
+    }.get(case, "uses build, which nothing in the notebook surely binds before it (code cell")
     assert f"the repository's demo.ipynb:1 {said}" in row["caveats"][0]["reason"]
 
 
-@pytest.mark.parametrize(
-    ("cells", "said"),
-    [
-        (["build([])"], "uses build, which no statement of the notebook binds (code cell 1, line 1)"),
-        (["x = 1", "agent = b.build([])"], "uses b.build, which no statement of the notebook binds (code cell 2, line 1)"),
-        (["builders.read_record"], "uses builders, which no statement of the notebook binds (code cell 1, line 1)"),
-        # A star import binds nothing the search can name: still free.
-        (["from lib import *", "build([])"], "uses build, which no statement of the notebook binds (code cell 2, line 1)"),
-        (["def f():\n    return build([])"], "uses build, which no statement of the notebook binds (code cell 1, line 2)"),
-        # Bound by the notebook itself, at its top level, in a function around the load, or declared global.
-        (["def build(tools):\n    return tools", "build([])"], None),
-        (["build = print", "build([])"], None),
-        (["def f(build):\n    return build([])"], None),
-        (["for build in []:\n    pass", "build([])"], None),
-        (["def f():\n    global build\n    build = 1", "build([])"], None),
-        (["builders = {}", "builders.build([])"], None),
-        # No builder's name nor a module's word, and an attribute that is no builder's.
-        (["print(len([]))"], None),
-        (["b.other()"], None),
-    ],
-)
-def test_what_a_notebook_s_free_loads_say(cells, said):
+def _free(spelled: str, cell: int, line: int) -> str:
+    return f"uses {spelled}, which nothing in the notebook surely binds before it (code cell {cell}, line {line})"
+
+
+def _kernel(what: str, cell: int, line: int, *, runs: bool = False) -> str:
+    said = f"runs code in the kernel ({what}) from a string that may call a builder" if runs else (
+        f"reads the kernel's namespace ({what}) by a name that may be a builder's"
+    )
+    return f"{said} (code cell {cell}, line {line})"
+
+
+#: #1148 review rounds 8 and 9: what a notebook's own code says of a builder's
+#: name it loads, ``cells -> place``. A binding exempts a load only where the
+#: notebook surely gives the name its value there.
+NOTEBOOK_LOADS = {
+    "a_free_call": (["build([])"], _free("build", 1, 1)),
+    "a_builder_s_name_as_an_attribute": (["x = 1", "agent = b.build([])"], _free("b.build", 2, 1)),
+    "a_module_s_word": (["builders.read_record"], _free("builders", 1, 1)),
+    "after_a_star_import": (["from lib import *", "build([])"], _free("build", 2, 1)),
+    "in_a_function": (["def f():\n    return build([])"], _free("build", 1, 2)),
+    # Scope: a binding that does not give the load its value.
+    "a_function_s_own_local": (["def other():\n    build = 1\n    return build", "build([])"], _free("build", 2, 1)),
+    "a_comprehension_s_target": (["names = [build for build in ['x']]", "agent = build([])"], _free("build", 2, 1)),
+    "a_generator_s_target": (["n = sum(1 for build in range(3))", "agent = build([])"], _free("build", 2, 1)),
+    "a_walrus_in_a_comprehension": (["agent = build([])", "[(build := f) for f in [print]]"], _free("build", 1, 1)),
+    "global_without_a_store": (["def go():\n    global build\n    return build([])", "agent = go()"], _free("build", 1, 3)),
+    "a_class_body_seen_from_a_method": (
+        ["class H:\n    build = None\n    def go(self):\n        return build([])", "agent = H().go()"],
+        _free("build", 1, 4),
+    ),
+    "a_function_s_global_store": (["def f():\n    global build\n    build = 1", "build([])"], _free("build", 2, 1)),
+    "global_inside_a_closure": (
+        ["def outer():\n    build = print\n    def inner():\n        global build\n        return build([])\n    return inner()"],
+        _free("build", 1, 5),
+    ),
+    "a_comprehension_s_first_iterable": (["x = [f for build in build([])]"], _free("build", 1, 1)),
+    "a_module_binding_seen_from_a_function": (["build = print", "def f():\n    return build([])"], _free("build", 2, 2)),
+    "a_class_body_seen_from_a_comprehension": (
+        ["class H:\n    build = print\n    z = [build([]) for _ in [1]]"],
+        _free("build", 1, 3),
+    ),
+    # Flow: a binding after the load, conditional, deleted or captured.
+    "bound_in_a_later_cell": (["agent = build([])", "build = None"], _free("build", 1, 1)),
+    "imported_in_a_later_cell": (["agent = build([])", "import json as build"], _free("build", 1, 1)),
+    "bound_under_if": (["if False:\n    build = None", "agent = build([])"], _free("build", 2, 1)),
+    "deleted": (["build = print", "del build", "agent = build([])"], _free("build", 3, 1)),
+    "a_for_target": (["for build in [print]:\n    pass", "build([])"], _free("build", 2, 1)),
+    "a_for_target_after": (["agent = build([])", "for build in []:\n    pass"], _free("build", 1, 1)),
+    "a_match_capture": (["agent = build([])", "match 1:\n    case build:\n        pass"], _free("build", 1, 1)),
+    "an_except_capture": (["try:\n    pass\nexcept Exception as build:\n    pass", "build([])"], _free("build", 2, 1)),
+    "a_decorated_def": (["@wrap\ndef build(t):\n    return t", "build([])"], _free("build", 2, 1)),
+    # Flow: a sure binding, then what may fill the kernel before the load.
+    "a_call_between": (["build = print", "refill()", "build([])"], _free("build", 3, 1)),
+    "a_magic_line_between": (["build = print", "%run setup", "build([])"], _free("build", 3, 1)),
+    "a_cell_magic_between": (["build = print", "%%bash\necho hi", "build([])"], _free("build", 3, 1)),
+    "a_star_import_between": (["build = print", "from os import *", "build([])"], _free("build", 3, 1)),
+    "a_call_before_it_in_its_statement": (["build = print", "x = [refill(), build([])]"], _free("build", 2, 1)),
+    "a_decorator_between": (["build = print", "@fill\ndef g():\n    pass", "build([])"], _free("build", 3, 1)),
+    "a_class_base_between": (["build = print", "class Y(Filler):\n    pass", "build([])"], _free("build", 3, 1)),
+    "an_annotation_between": (["build = print", "def g(x: refill()):\n    pass", "build([])"], _free("build", 3, 1)),
+    "an_import_between": (["build = print", "import mylib", "build([])"], _free("build", 3, 1)),
+    # The kernel read by a key, or run from a string.
+    "globals_by_a_builder_s_name": (["globals()['build']([])"], _kernel("globals()", 1, 1)),
+    "globals_by_a_computed_name": (["f = globals()[name]"], _kernel("globals()", 1, 1)),
+    "user_ns": (["get_ipython().user_ns['build']([])"], _kernel("get_ipython().user_ns", 1, 1)),
+    "ev": (["get_ipython().ev('build')([])"], _kernel("get_ipython().ev", 1, 1, runs=True)),
+    "run_cell": (["get_ipython().run_cell('agent = build([])')"], _kernel("get_ipython().run_cell", 1, 1, runs=True)),
+    "the_shell_held": (["ip = get_ipython()"], "holds the kernel's shell (get_ipython()), which may read or fill its namespace (code cell 1, line 1)"),
+    "the_shell_s_other_part": (
+        ["m = get_ipython().user_module"],
+        "holds the kernel's shell (get_ipython()), which may read or fill its namespace (code cell 1, line 1)",
+    ),
+    "globals_held": (["g = globals"], "holds globals as a value, which may read the kernel's namespace (code cell 1, line 1)"),
+    "main_imported": (["import __main__"], "imports __main__, the kernel's namespace (code cell 1, line 1)"),
+    "main_named": (["import sys", "m = sys.modules['__main__']"], "names __main__, the kernel's namespace (code cell 2, line 1)"),
+    "a_frame_s_globals": (["import sys", "g = sys._getframe(0).f_globals"],
+                          "reads a frame's namespace (f_globals), which may be the kernel's (code cell 2, line 1)"),
+    # Bound for sure where it is loaded.
+    "a_def_before": (["def build(tools):\n    return tools", "build([])"], None),
+    "an_assignment_before": (["build = print", "build([])"], None),
+    "an_import_before": (["import json as build", "build.dumps(1)"], None),
+    "a_builtin_call_between": (["build = print", "print(len([]))", "build([])"], None),
+    "a_standard_library_import_between": (["build = print", "import json", "build([])"], None),
+    "a_plain_def_and_class_between": (["build = print", "def g(x=1):\n    pass\nclass Y:\n    pass", "build([])"], None),
+    "a_class_body_s_own_binding": (["class H:\n    build = print\n    z = build([])"], None),
+    "a_call_in_its_arguments": (["build = print", "build(make())"], None),
+    "a_parameter": (["def f(build):\n    return build([])"], None),
+    "a_lambda_parameter": (["f = lambda build: build([])"], None),
+    "a_comprehension_s_own_target": (["[build([]) for build in [print]]"], None),
+    "a_closure": (["def outer():\n    build = print\n    def inner():\n        return build([])\n    return inner()"], None),
+    "nonlocal": (["def outer():\n    def inner():\n        nonlocal build\n        return build([])\n    build = print"], None),
+    "a_module_s_word_bound": (["builders = {}", "builders.build([])"], None),
+    # No builder's name nor a module's word; a literal key or string that spells none.
+    "neither": (["print(len([]))"], None),
+    "another_attribute": (["b.other()"], None),
+    "globals_by_another_name": (["x = globals()['x']", "'y' in globals()"], None),
+    "a_plain_magic_call": (["get_ipython().run_line_magic('matplotlib', 'inline')"], None),
+    "the_main_guard": (["if __name__ == '__main__':\n    pass"], None),
+}
+
+
+@pytest.mark.parametrize("case", sorted(NOTEBOOK_LOADS))
+def test_what_a_notebook_s_loads_say(case):
+    cells, said = NOTEBOOK_LOADS[case]
     index = _searchable({"lib/__init__.py": ""})
     index.text_files = [("demo.ipynb", "demo.ipynb", 1)]
     index.read_texts = lambda pending: {"demo.ipynb": _notebook(*cells)}
@@ -1867,6 +2010,116 @@ def test_many_builders_searched_for_together_in_vain_are_searched_for_apart(monk
     )
 
 
+def _readable(python: dict[str, str], texts: dict[str, str] | None = None):
+    """``_searchable``, with each script's first line read, so a script with a Python shebang is searched."""
+
+    files = {"svc/__init__.py": "", "svc/builders.py": SDK_BUILDERS, **python}
+    index = build_index(
+        [(path, path, len(content)) for path, content in files.items()],
+        lambda pending: {path: files[path] for path, _, _ in pending},
+        is_test=lambda path: False,
+        read_heads=lambda pending: {path: files[path].encode().split(b"\n", 1)[0] for path, _, _ in pending},
+    )
+    assert index.incomplete is None
+    index.text_files = [(path, path, len(content)) for path, content in (texts or {}).items()]
+    index.read_texts = lambda pending: {path: (texts or {})[path] for path, _, _ in pending}
+    return index
+
+
+#: #1148 review round 9: a builder's alias bound in any file the search reads as
+#: Python, ``file -> its text``, then called under that alias by a notebook that
+#: runs it or a module that imports it.
+ALIAS = "from svc.builders import build as mk, read_record, delete_record\n"
+GLOBAL_ALIAS = "def _l():\n    global mk\n    from svc.builders import build as mk\n_l()\n"
+ALIASED = {
+    "a_script": ("setup", "#!/usr/bin/env python\n" + ALIAS),
+    "a_pyw_file": ("setup.pyw", ALIAS),
+    "an_ipython_startup_file": (".ipython/profile_default/startup/00.py", ALIAS),
+    "a_function_s_global": ("setup.py", GLOBAL_ALIAS),
+    "a_function_s_global_assignment": ("setup.py", "from svc import builders\n\ndef _l():\n    global mk\n    mk = builders.build\n_l()\n"),
+    "a_notebook": ("setup.ipynb", _notebook(ALIAS)),
+}
+
+
+@pytest.mark.parametrize("case", sorted(ALIASED))
+def test_an_alias_bound_in_any_file_the_search_reads_is_a_builder_s_name(case):
+    path, text = ALIASED[case]
+    notebooks = {"demo.ipynb": _notebook("mk([read_record, delete_record])")}
+    texts = {**notebooks, **({path: text} if path.endswith(".ipynb") else {})}
+    index = _readable({} if path.endswith(".ipynb") else {path: text}, texts)
+    found, incomplete = index.outside_callers([("svc/builders.py", "build")], "svc")
+    assert incomplete is None
+    assert ("demo.ipynb", "uses mk, which nothing in the notebook surely binds before it (code cell 1, line 1)") in [
+        (item.path, item.text) for item in found
+    ]
+
+
+#: #1148 review round 9, end to end for both frameworks: ``extra files -> the caveat's place``.
+ROUND_9 = {
+    # Finding 1: a binding that does not give the load its value.
+    "a_binding_in_a_later_cell": (
+        {"setup": "#!/usr/bin/env python\n" + IMPORT_ALL, "demo.ipynb": _notebook("%run setup", CALL_BOTH, "build = None")},
+        "demo.ipynb:1",
+    ),
+    "a_class_body_seen_from_a_method": (
+        {
+            ".ipython/profile_default/startup/00.py": IMPORT_ALL,
+            "demo.ipynb": _notebook("class H:\n    build = None\n    def go(self):\n        return " + CALL_BOTH, "H().go()"),
+        },
+        "demo.ipynb:1",
+    ),
+    "the_kernel_read_by_its_key": (
+        {
+            ".ipython/profile_default/startup/00.py": IMPORT_ALL,
+            "demo.ipynb": _notebook("globals()['build']([read_record, delete_record])"),
+        },
+        "demo.ipynb:1",
+    ),
+    # Finding 2: an alias bound where only a .py module's top level was read.
+    "an_alias_from_a_pyw_file": (
+        {
+            "app/helpers.pyw": "from svc.builders import build as mk\n",
+            "main.py": "from app.helpers import mk\nfrom svc.builders import read_record, delete_record\nx = mk([read_record, delete_record])\n",
+        },
+        "main.py:3",
+    ),
+    "an_alias_a_function_makes_global": (
+        {
+            "lib.py": GLOBAL_ALIAS,
+            "main.py": "from lib import mk\nfrom svc.builders import read_record, delete_record\nx = mk([read_record, delete_record])\n",
+        },
+        "main.py:3",
+    ),
+}
+
+
+@pytest.mark.parametrize("framework", ["sdk", "adk"])
+@pytest.mark.parametrize("case", sorted(ROUND_9))
+def test_round_9_callers_are_found_for_both_frameworks(repo, framework, case):
+    extra, place = ROUND_9[case]
+    base = commit(repo, _base(framework, **extra))
+    head = commit(repo, {"svc/default_agent.py": AFTER})
+    result = run(repo, base, head)
+    assert result["comparison_status"] == "partial"
+    row = _removed(result)
+    assert (row["change"], _caveat_places(row)) == ("removed", {place})
+
+
+@pytest.mark.parametrize(
+    ("lib", "imported"),
+    [
+        ("lib.py", "mk"),
+        ("lib.pyw", "mk"),  # Windows imports one.
+        ("lib.py", "build"),
+    ],
+)
+def test_a_module_that_binds_the_builder_through_global_re_exports_it(lib, imported):
+    bound = GLOBAL_ALIAS if imported == "mk" else GLOBAL_ALIAS.replace(" as mk", "").replace("global mk", "global build")
+    files = {lib: bound if lib.endswith(".py") else ALIAS, "main.py": f"from lib import {imported}\n\nx = {imported}([])\n"}
+    found, incomplete = _readable(files).outside_callers([("svc/builders.py", "build")], "svc")
+    assert ([item.place for item in found], incomplete) == (["main.py:3"], None)
+
+
 def test_a_search_within_others_settles_the_modules_that_bind_only_a_module_on_the_way():
     """``a/__init__.py`` binds no builder, only a module on the way to one (``import plug.p as mm``),
     which puts its package on the way too: a link to it leaves each agent's search open, within the
@@ -2082,6 +2335,7 @@ def test_the_answer_states_what_the_outside_search_cannot_see(repo):
         "a config file that names a module and no builder",
         "docker-compose's own build key names none",
         "a link to an absolute path",
+        "a name only test code binds to a builder",
         "imported under another prefix, then re-exported, star-imported or handed to other code",
     ):
         assert unseen in elsewhere
@@ -2089,7 +2343,7 @@ def test_the_answer_states_what_the_outside_search_cannot_see(repo):
         ".pyw files",
         "scripts without an extension",
         "hidden, vendored, test and virtual-environment directories",
-        "notebooks and TOML, CFG, INI and YAML files were searched on both sides, test code aside",
+        "notebooks (read as Run All runs them, to the first error) and TOML, CFG, INI and YAML files were searched on both sides, test code aside",
     ):
         assert searched in elsewhere
     text = _text(repo, base, head)
