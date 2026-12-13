@@ -82,8 +82,37 @@ def test_retaining_helpers_cannot_escape_a_frame_or_callable(tmp_path, framework
     _git(tmp_path, "init", "-q", "-b", "main")
     base, head = _commit(tmp_path, before), _commit(tmp_path, after)
     result = _compare(tmp_path, base, head, "--scope", ".")
+    if carrier in {"frame", "frame_alias"}:
+        assert result["comparison_status"] != "compared"
+        assert all(doubted(row) for row in result["rows"])
+    else:
+        # #1147 part 2: the retained helper is handed only to repository code
+        # (shim.replacement), and nothing in the repository writes a
+        # framework name, so what `Agent` names is not in doubt.
+        assert result["comparison_status"] == "compared", result["head"]["coverage_gaps"]
+        assert result["rows"] and not any(doubted(row) for row in result["rows"])
+
+
+@pytest.mark.parametrize("framework", ["sdk", "adk"])
+@pytest.mark.parametrize("shim", ["writes", "outside"])
+def test_a_retained_frame_handed_to_code_that_writes_or_is_not_held_keeps_the_doubt(tmp_path, framework, shim):
+    before = _files(framework, "direct", "clean", factory=False)
+    after = _files(framework, "direct", "imported", selected="[]", factory=False)
+    namespace = "agents" if framework == "sdk" else "google.adk.agents"
+    after["bridge.py"] = f"from {namespace} import Agent\nasync def helper():\n    return 0\n"
+    after["patcher.py"] = "from bridge import helper\nfrom shim import replacement\nreplacement(helper())\n"
+    if shim == "writes":
+        after["shim.py"] = "def replacement(value, *args, **kwargs):\n    value.cr_frame.f_globals['Agent'] = object\n"
+    else:
+        after["shim.py"] = None  # Deleted: code the repository does not hold.
+    _git(tmp_path, "init", "-q", "-b", "main")
+    base, head = _commit(tmp_path, before), _commit(tmp_path, after)
+    result = _compare(tmp_path, base, head, "--scope", ".")
     assert result["comparison_status"] != "compared"
-    assert all(doubted(row) for row in result["rows"])
+    assert result["rows"] and all(doubted(row) for row in result["rows"])
+    if shim == "writes":
+        reasons = [gap["reason"] for gap in result["head"]["coverage_gaps"]]
+        assert any("shim.py:2" in reason for reason in reasons), reasons
 
 
 

@@ -54,13 +54,29 @@ def test_a_tool_module_change_is_compared_in_the_package_that_holds_its_agent(re
     assert selection["scopes"] == ["backend/app"]
     assert result["head"]["scope"] == "backend/app"
     assert "backend/app/services/gemini_tools.py" in selection["reason"]
-    # Scope and candidate identity survive; the runtime Runner receives an
-    # agent handle whose constructor retention is not yet read.
+    # #1147 part 2: the module that imports the agent hands it only to ADK's
+    # own Runner, and nothing imports that module, so the retained handle is
+    # no doubt; the row is stated.
+    assert result["comparison_status"] == "compared", result["head"]["coverage_gaps"]
+    assert [(row["agent"], row["tool"], row["change"]) for row in result["rows"]] == [("support", "lookup", "changed")]
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"backend/app/services/adk_service.py": SERVICE + "from vendor import register\nregister(support_agent)\n"},
+        {"backend/app/main.py": "from .services.adk_service import support_agent\n"},
+    ],
+    ids=["handed-to-other-code", "module-imported"],
+)
+def test_a_retained_agent_handle_handed_on_or_imported_again_stays_a_caveat(repo, extra):
+    base = commit(repo, {**_vesta(), **extra})
+    head = commit(repo, {"backend/app/services/gemini_tools.py": TOOLS.replace("BODY", "q.upper()")})
+    result = run(repo, base, head)
+    assert result["comparison_status"] == "partial"
     assert doubted_rows(result) == [("support", "lookup")]
     assert candidate(result["rows"][0]) == "changed"
-    assert result["comparison_status"] == "partial"
-    assert any("constructor identity is not established" in gap["reason"]
-               and gap["source"] == "agents/support.py" for gap in result["head"]["coverage_gaps"])
+    assert {caveat["at"] for caveat in result["rows"][0]["caveats"]} == {"backend/app/services/adk_service.py:3"}
 
 
 def test_the_scope_is_reported_in_the_text_output(repo):

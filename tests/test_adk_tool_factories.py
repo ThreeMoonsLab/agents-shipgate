@@ -872,15 +872,12 @@ def test_a_value_the_read_can_follow_is_data(tmp_path, factory, call):
     after = _commit(tmp_path, {"README.md": "b\n"})
     # The whole tree: a README-only change derives no scope of its own (#875).
     result = _compare(tmp_path, before, after, "--scope", ".")
-    if call == "make(upper)":
-        # The tool reads the same on both sides: no row (#1146). Its agent's
-        # unread constructor keeps the answer partial and is named once.
-        assert result["comparison_status"] == "partial"
-        assert result["rows"] == []
-        assert [(entry["agent"], entry["tools"]) for entry in result["read_same"]] == [("root", ["run"])]
-        assert any("constructor identity is not established" in gap["reason"] for gap in result["head"]["coverage_gaps"])
-    else:
-        assert result["rows"] == [] and result["comparison_status"] == "compared", result["head"]["coverage_gaps"]
+    # The tool reads the same on both sides: no row (#1146). For `make(upper)`
+    # the reader's stop is the factory call on the construction line; it calls
+    # repository code, which writes nothing, so #1147 part 2 answers it and no
+    # doubt is left to state.
+    assert result["rows"] == [] and result["comparison_status"] == "compared", result["head"]["coverage_gaps"]
+    assert "read_same" not in result
 
 
 @pytest.mark.parametrize(

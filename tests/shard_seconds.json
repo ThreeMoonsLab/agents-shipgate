@@ -478,7 +478,9 @@
   "tests/test_action_check_run_evidence.py": 189.7,
   "tests/test_validation_error_messages.py": 6.9,
   "tests/test_application_observed_rows.py": 71.3,
-  "tests/test_application_list_changes.py": 338.2
+  "tests/test_application_list_changes.py": 338.2,
+  "tests/test_application_evidence.py": 302.4,
+  "tests/test_application_list_evidence.py": 165.7
  },
  "measured_at": "cbff1ef0b101",
  "measurement": {
@@ -1077,6 +1079,28 @@
    "case_count": 555,
    "command": "the SHIPGATE_TIMING line the pull-request suite prints for this file",
    "time_basis": "CI worker seconds under coverage, four workers; the local time without coverage (80.0 s) overfilled its shard"
+  },
+  {
+   "source": "ci_file_timing",
+   "measured_at": "1d5592699337, CI run 47919140666 suite (3)",
+   "report_sha256": "25aa019d978e39ea92f8e83e0c6d7782acbf402e6714a5c06025975b388a0739",
+   "files": {
+    "tests/test_application_evidence.py": 302.4
+   },
+   "case_count": 227,
+   "command": "the SHIPGATE_TIMING line the pull-request suite prints for this file",
+   "time_basis": "CI worker seconds under coverage, four workers"
+  },
+  {
+   "source": "ci_file_timing",
+   "measured_at": "1d5592699337, CI run 47919140666 suite (1)",
+   "report_sha256": "b0de8f4f03317c0ab9c610325349ac996a0804bda5d638f2cf8d48e478200251",
+   "files": {
+    "tests/test_application_list_evidence.py": 165.7
+   },
+   "case_count": 203,
+   "command": "the SHIPGATE_TIMING line the pull-request suite prints for this file",
+   "time_basis": "CI worker seconds under coverage, four workers"
   }
  ]
 }

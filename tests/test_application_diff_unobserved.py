@@ -32,7 +32,12 @@ def _pairs(result):
 
 def _assert_constructor_namespace_limit(result):
     assert result["comparison_status"] == "partial"
-    assert any("constructor identity is not established" in gap["reason"] for gap in result["head"]["coverage_gaps"])
+    # The reader's stop, or (#1147 part 2) the write search's caveat naming
+    # what may change the agent's lists.
+    assert any(
+        "constructor identity is not established" in gap["reason"] or "Other code may change what" in gap["reason"]
+        for gap in result["head"]["coverage_gaps"]
+    )
     assert result["rows"] and all(doubted(row) for row in result["rows"])
 
 
@@ -62,14 +67,19 @@ def test_every_agent_construction_is_observed(repo, body, agent):
     base = commit(repo, {"agent.py": _agents(body.replace("TOOLS", "[quote]"))})
     head = commit(repo, {"agent.py": _agents(body.replace("TOOLS", "[quote, send_image]"))})
     result = run(repo, base, head)
+    assert _pairs(result) == [(agent, "send_image", "added")]
     if agent == "Held":
-        assert result["comparison_status"] == "partial"
+        # #1147 part 2: the caller census stops at `Holder.__init__`, and
+        # nothing in the repository rebinds a framework name, so the row is
+        # stated; but the agent is kept on whatever `Holder` instance there
+        # is, which the search does not follow (#1250 review), so it carries
+        # that caveat.
         assert any(item["name"] == agent for item in result["head"]["agents"])
-        assert _pairs(result) and all(row[2] == "not_established" for row in _pairs(result))
-        assert any("constructor identity is not established" in gap["reason"] for gap in result["head"]["coverage_gaps"])
+        [row] = result["rows"]
+        assert row["caveats"] and all("agent.py:11 takes it where the search does not follow" in c["reason"] for c in row["caveats"])
+        assert result["comparison_status"] == "partial"
         return
     assert result["comparison_status"] == "compared"
-    assert _pairs(result) == [(agent, "send_image", "added")]
 
 
 @pytest.mark.parametrize(

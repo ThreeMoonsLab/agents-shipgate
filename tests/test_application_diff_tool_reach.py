@@ -320,11 +320,13 @@ def close_issue(number):
         support = support.replace('os.environ["API_BASE"]', 'os.environ.get("API_BASE")')
         support = support.replace('os.environ["API_KEY"]', 'os.environ.get("API_KEY")')
         support = support.replace("return session.delete", "return requests.delete")
+    # #1147 part 2: the opaque use the reader names (the call of the
+    # repository's own support.client) is code the search reads, and nothing
+    # in the repository rebinds a framework name: established either way.
     after, _, (base, head) = _added(
         repo,
         body,
         extra={"support/__init__.py": "", "support/client.py": support},
-        established=external_call,
     )
     [call] = after["reach"]["calls"]
     assert call["method"] == "DELETE" and call["effect"] == "destructive"
