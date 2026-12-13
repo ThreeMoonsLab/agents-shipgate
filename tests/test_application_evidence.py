@@ -1236,7 +1236,7 @@ def test_every_other_node_type_is_unknown():
 
     for kind in kinds:
         stub = Stub()
-        stub.parents = {child: kind()}
+        stub.parents = {child: kind.__new__(kind)}  # No fields: none is read for a type not on the list.
         assert classify(stub, child, Context()).form == "unknown", kind.__name__
 
 

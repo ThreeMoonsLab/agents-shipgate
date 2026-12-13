@@ -411,6 +411,9 @@ OUTSIDE = {
     "a module run by name": ({"x.py": "import runpy\nrunpy.run_module('pkg.app')\n"}, CAVEAT),
     "a name resolved at run time": ({"x.py": "import pkgutil\nimport vendor_lib\nvendor_lib.keep(pkgutil.resolve_name('pkg.app:src'))\n"}, CAVEAT),
     "a module run by its path": ({"x.py": "import runpy\nrunpy.run_path('pkg/app.py')\n"}, CAVEAT),
+    "its module's namespace imported": ({"x.py": "import vendor_lib\nfrom pkg.app import __dict__ as ns\n\nvendor_lib.keep(ns)\n"}, CAVEAT),
+    # Only a repository package that holds none of them rules a computed name out.
+    "a module loaded under a package the repository does not hold": ({"x.py": "import importlib\n\nfor n in ['a']:\n    importlib.import_module(f'ext.{n}')\n"}, CAVEAT),
     "a module run by another name": ({"plug/__init__.py": "", "plug/p.py": "", "x.py": "import runpy\nrunpy.run_module('plug.p')\n"}, STATED_FREE),
     "a package's __getattr__ whose name is rebound": ({"pkg/__init__.py": "def __getattr__(name):\n    name = 'app'\n    if name == 'app':\n        from . import app\n        return app\n    raise AttributeError(name)\n"}, CAVEAT),
     "a package's __getattr__ that keeps its name": ({"pkg/__init__.py": "SEEN = []\n\n\ndef __getattr__(name):\n    SEEN.append(name)\n    if name == 'app':\n        from . import app\n        return app\n    raise AttributeError(name)\n"}, CAVEAT),
@@ -427,6 +430,11 @@ OUTSIDE = {
     # #1250 round 8: a module that binds it by name, reached through its package.
     "a value holder through its package": ({"pkg2/__init__.py": "", "pkg2/main.py": "RUNNER\n" + _IMPORT + "RUNS", "x.py": "import pkg2.main\nimport vendor_lib\n\nvendor_lib.keep(pkg2.main.src)\n"}, CAVEAT),
     "a value holder's package imported": ({"pkg2/__init__.py": "from . import main\n", "pkg2/main.py": "RUNNER\n" + _IMPORT + "RUNS", "x.py": "import pkg2\nimport vendor_lib\n\nvendor_lib.keep(pkg2.main.src)\n"}, CAVEAT),
+    # Searched before `pkg2.main` binds it: searched again once a package it imports holds it.
+    "a value holder's package imported by a module searched first": ({"pkg2/__init__.py": "from . import main\n", "pkg2/main.py": "RUNNER\n" + _IMPORT + "RUNS", "x.py": "import pkg2\nimport vendor_lib\nfrom pkg.app import read_record\n\nvendor_lib.keep(pkg2.main.src)\n"}, CAVEAT),
+    # In its own module the reader withholds both; in another, only the classifier sees them.
+    "a module __getattr__ that gives it back": ({"x.py": _IMPORT + "\n\ndef __getattr__(name):\n    return src\n\n\n__getattr__('x')\n"}, CAVEAT),
+    "a class built around it": ({"x.py": _IMPORT + "import vendor_lib\n\nProxy = type('Proxy', (), {'agent': src})\nvendor_lib.keep(Proxy)\n"}, CAVEAT),
     "its function's module looked up": ({"x.py": "import inspect\nimport vendor_lib\nfrom pkg.app import read_record\n\nvendor_lib.keep(inspect.getmodule(read_record).src)\n"}, CAVEAT),
     "its module's other names read": ({"x.py": "import pkg.app\n\nprint(pkg.app.src.name, pkg.app.read_record)\n"}, STATED_FREE),
     "a package's every attribute its submodule": ({"pkg/__init__.py": "def __getattr__(name):\n    from . import app\n    return app\n"}, CAVEAT),
@@ -616,6 +624,8 @@ def test_a_factory_the_search_cannot_follow_leaves_a_caveat(tmp_path, framework,
     [
         ("from pkg.app import make\nimport vendor_lib\n\nsrc = make()\nvendor_lib.keep(src)\n", CAVEAT),
         ("RUNNER\nfrom pkg.app import make\nRUNMAKE", STATED_FREE),
+        # #1250 round 8: another module's use of the factory but a call is not followed, as in its own module.
+        ("RUNNER\nfrom pkg.app import make\nRUNMAKE" + "FACTORIES = [make]\n", CAVEAT),
     ],
 )
 def test_a_factory_called_in_another_module_is_held_to_the_consumers_rule(tmp_path, framework, main, said):
@@ -656,10 +666,14 @@ DERIVED = {
     # #1250 round 8: a comprehension's variable is its own scope's, at module scope too.
     "a comprehension over its list, handed on": ("NAMES = [ext.run(tool) for tool in src.tools]", CAVEAT),
     "a comprehension over its list, read": ("NAMES = [tool.name for tool in src.tools]", STATED_FREE),
+    # `type` reads what it is handed, and the class it builds holds it.
+    "a class built around it": ("Proxy = type('Proxy', (), {'agent': src})\next.run(Proxy)", CAVEAT),
     "a reader that gives back its items": ("ext.run(filter(None, src.tools))", CAVEAT),
     "a helper that keeps it in a closure": ("REG = []\n\n\ndef h(a):\n    def inner():\n        return a\n\n    REG.append(inner)\n\n\nh(src)", CAVEAT),
     "a helper that gives back its run": ("async def chat(agent):\n    return await Runner.run(agent, 'q')\n\n\nasync def go():\n    ext.run(await chat(src))", CAVEAT),
     "a key of a dict": ("REG = {src: 1}", CAVEAT),
+    # A module `__getattr__` gives it back for every name other modules ask the module for, which no call shows.
+    "a module __getattr__ that gives it back": ("def __getattr__(name):\n    return src\n\n\n__getattr__('x')", CAVEAT),
     "a namespace dunder": ("ext.run(src.__dict__)", CAVEAT),
 }
 
@@ -709,6 +723,7 @@ USES = {
     "a helper's helper": ("import ext\n\n\ndef go(agent):\n    then(agent)\n\n\ndef then(agent):\n    ext.run(agent)\n\n\ngo(src)", CAVEAT),
     # #1250 round 8: a helper's name bound twice is not one function (here the call runs `ext.run`).
     "a helper bound twice": ("import ext\nh = ext.run\nh(src)\n\n\ndef h(agent):\n    print(agent.name)", CAVEAT),
+    "a helper bound twice before its call": ("import ext\nimport os\n\nif os.getenv('X'):\n    h = ext.run\nelse:\n    def h(agent):\n        print(agent.name)\nh(src)", CAVEAT),
     "a helper's decorated helper": ("import ext\n\n\ndef go(agent):\n    then(agent)\n\n\n@ext.wrap\ndef then(agent):\n    print(agent)\n\n\ngo(src)", CAVEAT),
     "a decorated helper": ("import ext\n\n\n@ext.wrap\ndef go(agent):\n    print(agent)\n\n\ngo(src)", CAVEAT),
     "spread": ("import ext\nargs = (src,)\next.run(*args)", CAVEAT),
