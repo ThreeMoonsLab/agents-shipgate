@@ -1046,6 +1046,10 @@ def _extract_agent_bindings(
                     constructor_issues=constructor_issues,
                     # A cause that can rebind any name in this agent's module (#1147 review).
                     constructor_rebinds_any=rebinds_every_name(constructor_issue, module.ref if module is not None else None),
+                    # The builders whose parameters supply its lists, and the
+                    # calls that did (#1148).
+                    supplying_builders=list(context.invocation.builders) if context.invocation else [],
+                    supplying_calls=list(context.invocation.locations) if context.invocation else [],
                     agent_settings=settings,
                     agent_settings_issues=settings_issues,
                     source_construction_labels=[label] if id(call) in clone_plans

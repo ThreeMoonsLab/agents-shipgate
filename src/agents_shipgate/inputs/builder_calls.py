@@ -404,6 +404,12 @@ class Invocation:
     def locations(self) -> tuple[str, ...]:
         return (self.site.location, *(self.parent.locations if self.parent else ()))
 
+    @property
+    def builders(self) -> tuple[tuple[str, int, str], ...]:
+        """Each builder the arguments pass through, innermost first: ``(path, line, name)`` (#1148)."""
+        here = (self.module.ref, self.function.lineno, self.function.name)
+        return (here, *(self.parent.builders if self.parent else ()))
+
     def argument(
         self, parameter: ast.arg
     ) -> tuple[PythonModule, ast.expr, Invocation | None] | None:
@@ -5230,7 +5236,8 @@ class BuilderCalls:
                         if child.suffix == ".py" or not child.name.startswith("."):
                             raise CallLimit(f"{relative} is a link; a caller behind it is not read")
                     elif stat.S_ISDIR(metadata.st_mode):
-                        if child.name.startswith(".") or child.name in _SKIP:
+                        # The caller search reads what this skips (``census_reads``, #1148).
+                        if census_skips_directory(relative):
                             continue
                         # Both presence and absence select which code is read.
                         marker = child / "pyvenv.cfg"
@@ -5348,6 +5355,11 @@ def _has_yield(function: Function) -> bool:
 
 
 def _test_path(path: str) -> bool:
+    # The census's own rule, not discovery's (``signals._is_test_path``), which
+    # also calls ``test.py`` and ``tests.py`` test code. The census reads those
+    # two, so inside the read scope a call in one is a caller. The caller
+    # search keeps discovery's rule outside it; what the census skips and that
+    # rule does not call test code, the search reads (#1148).
     parts = Path(path).parts
     return (
         any(part in {"test", "tests"} for part in parts[:-1])
@@ -5355,6 +5367,34 @@ def _test_path(path: str) -> bool:
         or parts[-1].startswith("test_")
         or parts[-1].endswith("_test.py")
     )
+
+
+def census_skips_directory(relative: str) -> bool:
+    """Whether the caller census skips the directory at ``relative`` (from the read scope's root),
+    and all under it, by its path alone: a test directory (:func:`_test_path`: ``test_data/``,
+    ``tests/unit/``), a hidden directory (``.github/``), or ``__pycache__``, ``node_modules`` or
+    ``site-packages``. A virtual environment, a directory holding ``pyvenv.cfg``, is skipped
+    too, by its listing (#1148)."""
+
+    name = PurePosixPath(relative).name
+    return _test_path(relative) or name.startswith(".") or name in _SKIP
+
+
+def census_reads(relative: str, *, virtualenv: Callable[[str], bool] = lambda directory: False) -> bool:
+    """Whether the caller census reads the file at ``relative`` (from the read scope's root) (#1148).
+
+    It reads a ``.py`` file that is no test code by its own rule
+    (:func:`_test_path`; ``test.py`` and ``tests.py`` are read), under no directory it
+    skips (:func:`census_skips_directory`, or a virtual environment, which
+    ``virtualenv`` decides of a directory from the same root), and no other
+    file. Code it does not read is the caller search's to read.
+    """
+
+    path = PurePosixPath(relative)
+    if path.suffix != ".py" or _test_path(relative):
+        return False
+    directories = [parent.as_posix() for parent in reversed(path.parents[:-1])]
+    return not any(census_skips_directory(directory) or virtualenv(directory) for directory in directories)
 
 
 def _lists_entry(path: Path) -> bool:
