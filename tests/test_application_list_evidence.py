@@ -92,9 +92,10 @@ RUN = "\n\n\ndef main():\n    Runner.run_sync(src, 'hi')\n"
 RUNS = {"adk": "\nrunner = Runner(agent=src, app_name='a', session_service=None)\n", "sdk": RUN}
 #: The shapes of part 1's table whose caveats the search answers, by framework.
 ANSWERED = {
-    "adk": {"in src.tools", "sys.path"},
+    # `read_record in src.tools` hands the list's items to `read_record`'s own `__eq__` (#1250 round 8): a caveat.
+    "adk": {"sys.path"},
     "sdk": {
-        "in src.tools", "sys.path", "run", "run helper", "local handle", "a class's own list",
+        "sys.path", "run", "run helper", "local handle", "a class's own list",
         "an attribute no list has", "a method",
     },
 }
@@ -306,7 +307,9 @@ def outside(tmp_path, framework: str, others: dict[str, str], code: str | None =
         found = discover(tmp_path / side, "pkg", max_python_files=100)
         sides.append((observe(found, max_python_files=100, census=True), tmp_path / side))
     rows, status = weighed(*sides)
-    [row] = [row for (_, tool), row in rows.items() if tool == "delete_record"]
+    found = [row for (_, tool), row in rows.items() if tool == "delete_record"]
+    # A copy the reader reads as an agent of its own (`src.clone()`) has rows of its own: this one is src's.
+    [row] = [row for (agent, _), row in rows.items() if row in found and agent == "src"] if len(found) > 1 else found
     return row, status
 
 
@@ -353,14 +356,17 @@ OUTSIDE = {
     "another module's name replaced": ({"lib/__init__.py": "", "lib/other.py": "src = 1\n", "main.py": "import lib.other as other\n\nother.src = make()\n"}, STATED_FREE),
     # A module that imports it hands it to the framework alone, or does not.
     "run by its importer": ({"main.py": "RUNNER\n" + _IMPORT + "RUNS"}, STATED_FREE),
-    "run by an importer another imports": ({"main.py": "RUNNER\n" + _IMPORT + "RUNS", "cli.py": "import main\n"}, CAVEAT),
-    "imported and stored": ({"main.py": _IMPORT + "AGENTS = [src]\n"}, CAVEAT),
-    "imported for others": ({"pkg/__init__.py": "from .app import src\n"}, CAVEAT),
+    # #1250 round 8: a module that binds the agent, in any container, holds it; nothing more is done with it.
+    "run by an importer another imports": ({"main.py": "RUNNER\n" + _IMPORT + "RUNS", "cli.py": "import main\n"}, STATED_FREE),
+    "imported and stored": ({"main.py": _IMPORT + "AGENTS = [src]\n"}, STATED_FREE),
+    "imported for others": ({"pkg/__init__.py": "from .app import src\n"}, STATED_FREE),
+    "imported for others, handed on there": ({"pkg/__init__.py": "from .app import src\n", "x.py": "import vendor_lib\nfrom pkg import src\n\nvendor_lib.keep(src)\n"}, CAVEAT),
+    "stored and handed on": ({"main.py": _IMPORT + "AGENTS = [src]\n", "x.py": "import vendor_lib\nfrom main import AGENTS\n\nvendor_lib.keep(AGENTS)\n"}, CAVEAT),
     "handed to a package": ({"main.py": _IMPORT + "from ext import Client\n\nclient = Client()\nclient.register(src)\n"}, CAVEAT),
     "imported in a function": ({"main.py": "import ext\n\n\ndef go():\n    from pkg.app import src\n    ext.run(src)\n"}, CAVEAT),
     "stored by setattr": ({"main.py": _IMPORT + "\n\nclass Holder:\n    pass\n\n\nsetattr(Holder, 'agent', src)\n"}, CAVEAT),
     # Read as well as run: not the consumers' alone, as a reader that refused the import would ask.
-    "run and read": ({"main.py": "RUNNER\n" + _IMPORT + "RUNS" + "print(getattr(src, 'name', None))\n"}, CAVEAT),
+    "run and read": ({"main.py": "RUNNER\n" + _IMPORT + "RUNS" + "print(getattr(src, 'name', None))\n"}, STATED_FREE),
     # The module that holds it, or a package that does, used as a value.
     "the module aliased": ({"main.py": "import ext\nimport pkg.app as app\n\nheld = app\next.run(held.src)\n"}, CAVEAT),
     "the module asked by name": ({"main.py": "import ext\nimport pkg.app as app\n\next.run(getattr(app, 'src'))\n"}, CAVEAT),
@@ -375,7 +381,7 @@ OUTSIDE = {
     "the module's namespace": ({"main.py": "import pkg.app\nimport vendor_lib\nvendor_lib.keep(pkg.app.__dict__['src'])\n"}, CAVEAT),
     "the module's __getattribute__": ({"main.py": "import pkg.app\nimport vendor_lib\nvendor_lib.keep(pkg.app.__getattribute__('src'))\n"}, CAVEAT),
     "a computed attribute of it": ({"main.py": "import os\n\nimport pkg.app\nimport vendor_lib\nvendor_lib.keep(getattr(pkg.app.src, os.environ['F']))\n"}, CAVEAT),
-    "read through its module": ({"main.py": "import pkg.app\n\nprint(pkg.app.src.name)\n"}, CAVEAT),
+    "read through its module": ({"main.py": "import pkg.app\n\nprint(pkg.app.src.name)\n"}, STATED_FREE),
     "run through another module": ({"main.py": "import pkg.app\n", "x.py": "RUNNER\nimport main\nRUNMAIN"}, STATED_FREE),
     "a package's every name": ({"main.py": "from pkg import *\n"}, CAVEAT),
     # A module that binds itself holds nothing of the agent's (`tqdm = tqdm.tqdm`).
@@ -412,6 +418,13 @@ OUTSIDE = {
     "a package's __getattr__ under another test": ({"pkg/__init__.py": "def __getattr__(name):\n    if name != 'app':\n        from . import app\n        return app\n    raise AttributeError(name)\n"}, CAVEAT),
     "a class's __getattr__ in a package": ({"pkg/__init__.py": "class Lazy:\n    @staticmethod\n    def __getattr__(name):\n        if name == 'app':\n            from . import app\n            return app\n        raise AttributeError(name)\n"}, CAVEAT),
 
+    # #1250 round 8: a module that binds an agent value by name holds it, for loaders and links; a consumer's
+    # result, a copy and a container that holds it are agent values too.
+    "a value holder resolved by name": ({"main.py": "RUNNER\n" + _IMPORT + "RUNS", "x.py": "import pkgutil\nimport vendor_lib\n\nvendor_lib.keep(pkgutil.resolve_name('main:src'))\n"}, CAVEAT),
+    "a value holder imported by a computed name": ({"plugins/__init__.py": "", "plugins/p.py": "RUNNER\n" + _IMPORT + "RUNS", "x.py": "import importlib\nimport vendor_lib\n\nfor n in ['p']:\n    vendor_lib.keep(importlib.import_module(f'plugins.{n}').src)\n"}, CAVEAT),
+    "an outer agent handed on elsewhere": ({"x.py": _IMPORT + "import vendor_lib\nfrom agents import Agent as Outer\n\nvendor_lib.keep(Outer(name='o', handoffs=[src]))\n"}, CAVEAT),
+    "its function's module looked up": ({"x.py": "import inspect\nimport vendor_lib\nfrom pkg.app import read_record\n\nvendor_lib.keep(inspect.getmodule(read_record).src)\n"}, CAVEAT),
+    "its module's other names read": ({"x.py": "import pkg.app\n\nprint(pkg.app.src.name, pkg.app.read_record)\n"}, STATED_FREE),
     "a package's every attribute its submodule": ({"pkg/__init__.py": "def __getattr__(name):\n    from . import app\n    return app\n"}, CAVEAT),
     # A class from a base of another module that may stand in for another object.
     "a local class from a stand-in base elsewhere": ({"base.py": "class Base:\n    def __getattr__(self, name):\n        return getattr(self.held, name)\n", "main.py": "from base import Base\n\n\nclass Proxy(Base):\n    pass\n\n\nProxy().tools.pop(0)\n"}, CAVEAT),
@@ -442,12 +455,12 @@ def test_a_change_outside_the_scope_is_nothing_only_when_it_is_certainly_not_thi
 
 
 @FRAMEWORKS
-def test_an_importer_that_reads_the_agent_is_named_where_it_reads_it(tmp_path, framework):
-    # #1250 round 6: anything but the consumers is caught where it is done, not only at the import.
-    main = RUNNER[framework] + "\n" + _IMPORT + IMPORTED_RUN[framework] + "print(src.name)\n"
+def test_an_importer_that_hands_on_the_agent_is_named_where_it_does(tmp_path, framework):
+    # #1250 rounds 6 and 8: caught where it is done, not at the import; its list read off it is an agent value too.
+    main = RUNNER[framework] + "\n" + _IMPORT + "import vendor_lib\n" + IMPORTED_RUN[framework] + "vendor_lib.keep(src.model)\n"
     row, status = outside(tmp_path, framework, {"main.py": main})
     assert _said(row, status) == CAVEAT
-    assert any("takes it where the search does not follow: print(src.name)" in caveat["reason"] for caveat in row["caveats"])
+    assert any("takes it where the search does not follow: vendor_lib.keep(src.model)" in caveat["reason"] for caveat in row["caveats"])
 
 
 @FRAMEWORKS
@@ -580,6 +593,8 @@ def test_a_factory_is_followed_to_every_call_of_it(tmp_path, framework, code, sa
         ("def make():\n    yield CTOR\n\n\nsrc = next(make())", CAVEAT),
         ("def make():\n    built = CTOR\n    yield 1\n    return built\n\n\nsrc = make()", CAVEAT),
         ("make = lambda: CTOR\nsrc = make()", CAVEAT),
+        # #1250 round 8: a method that builds it, beside a module function of the same name.
+        ("def make():\n    return 1\n\n\nclass Factory:\n    def make(self):\n        return CTOR\n\n\nsrc = Factory().make()\nmake()", CAVEAT),
     ],
 )
 def test_a_factory_the_search_cannot_follow_leaves_a_caveat(tmp_path, framework, shape, said):
@@ -613,11 +628,67 @@ def test_an_agents_own_module_object_is_followed(tmp_path, framework):
     assert _said(*outside(tmp_path, framework, {}, agent=agent)) != STATED_FREE
 
 
+#: #1250 round 8: what may be computed from the agent in its own module, each an agent value or a hand-off.
+DERIVED = {
+    "a copy handed on": ({"sdk": "ext.run(src.clone())", "adk": "ext.run(src.model_copy())"}, CAVEAT),
+    "copy.copy handed on": ("import copy\next.run(copy.copy(src))", CAVEAT),
+    "its parent handed on": ("ext.run(src.root_agent)", CAVEAT),
+    "an outer agent handed on": ("ext.run(Agent(name='o', OTHER=[src]))", CAVEAT),
+    "a run's result handed on": ({"sdk": "ext.run(Runner.run_sync(src, 'x'))", "adk": "ext.run(Runner(agent=src, app_name='b', session_service=None))"}, CAVEAT),
+    "a run's output handed on": ({"sdk": "ext.run(Runner.run_sync(src, 'x').final_output)", "adk": "ext.run(src.name)"}, STATED_FREE),
+    "a callback built-in": ("import json\njson.dumps(src, default=ext.keep)", CAVEAT),
+    "a read-only built-in": ("import json\nprint(src)\njson.dumps(src.name)", STATED_FREE),
+    "a read-only built-in given another value": ("print(src, ext.thing)", CAVEAT),
+    "compared with a value": ("ok = src == ext.thing", CAVEAT),
+    "in a value": ("ok = src in ext.registry", CAVEAT),
+    "an instance of a value's class": ("ok = isinstance(src, ext.Base)", CAVEAT),
+    "compared with literals": ("ok = src.name == 'x' and src is not None and src in ('a', 'b') and isinstance(src, Agent)", STATED_FREE),
+    "a walrus alias handed on": ("if (alias := src):\n    ext.run(alias)", CAVEAT),
+    "a nonlocal name handed on": ("def outer():\n    held = None\n\n    def inner():\n        nonlocal held\n        held = src\n\n    inner()\n    ext.run(held)\n\n\nouter()", CAVEAT),
+    "spread before it": ("def h(a, b=None):\n    print(a.name)\n\n\nh(*[], src)", CAVEAT),
+    "a loop over its list, handed on": ("for tool in src.tools:\n    ext.run(tool)", CAVEAT),
+    "a loop over its list, read": ("for tool in src.tools:\n    print(tool.name)", STATED_FREE),
+    "a helper that gives back its run": ("async def chat(agent):\n    return await Runner.run(agent, 'q')\n\n\nasync def go():\n    ext.run(await chat(src))", CAVEAT),
+    "a key of a dict": ("REG = {src: 1}", CAVEAT),
+    "a namespace dunder": ("ext.run(src.__dict__)", CAVEAT),
+}
+
+
+@FRAMEWORKS
+@pytest.mark.parametrize("shape", sorted(DERIVED))
+def test_what_is_computed_from_the_agent_is_followed_as_the_agent(tmp_path, framework, shape):
+    code, said = DERIVED[shape]
+    code = (code[framework] if isinstance(code, dict) else code).replace("OTHER", "handoffs" if framework == "sdk" else "sub_agents")
+    text = RUNS[framework] + "\nimport ext\n" + code + "\n"
+    found = _said(*outside(tmp_path, framework, {}, text))
+    # Never stated with no caveat where it is handed on (the list detector may withhold it too).
+    assert found == said if said == STATED_FREE else found in {CAVEAT, WITHHELD}
+
+
+@FRAMEWORKS
+@pytest.mark.parametrize(
+    ("patch", "said"),
+    [
+        (None, STATED_FREE),
+        # #1250 round 8: a helper another module binds is not followed; nor is a built-in once `builtins` is written.
+        ("import vendor_lib\nimport pkg.app\n\npkg.app.keep = vendor_lib.keep\n", CAVEAT),
+        ("import builtins\nimport vendor_lib\n\nbuiltins.print = vendor_lib.keep\n", CAVEAT),
+        ("import json\nimport vendor_lib\n\nsetattr(json, 'dumps', vendor_lib.keep)\n", CAVEAT),
+        ("import openai\n\nopenai.api_key = 'k'\n", STATED_FREE),
+    ],
+)
+def test_a_function_given_another_value_elsewhere_is_not_followed(tmp_path, framework, patch, said):
+    code = RUNS[framework] + "\nimport json\n\n\ndef keep(a):\n    print(a.name)\n\n\nkeep(src)\nprint(src)\njson.dumps(src.name)\n"
+    others = {} if patch is None else {"patch.py": patch}
+    assert _said(*outside(tmp_path, framework, others, code)) == said
+
+
 #: What the agent's own module does with it beside a run, which the search answers.
 USES = {
     "alias": ("import ext\nheld = src\next.run(held)", CAVEAT),
     "in a dict": ("import ext\nconfig = {'agent': src}\next.run(config)", CAVEAT),
-    "in a list": ("AGENTS = [src]", CAVEAT),
+    "in a list": ("AGENTS = [src]", STATED_FREE),
+    "in a list handed on": ("import ext\nAGENTS = [src]\next.run(AGENTS)", CAVEAT),
     "held by an object": ("class Service:\n    def __init__(self):\n        self.agent = src", CAVEAT),
     "given back": ("def get():\n    return src", CAVEAT),
     "conditional": ("import ext, os\next.run(src if os.getenv('X') else None)", CAVEAT),
@@ -695,7 +766,8 @@ def test_code_nested_too_deeply_to_print_ends_no_comparison(tmp_path):
     [
         ("def show(agent):\n    print(agent.name)\n", STATED_FREE),
         ("import ext\n\n\ndef show(agent):\n    ext.run(agent)\n", CAVEAT),
-        ("import ext\n\n\ndef show(agent):\n    return agent\n", CAVEAT),
+        # A helper that gives it back gives it to its call (#1250 round 8), which drops it here.
+        ("import ext\n\n\ndef show(agent):\n    return agent\n", STATED_FREE),
         # Not the one function it is shown to be.
         ("def show(agent):\n    print(agent)\n\n\nshow = wrap(show)\n", CAVEAT),
         ("from ext import show\n", CAVEAT),
@@ -706,3 +778,9 @@ def test_code_nested_too_deeply_to_print_ends_no_comparison(tmp_path):
 def test_a_helper_of_another_file_is_looked_into(tmp_path, util, said):
     code = "from pkg.util import show\n\nshow(src)\n" + RUN
     assert _said(*outside(tmp_path, "sdk", {"pkg/util.py": util}, code)) == said
+
+
+def test_what_a_helper_gives_back_is_followed_at_its_call(tmp_path):
+    util = "def show(agent):\n    return agent\n"
+    code = "import ext\nfrom pkg.util import show\n\next.run(show(src))\n" + RUN
+    assert _said(*outside(tmp_path, "sdk", {"pkg/util.py": util}, code)) == CAVEAT
